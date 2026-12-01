@@ -15,6 +15,7 @@
 #include "ui/views/detail/FieldRowWidget.hpp"
 #include "ui/views/detail/TotpWidget.hpp"
 
+#include <QComboBox>
 #include <QFrame>
 #include <QScrollArea>
 #include <QStackedWidget>
@@ -62,6 +63,9 @@ private:
   void setupUI();
   void refreshAttachments();
   void updateVisibilityForCategory(models::ItemCategory category);
+  void applyDatabaseEngineUi(const QString &dbType);
+  void applyDatabaseRecommendedFields(const QString &dbType);
+  void refreshDatabaseDerivedFields();
   void refreshPrimaryCard(const QList<QWidget *> &visibleWidgets,
                           const QString &headerTitle);
 
@@ -81,6 +85,12 @@ private:
   QPushButton *m_addTotpBtn{nullptr};
   QWidget *m_genSshKeyRow{nullptr};
   QPushButton *m_genSshKeyBtn{nullptr};
+  QWidget *m_applyDbTemplateRow{nullptr};
+  QPushButton *m_applyDbTemplateBtn{nullptr};
+  QWidget *m_dbEngineRow{nullptr};
+  QLabel *m_dbEngineTitleLabel{nullptr};
+  QLabel *m_dbEngineValueLabel{nullptr};
+  QComboBox *m_dbEngineCombo{nullptr};
   QList<FieldRowWidget *> m_allPrimaryFields;
   QList<QWidget *> m_allPrimaryWidgets;
   QList<QFrame *> m_primaryDividers;
@@ -112,6 +122,8 @@ private:
   FieldRowWidget *m_dbHostField{nullptr};
   FieldRowWidget *m_dbPortField{nullptr};
   FieldRowWidget *m_dbNameField{nullptr};
+  FieldRowWidget *m_dbConnectionField{nullptr};
+  FieldRowWidget *m_dbCliField{nullptr};
   FieldRowWidget *m_sshFingerprintField{nullptr};
   FieldRowWidget *m_sshKeyField{nullptr};
   FieldRowWidget *m_passkeyRpIdField{nullptr};

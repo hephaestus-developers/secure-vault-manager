@@ -262,6 +262,13 @@ function renderInlinePopover(
     titleSpan.className = "svm-title";
     titleSpan.textContent = cred.title;
 
+    if (cred.category === "database" || cred.category === "server") {
+      const catBadge = document.createElement("span");
+      catBadge.className = "svm-vault-badge";
+      catBadge.textContent = cred.category === "database" ? "DB" : "Server";
+      titleSpan.appendChild(catBadge);
+    }
+
     const vName = cred.vaultName?.trim();
     if (vName && !vName.toLowerCase().startsWith("vault_")) {
       const vBadge = document.createElement("span");

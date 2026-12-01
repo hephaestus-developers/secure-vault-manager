@@ -150,6 +150,7 @@ struct UiVaultItem {
   QString cardNumber;
   QString cardExpiry;
   QString cardCvv;
+  QString dbType;
   QString dbHost;
   int dbPort{5432};
   QString dbName;

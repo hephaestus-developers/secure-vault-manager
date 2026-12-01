@@ -28,6 +28,7 @@ fn zeroize_vault_item(item: &mut VaultItem) {
     zeroize_string(&mut item.card_number);
     zeroize_string(&mut item.card_expiry);
     zeroize_string(&mut item.card_cvv);
+    zeroize_string(&mut item.db_type);
     zeroize_string(&mut item.db_host);
     zeroize_string(&mut item.db_name);
     zeroize_string(&mut item.wifi_ssid);

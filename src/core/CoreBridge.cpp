@@ -577,6 +577,7 @@ models::UiVaultItem CoreBridge::itemFromJson(const QJsonObject &obj) {
   item.cardNumber = obj.value(QStringLiteral("cardNumber")).toString();
   item.cardExpiry = obj.value(QStringLiteral("cardExpiry")).toString();
   item.cardCvv = obj.value(QStringLiteral("cardCvv")).toString();
+  item.dbType = obj.value(QStringLiteral("dbType")).toString();
   item.dbHost = obj.value(QStringLiteral("dbHost")).toString();
   item.dbPort = obj.value(QStringLiteral("dbPort")).toInt(5432);
   item.dbName = obj.value(QStringLiteral("dbName")).toString();
@@ -651,6 +652,7 @@ QJsonObject CoreBridge::itemToJson(const models::UiVaultItem &item) {
   obj.insert(QStringLiteral("cardNumber"), item.cardNumber);
   obj.insert(QStringLiteral("cardExpiry"), item.cardExpiry);
   obj.insert(QStringLiteral("cardCvv"), item.cardCvv);
+  obj.insert(QStringLiteral("dbType"), item.dbType);
   obj.insert(QStringLiteral("dbHost"), item.dbHost);
   obj.insert(QStringLiteral("dbPort"), item.dbPort);
   obj.insert(QStringLiteral("dbName"), item.dbName);

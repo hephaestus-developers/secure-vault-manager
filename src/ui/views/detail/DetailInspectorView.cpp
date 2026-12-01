@@ -12,13 +12,16 @@
 #include "ui/app/ThemeManager.hpp"
 #include "ui/app/VaultManager.hpp"
 #include "ui/components/NotificationDialog.hpp"
+#include "ui/models/DatabaseEngineSpec.hpp"
 #include "ui/views/detail/RevisionHistoryDialog.hpp"
 
+#include <QComboBox>
 #include <QDateTime>
 #include <QFileDialog>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QPushButton>
+#include <QSignalBlocker>
 #include <QStandardPaths>
 #include <QUuid>
 #include <QVBoxLayout>
@@ -153,6 +156,55 @@ void DetailInspectorView::setupUI() {
       tr("Database Port"), FieldRowWidget::FieldType::Text, m_primaryCard);
   m_dbNameField = new FieldRowWidget(
       tr("Database Name"), FieldRowWidget::FieldType::Text, m_primaryCard);
+  m_dbConnectionField =
+      new FieldRowWidget(tr("Connection URI"),
+                         FieldRowWidget::FieldType::Concealed, m_primaryCard);
+  m_dbConnectionField->setReadOnly(true);
+  m_dbCliField = new FieldRowWidget(
+      tr("CLI Command"), FieldRowWidget::FieldType::Concealed, m_primaryCard);
+  m_dbCliField->setReadOnly(true);
+
+  m_dbEngineRow = new QWidget(m_primaryCard);
+  {
+    auto *engineLayout = new QVBoxLayout(m_dbEngineRow);
+    engineLayout->setContentsMargins(12, 8, 12, 8);
+    engineLayout->setSpacing(4);
+    m_dbEngineTitleLabel = new QLabel(tr("DATABASE ENGINE"), m_dbEngineRow);
+    m_dbEngineTitleLabel->setObjectName(QStringLiteral("FieldRowLabel"));
+    m_dbEngineValueLabel = new QLabel(m_dbEngineRow);
+    m_dbEngineValueLabel->setObjectName(QStringLiteral("FieldRowValue"));
+    m_dbEngineCombo = new QComboBox(m_dbEngineRow);
+    m_dbEngineCombo->setObjectName(QStringLiteral("InlineTitleEdit"));
+    m_dbEngineCombo->setFixedHeight(32);
+    for (const auto &spec : models::databaseEngineSpecs()) {
+      m_dbEngineCombo->addItem(spec.displayName, spec.id);
+    }
+    m_dbEngineCombo->hide();
+    engineLayout->addWidget(m_dbEngineTitleLabel);
+    engineLayout->addWidget(m_dbEngineValueLabel);
+    engineLayout->addWidget(m_dbEngineCombo);
+
+    connect(
+        m_dbEngineCombo, QOverload<int>::of(&QComboBox::currentIndexChanged),
+        this, [this](int) {
+          const QString engineId = m_dbEngineCombo->currentData().toString();
+          const auto &spec = models::findDatabaseEngineSpec(engineId);
+          m_currentItem.dbType = engineId;
+          const QString portStr = m_dbPortField->value().trimmed();
+          bool portOk = false;
+          const int currentPort = portStr.toInt(&portOk);
+          if (portStr.isEmpty() ||
+              (portOk && models::isKnownDefaultDatabasePort(currentPort))) {
+            m_dbPortField->setValue(spec.defaultPort > 0
+                                        ? QString::number(spec.defaultPort)
+                                        : QStringLiteral("0"));
+          }
+          applyDatabaseEngineUi(engineId);
+          if (m_isNewItem) {
+            applyDatabaseRecommendedFields(engineId);
+          }
+        });
+  }
   m_sshFingerprintField =
       new FieldRowWidget(tr("Key Fingerprint (SHA256)"),
                          FieldRowWidget::FieldType::Text, m_primaryCard);
@@ -189,6 +241,8 @@ void DetailInspectorView::setupUI() {
                         m_dbHostField,
                         m_dbPortField,
                         m_dbNameField,
+                        m_dbConnectionField,
+                        m_dbCliField,
                         m_sshFingerprintField,
                         m_sshKeyField,
                         m_passkeyRpIdField,
@@ -206,9 +260,12 @@ void DetailInspectorView::setupUI() {
                          m_cardCvvField,
                          m_wifiSsidField,
                          m_wifiSecurityField,
+                         m_dbEngineRow,
                          m_dbHostField,
                          m_dbPortField,
                          m_dbNameField,
+                         m_dbConnectionField,
+                         m_dbCliField,
                          m_sshFingerprintField,
                          m_sshKeyField,
                          m_passkeyRpIdField,
@@ -221,8 +278,8 @@ void DetailInspectorView::setupUI() {
     m_primaryLayout->addWidget(w);
   }
 
-  // Khởi tạo 8 divider dùng luân phiên
-  for (int i = 0; i < 8; ++i) {
+  // Khởi tạo 10 divider dùng luân phiên
+  for (int i = 0; i < 10; ++i) {
     auto *div = createDivider(m_primaryCard);
     m_primaryDividers.append(div);
     m_primaryLayout->addWidget(div);
@@ -262,6 +319,9 @@ void DetailInspectorView::setupUI() {
             if (m_genSshKeyBtn) {
               m_genSshKeyBtn->setIcon(plusIcon);
             }
+            if (m_applyDbTemplateBtn) {
+              m_applyDbTemplateBtn->setIcon(plusIcon);
+            }
           });
 
   connect(m_addTotpBtn, &QPushButton::clicked, this, [this]() {
@@ -275,6 +335,13 @@ void DetailInspectorView::setupUI() {
     m_isTotpActive = false;
     m_totpWidget->clearTotp();
     updateVisibilityForCategory(m_currentItem.category);
+  });
+
+  wrapPrimaryActionButton(m_applyDbTemplateBtn, m_applyDbTemplateRow,
+                          tr("Apply Engine Template Fields"));
+  connect(m_applyDbTemplateBtn, &QPushButton::clicked, this, [this]() {
+    const QString engineId = m_dbEngineCombo->currentData().toString();
+    applyDatabaseRecommendedFields(engineId);
   });
 
   wrapPrimaryActionButton(m_genSshKeyBtn, m_genSshKeyRow,
@@ -420,6 +487,10 @@ void DetailInspectorView::refreshPrimaryCard(
     m_primaryLayout->removeWidget(m_addTotpRow);
     m_primaryLayout->addWidget(m_addTotpRow);
   }
+  if (m_applyDbTemplateRow) {
+    m_primaryLayout->removeWidget(m_applyDbTemplateRow);
+    m_primaryLayout->addWidget(m_applyDbTemplateRow);
+  }
   if (m_genSshKeyRow) {
     m_primaryLayout->removeWidget(m_genSshKeyRow);
     m_primaryLayout->addWidget(m_genSshKeyRow);
@@ -454,10 +525,27 @@ void DetailInspectorView::setItem(const models::UiVaultItem &item) {
   m_cardNumberField->setValue(item.cardNumber);
   m_cardExpiryField->setValue(item.cardExpiry);
   m_cardCvvField->setValue(item.cardCvv);
+  const QString dbEngineId = item.dbType.trimmed().isEmpty()
+                                 ? QStringLiteral("custom")
+                                 : item.dbType.trimmed().toLower();
+  if (m_dbEngineCombo) {
+    const QSignalBlocker blocker(m_dbEngineCombo);
+    const int idx = m_dbEngineCombo->findData(dbEngineId);
+    m_dbEngineCombo->setCurrentIndex(
+        idx >= 0 ? idx : m_dbEngineCombo->findData(QStringLiteral("custom")));
+  }
+  if (m_dbEngineValueLabel) {
+    m_dbEngineValueLabel->setText(
+        models::findDatabaseEngineSpec(dbEngineId).displayName);
+  }
   m_dbHostField->setValue(item.dbHost);
-  m_dbPortField->setValue(item.dbPort > 0 ? QString::number(item.dbPort)
-                                          : QStringLiteral("5432"));
+  m_dbPortField->setValue(item.dbPort > 0
+                              ? QString::number(item.dbPort)
+                              : (dbEngineId == QStringLiteral("sqlite")
+                                     ? QStringLiteral("0")
+                                     : QStringLiteral("5432")));
   m_dbNameField->setValue(item.dbName);
+  refreshDatabaseDerivedFields();
   m_wifiSsidField->setValue(item.wifiSsid);
   m_wifiSecurityField->setValue(item.wifiSecurity.isEmpty()
                                     ? QStringLiteral("WPA2/WPA3")
@@ -508,12 +596,19 @@ void DetailInspectorView::createNewItem(models::ItemCategory category) {
   m_currentItem.createdAt = QDateTime();
   m_currentItem.updatedAt = QDateTime();
   m_currentItem.customFields = {};
+  if (category == models::ItemCategory::Database) {
+    m_currentItem.dbType = QStringLiteral("postgresql");
+    m_currentItem.dbPort = 5432;
+  }
   m_isTotpActive = false;
 
   setItem(m_currentItem);
   m_headerWidget->setCategory(category);
   m_isNewItem = true;
   setEditMode(true);
+  if (category == models::ItemCategory::Database) {
+    applyDatabaseRecommendedFields(m_currentItem.dbType);
+  }
   m_headerWidget->focusTitleInput();
 }
 
@@ -535,6 +630,20 @@ void DetailInspectorView::setEditMode(bool editable) {
 
   for (auto *f : m_allPrimaryFields) {
     f->setEditMode(editable);
+  }
+  if (m_dbEngineValueLabel && m_dbEngineCombo) {
+    m_dbEngineValueLabel->setVisible(!editable);
+    m_dbEngineCombo->setVisible(editable);
+    if (editable && m_currentItem.category == models::ItemCategory::Database &&
+        m_currentItem.dbType.trimmed().isEmpty()) {
+      const QString inferred = models::inferDatabaseEngineId(
+          m_currentItem.dbPort, m_headerWidget->title());
+      const QSignalBlocker blocker(m_dbEngineCombo);
+      const int idx = m_dbEngineCombo->findData(inferred);
+      if (idx >= 0) {
+        m_dbEngineCombo->setCurrentIndex(idx);
+      }
+    }
   }
   m_totpWidget->setEditMode(editable);
   m_notesField->setEditMode(editable);
@@ -579,11 +688,24 @@ void DetailInspectorView::onSaveRequested() {
   m_currentItem.cardNumber = m_cardNumberField->value();
   m_currentItem.cardExpiry = m_cardExpiryField->value();
   m_currentItem.cardCvv = m_cardCvvField->value();
+  if (m_currentItem.category == models::ItemCategory::Database &&
+      m_dbEngineCombo) {
+    m_currentItem.dbType = m_dbEngineCombo->currentData().toString();
+  }
   m_currentItem.dbHost = m_dbHostField->value();
   bool portOk = false;
   const int parsedPort = m_dbPortField->value().trimmed().toInt(&portOk);
-  m_currentItem.dbPort =
-      (portOk && parsedPort > 0 && parsedPort <= 65535) ? parsedPort : 5432;
+  if (m_currentItem.dbType == QStringLiteral("sqlite") &&
+      (m_dbPortField->value().trimmed().isEmpty() ||
+       (portOk && parsedPort == 0))) {
+    m_currentItem.dbPort = 0;
+  } else {
+    const int fallbackPort =
+        models::findDatabaseEngineSpec(m_currentItem.dbType).defaultPort;
+    m_currentItem.dbPort = (portOk && parsedPort > 0 && parsedPort <= 65535)
+                               ? parsedPort
+                               : (fallbackPort > 0 ? fallbackPort : 5432);
+  }
   m_currentItem.dbName = m_dbNameField->value();
   m_currentItem.wifiSsid = m_wifiSsidField->value();
   m_currentItem.wifiSecurity = m_wifiSecurityField->value().trimmed().isEmpty()
@@ -680,19 +802,23 @@ void DetailInspectorView::updateVisibilityForCategory(
     break;
 
   case models::ItemCategory::Database: {
-    m_dbHostField->setLabel(tr("Database Host"));
-    m_dbHostField->setPlaceholderText(tr("db.internal.net"));
-    m_dbPortField->setLabel(tr("Database Port"));
-    m_dbPortField->setPlaceholderText(tr("5432"));
-    m_dbNameField->setLabel(tr("Database Name"));
-    m_dbNameField->setPlaceholderText(tr("production_db"));
-    m_usernameField->setLabel(tr("Database User"));
-    m_usernameField->setPlaceholderText(tr("postgres_admin"));
-    m_passwordField->setLabel(tr("Database Password"));
-    m_passwordField->setPlaceholderText(tr("db_password"));
+    const QString activeEngine = m_isEditMode && m_dbEngineCombo
+                                     ? m_dbEngineCombo->currentData().toString()
+                                     : m_currentItem.dbType;
+    applyDatabaseEngineUi(activeEngine);
 
-    QList<QWidget *> fields = {m_dbHostField, m_dbPortField, m_dbNameField,
-                               m_usernameField, m_passwordField};
+    QList<QWidget *> fields = {m_dbEngineRow, m_dbHostField,   m_dbPortField,
+                               m_dbNameField, m_usernameField, m_passwordField,
+                               m_websiteField};
+    if (!m_isEditMode) {
+      refreshDatabaseDerivedFields();
+      if (!m_dbConnectionField->value().isEmpty()) {
+        fields.append(m_dbConnectionField);
+      }
+      if (!m_dbCliField->value().isEmpty()) {
+        fields.append(m_dbCliField);
+      }
+    }
     if (m_isTotpActive) {
       fields.append(m_totpWidget);
     }
@@ -761,9 +887,84 @@ void DetailInspectorView::updateVisibilityForCategory(
   if (m_addTotpRow) {
     m_addTotpRow->setVisible(showAddTotp);
   }
+  if (m_applyDbTemplateRow) {
+    m_applyDbTemplateRow->setVisible(
+        m_isEditMode && category == models::ItemCategory::Database &&
+        !m_isNewItem);
+  }
   if (m_genSshKeyRow) {
     m_genSshKeyRow->setVisible(m_isEditMode &&
                                category == models::ItemCategory::SshKey);
+  }
+}
+
+void DetailInspectorView::applyDatabaseEngineUi(const QString &dbType) {
+  const auto &spec = models::findDatabaseEngineSpec(dbType);
+  if (m_dbEngineValueLabel) {
+    m_dbEngineValueLabel->setText(spec.displayName);
+  }
+  m_dbHostField->setLabel(spec.hostLabel);
+  m_dbHostField->setPlaceholderText(spec.hostPlaceholder);
+  m_dbPortField->setLabel(spec.portLabel);
+  m_dbPortField->setPlaceholderText(spec.portPlaceholder);
+  m_dbNameField->setLabel(spec.nameLabel);
+  m_dbNameField->setPlaceholderText(spec.namePlaceholder);
+  m_usernameField->setLabel(spec.userLabel);
+  m_usernameField->setPlaceholderText(spec.userPlaceholder);
+  m_passwordField->setLabel(spec.passwordLabel);
+  m_passwordField->setPlaceholderText(spec.passwordPlaceholder);
+  m_websiteField->setLabel(spec.webUiLabel);
+  m_websiteField->setPlaceholderText(spec.webUiPlaceholder);
+}
+
+void DetailInspectorView::applyDatabaseRecommendedFields(
+    const QString &dbType) {
+  const auto &spec = models::findDatabaseEngineSpec(dbType);
+  if (spec.recommendedFields.isEmpty()) {
+    return;
+  }
+
+  QList<models::UiCustomField> current = m_customFieldsWidget->customFields();
+  bool changed = false;
+  for (const auto &rec : spec.recommendedFields) {
+    bool exists = false;
+    for (const auto &cf : current) {
+      if (cf.label.trimmed().compare(rec.label, Qt::CaseInsensitive) == 0) {
+        exists = true;
+        break;
+      }
+    }
+    if (!exists) {
+      models::UiCustomField added;
+      added.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+      added.label = rec.label;
+      added.value = rec.defaultValue;
+      added.kind = rec.kind;
+      current.append(added);
+      changed = true;
+    }
+  }
+  if (changed) {
+    m_customFieldsWidget->setCustomFields(current);
+  }
+}
+
+void DetailInspectorView::refreshDatabaseDerivedFields() {
+  const QString fullUri =
+      models::buildDatabaseConnectionUri(m_currentItem, false);
+  const QString maskedUri =
+      models::buildDatabaseConnectionUri(m_currentItem, true);
+  m_dbConnectionField->setValue(fullUri);
+  if (!maskedUri.isEmpty()) {
+    m_dbConnectionField->setDisplayText(maskedUri);
+  }
+
+  const QString fullCli = models::buildDatabaseCliCommand(m_currentItem, false);
+  const QString maskedCli =
+      models::buildDatabaseCliCommand(m_currentItem, true);
+  m_dbCliField->setValue(fullCli);
+  if (!maskedCli.isEmpty()) {
+    m_dbCliField->setDisplayText(maskedCli);
   }
 }
 

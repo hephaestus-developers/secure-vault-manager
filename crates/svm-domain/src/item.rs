@@ -113,6 +113,8 @@ pub struct VaultItem {
     pub card_expiry: String,
     /// Mã bảo mật CVV/CVC.
     pub card_cvv: String,
+    /// Loại hệ quản trị cơ sở dữ liệu (postgresql, mysql, redis, mongodb, minio, elasticsearch, ...).
+    pub db_type: String,
     /// Máy chủ cơ sở dữ liệu (Host:Port).
     pub db_host: String,
     /// Cổng kết nối cơ sở dữ liệu.
@@ -161,6 +163,7 @@ impl Default for VaultItem {
             card_number: String::new(),
             card_expiry: String::new(),
             card_cvv: String::new(),
+            db_type: String::new(),
             db_host: String::new(),
             db_port: 5432,
             db_name: String::new(),
@@ -248,6 +251,7 @@ impl VaultItem {
         obj.insert("cardNumber", JsonValue::String(self.card_number.clone()));
         obj.insert("cardExpiry", JsonValue::String(self.card_expiry.clone()));
         obj.insert("cardCvv", JsonValue::String(self.card_cvv.clone()));
+        obj.insert("dbType", JsonValue::String(self.db_type.clone()));
         obj.insert("dbHost", JsonValue::String(self.db_host.clone()));
         obj.insert("dbPort", JsonValue::Number(self.db_port as f64));
         obj.insert("dbName", JsonValue::String(self.db_name.clone()));
@@ -324,6 +328,7 @@ impl VaultItem {
             JsonValue::String(self.ssh_fingerprint.clone()),
         );
         obj.insert("cardExpiry", JsonValue::String(self.card_expiry.clone()));
+        obj.insert("dbType", JsonValue::String(self.db_type.clone()));
         obj.insert("dbHost", JsonValue::String(self.db_host.clone()));
         obj.insert("dbPort", JsonValue::Number(self.db_port as f64));
         obj.insert("dbName", JsonValue::String(self.db_name.clone()));
@@ -410,6 +415,10 @@ impl VaultItem {
             card_number: val.get_string("cardNumber").unwrap_or_default(),
             card_expiry: val.get_string("cardExpiry").unwrap_or_default(),
             card_cvv: val.get_string("cardCvv").unwrap_or_default(),
+            db_type: val
+                .get_string("dbType")
+                .or_else(|| val.get_string("db_type"))
+                .unwrap_or_default(),
             db_host: val.get_string("dbHost").unwrap_or_default(),
             db_port: val.get_i64_or("dbPort", 5432) as i32,
             db_name: val.get_string("dbName").unwrap_or_default(),
@@ -456,5 +465,44 @@ impl ItemRevision {
             timestamp,
             snapshot,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_database_item_db_type_roundtrip_and_legacy_compat() {
+        let db_item = VaultItem {
+            id: "db-1".to_string(),
+            title: "MinIO Prod".to_string(),
+            category: Category::Database,
+            db_type: "minio".to_string(),
+            db_host: "s3.internal".to_string(),
+            db_port: 9000,
+            db_name: "assets".to_string(),
+            website_url: "https://minio-console.internal:9001".to_string(),
+            ..Default::default()
+        };
+
+        let json = db_item.to_json();
+        assert_eq!(json.get_string("dbType").as_deref(), Some("minio"));
+        let summary = db_item.to_summary_json();
+        assert_eq!(summary.get_string("dbType").as_deref(), Some("minio"));
+
+        let restored = VaultItem::from_json(&json).unwrap();
+        assert_eq!(restored.db_type, "minio");
+        assert_eq!(restored.db_port, 9000);
+        assert_eq!(restored.website_url, "https://minio-console.internal:9001");
+
+        let legacy_json = JsonValue::parse(
+            r#"{"id":"db-legacy","title":"Old MySQL","category":"database","dbHost":"10.0.0.5","dbPort":3306,"dbName":"app"}"#,
+        )
+        .unwrap();
+        let legacy = VaultItem::from_json(&legacy_json).unwrap();
+        assert_eq!(legacy.category, Category::Database);
+        assert_eq!(legacy.db_type, "");
+        assert_eq!(legacy.db_port, 3306);
     }
 }

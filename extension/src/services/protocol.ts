@@ -80,6 +80,7 @@ export interface UnlockVaultResponsePayload {
 export interface CredentialSummary {
   id: string;
   title: string;
+  category?: string;
   username: string;
   password?: string;
   websiteUrl: string;
@@ -97,6 +98,7 @@ export interface CredentialsListPayload {
 export interface CredentialSecretPayload {
   id: string;
   title: string;
+  category?: string;
   username: string;
   password: string;
   totpCode?: string;
@@ -157,6 +159,7 @@ export interface PendingTotpSetup {
 export interface PasskeySummaryItem {
   id: string;
   title: string;
+  category?: string;
   username: string;
   credentialId: string;
 }

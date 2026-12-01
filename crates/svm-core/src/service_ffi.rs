@@ -573,7 +573,11 @@ pub(crate) fn dispatch_bridge_request(ctx_raw: usize, req_json: &str) -> String 
             let mut matches = JsonValue::new_array();
             if let Ok(rt) = unsafe { (*ctx).runtime.lock() } {
                 for item in rt.vault_service.items() {
-                    if item.trashed || item.category != Category::Login {
+                    let is_web_fillable_category = matches!(
+                        item.category,
+                        Category::Login | Category::Database | Category::Server
+                    );
+                    if item.trashed || !is_web_fillable_category {
                         continue;
                     }
                     let matches_entry = if from_popup && !query.is_empty() {
@@ -582,9 +586,12 @@ pub(crate) fn dispatch_bridge_request(ctx_raw: usize, req_json: &str) -> String 
                             || item.website_url.to_lowercase().contains(&query)
                     } else if domain.is_empty() {
                         false
-                    } else if svm_webauthn::is_matching_login_domain(&item.website_url, &domain) {
+                    } else if !item.website_url.trim().is_empty()
+                        && svm_webauthn::is_matching_login_domain(&item.website_url, &domain)
+                    {
                         true
-                    } else if item.website_url.trim().is_empty() {
+                    } else if item.category == Category::Login && item.website_url.trim().is_empty()
+                    {
                         let title_low = item.title.to_lowercase();
                         domain.len() >= 4
                             && (title_low == domain || title_low.ends_with(&format!(".{domain}")))
@@ -595,6 +602,10 @@ pub(crate) fn dispatch_bridge_request(ctx_raw: usize, req_json: &str) -> String 
                         let mut cred = JsonValue::new_object();
                         cred.insert("id", JsonValue::String(item.id.clone()));
                         cred.insert("title", JsonValue::String(item.title.clone()));
+                        cred.insert(
+                            "category",
+                            JsonValue::String(item.category.as_str().to_string()),
+                        );
                         cred.insert("username", JsonValue::String(item.username.clone()));
                         cred.insert("websiteUrl", JsonValue::String(item.website_url.clone()));
                         cred.insert("hasTotp", JsonValue::Bool(!item.totp_secret.is_empty()));
@@ -1469,6 +1480,112 @@ mod tests {
                 .and_then(|v| v.as_array())
                 .map(|a| a.len()),
             Some(0)
+        );
+
+        unsafe {
+            crate::lifecycle_ffi::svm_context_free(ctx);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_get_credentials_matches_database_and_server_with_website_url() {
+        let dir = std::env::temp_dir().join(format!(
+            "svm-bridge-db-creds-{}",
+            svm_crypto::generate_uuid_v4()
+        ));
+        let _ = std::fs::create_dir_all(&dir);
+        let dir_c = CString::new(dir.to_string_lossy().as_ref()).unwrap();
+        let ctx = unsafe { crate::lifecycle_ffi::svm_context_new(dir_c.as_ptr()) };
+        assert!(!ctx.is_null());
+
+        {
+            let mut rt = unsafe { (*ctx).runtime.lock().unwrap() };
+            rt.vault_service
+                .create_vault("Personal Vault", "MasterPass!123")
+                .unwrap();
+
+            let minio = svm_domain::VaultItem {
+                id: "db-minio".to_string(),
+                title: "MinIO Prod".to_string(),
+                category: svm_domain::Category::Database,
+                db_type: "minio".to_string(),
+                username: "minioadmin".to_string(),
+                password: "secret123".to_string(),
+                website_url: "https://minio.internal:9001".to_string(),
+                ..Default::default()
+            };
+            rt.vault_service.upsert_item(minio).unwrap();
+
+            let mysql_no_url = svm_domain::VaultItem {
+                id: "db-mysql".to_string(),
+                title: "mysql.internal".to_string(),
+                category: svm_domain::Category::Database,
+                db_type: "mysql".to_string(),
+                username: "root".to_string(),
+                password: "dbpass".to_string(),
+                ..Default::default()
+            };
+            rt.vault_service.upsert_item(mysql_no_url).unwrap();
+
+            let srv = svm_domain::VaultItem {
+                id: "srv-proxmox".to_string(),
+                title: "Proxmox VE".to_string(),
+                category: svm_domain::Category::Server,
+                username: "root".to_string(),
+                password: "pvepass".to_string(),
+                website_url: "https://pve.internal:8006".to_string(),
+                ..Default::default()
+            };
+            rt.vault_service.upsert_item(srv).unwrap();
+        }
+        unsafe {
+            (*ctx).unlocked.store(true, Ordering::SeqCst);
+        }
+
+        let minio_resp = dispatch_bridge_request(
+            ctx as usize,
+            r#"{"requestId":"r1","action":"get_credentials","payload":{"domain":"minio.internal"}}"#,
+        );
+        let minio_parsed = JsonValue::parse(&minio_resp).unwrap();
+        let minio_creds = minio_parsed
+            .get("payload")
+            .and_then(|p| p.get("credentials"))
+            .and_then(|c| c.as_array())
+            .unwrap();
+        assert_eq!(minio_creds.len(), 1);
+        assert_eq!(minio_creds[0].get_string("id").as_deref(), Some("db-minio"));
+        assert_eq!(
+            minio_creds[0].get_string("category").as_deref(),
+            Some("database")
+        );
+
+        let no_url_resp = dispatch_bridge_request(
+            ctx as usize,
+            r#"{"requestId":"r2","action":"get_credentials","payload":{"domain":"mysql.internal"}}"#,
+        );
+        let no_url_parsed = JsonValue::parse(&no_url_resp).unwrap();
+        let no_url_creds = no_url_parsed
+            .get("payload")
+            .and_then(|p| p.get("credentials"))
+            .and_then(|c| c.as_array())
+            .unwrap();
+        assert_eq!(no_url_creds.len(), 0);
+
+        let pve_resp = dispatch_bridge_request(
+            ctx as usize,
+            r#"{"requestId":"r3","action":"get_credentials","payload":{"domain":"pve.internal"}}"#,
+        );
+        let pve_parsed = JsonValue::parse(&pve_resp).unwrap();
+        let pve_creds = pve_parsed
+            .get("payload")
+            .and_then(|p| p.get("credentials"))
+            .and_then(|c| c.as_array())
+            .unwrap();
+        assert_eq!(pve_creds.len(), 1);
+        assert_eq!(
+            pve_creds[0].get_string("category").as_deref(),
+            Some("server")
         );
 
         unsafe {
