@@ -10,7 +10,7 @@ import {
   sendExtensionBridgeMessage,
 } from "../../services/protocol";
 import { autofillCredentialsOnPage, fillTotpCode } from "../autofill";
-import { classifyDocumentFields } from "../classifier";
+import { classifyDocumentFields, isSearchOrFilterInput } from "../classifier";
 
 let suppressedInput: HTMLInputElement | null = null;
 
@@ -26,12 +26,16 @@ export function setupInlineAutofillOverlay(): void {
     const isTotp = target === fields.totpInput || fields.totpInputs.includes(target);
     let isUserOrPass = target === fields.usernameInput || target === fields.passwordInput;
 
-    // Dự phòng bổ sung: nếu target là ô text/email hiển thị đứng trước passwordInput trong form
-    if (!isUserOrPass && !isTotp && fields.passwordInput) {
+    // Dự phòng bổ sung: nếu target là ô text/email hiển thị đứng trước passwordInput trong cùng biểu mẫu
+    if (!isUserOrPass && !isTotp && fields.passwordInput && !isSearchOrFilterInput(target)) {
+      const targetForm = target.closest("form");
+      const passwordForm = fields.passwordInput.closest("form");
+      const sameForm = targetForm === passwordForm;
       const p = target.compareDocumentPosition(fields.passwordInput);
       const isBeforePassword = (p & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
       const targetType = (target.type || "text").toLowerCase();
       if (
+        sameForm &&
         isBeforePassword &&
         (targetType === "text" || targetType === "email" || targetType === "") &&
         !target.disabled &&

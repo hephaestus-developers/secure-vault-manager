@@ -20,7 +20,13 @@ const CONFIRM_PASSWORD_PATTERNS =
 const LOGIN_CONTEXT_PATTERNS =
   /\b(sign[-_ ]?in|log[-_ ]?in|auth(enticate)?|sso|account)\b|đăng[-_ ]?nhập/i;
 const TOTP_PATTERNS =
-  /totp|otp|2fa|mfa|otc|pin|passcode|one[-_ ]?time|two[-_ ]?factor|2[-_ ]?factor|verification|verify|security[-_ ]?code|auth[-_ ]?code|authenticator|challenge|^x{6,8}$/i;
+  /totp|2fa|mfa|passcode|one[-_ ]?time|two[-_ ]?factor|2[-_ ]?factor|verification[-_ ]?code|security[-_ ]?code|auth[-_ ]?code|authenticator|recovery[-_ ]?code|(?:^|[^a-zA-Z0-9])(otp|otc|pin)(?:$|[^a-zA-Z0-9]|[A-Z])|^x{6,8}$/i;
+
+const NON_TOTP_INPUT_PATTERNS =
+  /\b(title|subject|summary|description|comment|body|content|message|note|slug|branch|commit|repo(sitory)?|project|group|tag|label|milestone|url|link|website|address|street|city|country|company|first[-_ ]?name|last[-_ ]?name|full[-_ ]?name)\b/i;
+
+const TOTP_PAGE_STRONG_PATTERNS =
+  /two[-_ ]?factor|2fa|mfa|totp|authenticator|one[-_ ]?time|verification[-_ ]?code|security[-_ ]?code|6[-_ ]?digit|enter[-_ ]+(?:the[-_ ]+)?code|xác[-_ ]?thực[-_ ]?(?:hai|2)[-_ ]?bước|mã[-_ ]?xác[-_ ]?thực/i;
 
 const SUBMIT_PATTERNS =
   /sign[-_ ]?in|log[-_ ]?in|đăng[-_ ]?nhập|submit|continue|tiếp[-_ ]?tục|authenticate|xác[-_ ]?thực/i;
@@ -46,6 +52,50 @@ export function isSearchOrFilterInput(input: HTMLInputElement): boolean {
   const placeholder = (input.placeholder || "").trim();
   const signature = `${input.name} ${input.id} ${placeholder} ${input.className} ${input.getAttribute("aria-label") || ""}`;
   return SEARCH_INPUT_PATTERNS.test(signature);
+}
+
+/**
+ * Lấy văn bản ngữ nghĩa của ô nhập liệu từ các thuộc tính định danh và `<label>` liên kết (không lấy `className` để tránh nhiễu CSS).
+ */
+function getInputSemanticSignature(input: HTMLInputElement): string {
+  const placeholder = (input.placeholder || "").trim();
+  const ariaLabel = input.getAttribute("aria-label") || "";
+  const testId = input.getAttribute("data-testid") || "";
+  const labelText = input.labels
+    ? Array.from(input.labels)
+        .map((lbl) => lbl.textContent?.trim() || "")
+        .join(" ")
+    : "";
+  return `${input.name} ${input.id} ${placeholder} ${ariaLabel} ${testId} ${labelText}`;
+}
+
+/**
+ * Kiểm tra xem ô nhập liệu có đặc tính hợp lệ của một trường mã OTP/2FA hay không.
+ */
+function isPlausibleTotpInput(input: HTMLInputElement, semanticSignature: string): boolean {
+  const type = (input.type || "text").toLowerCase();
+  const autocomplete = (input.getAttribute("autocomplete") || "").toLowerCase();
+  if (autocomplete === "one-time-code") {
+    return true;
+  }
+
+  if (type !== "text" && type !== "tel" && type !== "number") {
+    return false;
+  }
+
+  if (input.maxLength > 12) {
+    return false;
+  }
+
+  if (input.value.trim().length > 12) {
+    return false;
+  }
+
+  if (NON_TOTP_INPUT_PATTERNS.test(semanticSignature)) {
+    return false;
+  }
+
+  return true;
 }
 
 /**
@@ -103,7 +153,8 @@ export function classifyDocumentFields(root: Document | Element = document): Cla
     const autocomplete = (input.getAttribute("autocomplete") || "").toLowerCase();
     const inputmode = (input.getAttribute("inputmode") || "").toLowerCase();
     const placeholder = (input.placeholder || "").trim();
-    const signature = `${input.name} ${input.id} ${placeholder} ${input.className} ${input.getAttribute("aria-label") || ""}`;
+    const semanticSignature = getInputSemanticSignature(input);
+    const signature = `${semanticSignature} ${input.className}`;
 
     if (type === "password") {
       if (!passwordInput || autocomplete === "current-password") {
@@ -125,11 +176,12 @@ export function classifyDocumentFields(root: Document | Element = document): Cla
 
     const isTotpCandidate =
       autocomplete === "one-time-code" ||
-      TOTP_PATTERNS.test(signature) ||
-      /^x{6,8}$/i.test(placeholder) ||
-      /^[•·*]{6,8}$/.test(placeholder) ||
-      (input.maxLength === 6 && (type === "tel" || type === "number" || type === "text")) ||
-      (inputmode === "numeric" && input.maxLength >= 6 && input.maxLength <= 8);
+      (isPlausibleTotpInput(input, semanticSignature) &&
+        (TOTP_PATTERNS.test(semanticSignature) ||
+          /^x{6,8}$/i.test(placeholder) ||
+          /^[•·*]{6,8}$/.test(placeholder) ||
+          (input.maxLength === 6 && (type === "tel" || type === "number" || type === "text")) ||
+          (inputmode === "numeric" && input.maxLength >= 6 && input.maxLength <= 8)));
 
     if (isTotpCandidate) {
       totpCandidates.push(input);
@@ -239,22 +291,28 @@ export function classifyDocumentFields(root: Document | Element = document): Cla
     }
   }
 
-  // Heuristic dự phòng: Nếu không tìm thấy totpInput nhưng trang là màn hình Two-Factor Authentication
+  // Heuristic dự phòng: Nếu không tìm thấy totpInput nhưng trang/form là màn hình Two-Factor Authentication thực sự
   if (!totpInput && !passwordInput) {
-    const pageText = `${document.title} ${window.location.href} ${document.body?.innerText?.slice(0, 800) || ""}`;
+    const otpLikeInputs = visibleTextInputs.filter((inp) => {
+      const inpType = (inp.type || "text").toLowerCase();
+      return inpType === "text" || inpType === "tel" || inpType === "number";
+    });
+    const candidateInput = otpLikeInputs.length === 1 ? otpLikeInputs[0] : null;
+    const candidateSig = candidateInput ? getInputSemanticSignature(candidateInput) : "";
+    const formContext = candidateInput?.closest("form")?.textContent?.slice(0, 600) || "";
+    const routeAndTitle = `${document.title} ${window.location.pathname}`;
     const is2FaPage =
-      /two-factor|2fa|mfa|verification|verify|authenticator|checkpoint|xác thực hai bước/i.test(
-        pageText,
-      );
-    if (is2FaPage && visibleTextInputs.length === 1) {
-      totpInput = visibleTextInputs[0];
+      TOTP_PAGE_STRONG_PATTERNS.test(routeAndTitle) || TOTP_PAGE_STRONG_PATTERNS.test(formContext);
+
+    if (is2FaPage && candidateInput && isPlausibleTotpInput(candidateInput, candidateSig)) {
+      totpInput = candidateInput;
       totpInputs = [totpInput];
       if (usernameInput === totpInput) {
         usernameInput = null;
       }
-    } else if (is2FaPage && visibleTextInputs.length >= 4 && visibleTextInputs.length <= 8) {
-      totpInputs = visibleTextInputs;
-      totpInput = visibleTextInputs[0];
+    } else if (is2FaPage && otpLikeInputs.length >= 4 && otpLikeInputs.length <= 8) {
+      totpInputs = otpLikeInputs;
+      totpInput = otpLikeInputs[0];
       if (usernameInput && totpInputs.includes(usernameInput)) {
         usernameInput = null;
       }
