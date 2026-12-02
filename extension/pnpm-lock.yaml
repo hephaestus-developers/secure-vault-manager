@@ -14,6 +14,9 @@ importers:
       prettier:
         specifier: ^3.9.6
         version: 3.9.10
+      typescript:
+        specifier: ^5.9.3
+        version: 5.9.3
 
 packages:
 
@@ -157,6 +160,11 @@ packages:
     engines: {node: '>=14'}
     hasBin: true
 
+  typescript@5.9.3:
+    resolution: {integrity: sha512-jl1vZzPDinLr9eUt3J/t7V6FgNEw9QjvBPdysz9KfQDD41fQrC2Y4vKQdiaUpFT4bXlb1RHhLpp8wtm6M5TgSw==}
+    engines: {node: '>=14.17'}
+    hasBin: true
+
 snapshots:
 
   '@oxlint/binding-android-arm-eabi@1.93.0':
@@ -239,3 +247,5 @@ snapshots:
       '@oxlint/binding-win32-x64-msvc': 1.93.0
 
   prettier@3.9.10: {}
+
+  typescript@5.9.3: {}

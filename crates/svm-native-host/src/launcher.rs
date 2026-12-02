@@ -637,7 +637,7 @@ impl NativeHostRouter {
                     }
                 }
 
-                match svm_webauthn::create_passkey_credential(rp_id, challenge, origin) {
+                match svm_webauthn::create_passkey_credential(rp_id, challenge, origin, false) {
                     Ok(reg) => {
                         let cred_id_b64 = svm_webauthn::encode_base64url(&reg.credential_id);
                         let att_b64 = svm_webauthn::encode_base64url(&reg.attestation_object);
@@ -724,7 +724,9 @@ impl NativeHostRouter {
                 };
 
                 let cred_id_str = svm_webauthn::extract_passkey_credential_id(&item);
-                match svm_webauthn::execute_passkey_assertion(&mut item, rp_id, challenge, origin) {
+                match svm_webauthn::execute_passkey_assertion(
+                    &mut item, rp_id, challenge, origin, false,
+                ) {
                     Ok(assertion) => {
                         let _ = self.vault.upsert_item(item);
                         let cred_id_b64 = if !cred_id_str.is_empty() {

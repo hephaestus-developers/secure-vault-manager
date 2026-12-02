@@ -34,7 +34,7 @@ Khác biệt với các dịch vụ đám mây tiềm ẩn nguy cơ rò rỉ d�
 
 - **100% Cục bộ:** Dữ liệu chỉ nằm trên máy tính của bạn, không bao giờ gửi đến bất kỳ máy chủ bên thứ ba nào.
 - **Không Telemetry & Không Theo Dõi:** Hoàn toàn không thu thập dữ liệu hành vi người dùng, không quảng cáo, không yêu cầu tạo tài khoản trực tuyến.
-- **Mã Hóa Chuẩn Quân Sự:** Kho dữ liệu được bảo vệ bằng thuật toán mã hóa tối tân **ChaCha20-Poly1305** kết hợp dẫn xuất khóa **PBKDF2-HMAC-SHA256 (100.000 vòng lặp)**.
+- **Mã Hóa Chuẩn Quân Sự:** Kho dữ liệu được bảo vệ bằng thuật toán mã hóa tối tân **ChaCha20-Poly1305** kết hợp dẫn xuất khóa **PBKDF2-HMAC-SHA256 (600.000 vòng lặp)**.
 - **Trải Nghiệm Mượt Mà:** Ứng dụng Desktop Native siêu nhanh, khởi động tức thì, tối ưu tài nguyên hệ thống, hỗ trợ song ngữ (Tiếng Việt / English) và giao diện Dark/Light hiện đại.
 
 ---
@@ -76,7 +76,7 @@ Khác biệt với các dịch vụ đám mây tiềm ẩn nguy cơ rò rỉ d�
 ### 5. Mở Khóa Sinh Trắc Học & Khóa Phục Hồi Khẩn Cấp
 
 - Hỗ trợ mở khóa nhanh bằng **Vân tay**, **Windows Hello**, **Touch ID** hoặc Keyring hệ thống mà không cần nhập lại Master Password dài.
-- Cung cấp **Mã khóa phục hồi (Emergency Recovery Key)** độc lập dạng 32 ký tự định dạng chuẩn, giúp bạn luôn khôi phục được toàn bộ dữ liệu nếu chẳng may quên Master Password.
+- Cung cấp **Mã khóa phục hồi (Emergency Recovery Key)** độc lập dạng 24 ký tự định dạng chuẩn, giúp bạn luôn khôi phục được toàn bộ dữ liệu nếu chẳng may quên Master Password.
 
 ### 6. OpenSSH Agent Tích Hợp
 

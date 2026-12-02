@@ -18,7 +18,9 @@ pub mod password;
 pub use aead::{chacha20_poly1305_decrypt, chacha20_poly1305_encrypt};
 pub use encoding::{base32_decode, base64_decode, base64_encode, hex_decode, hex_encode};
 pub use hash::{hmac_sha1, hmac_sha256, sha1, sha256};
-pub use kdf::{derive_kek, pbkdf2_hmac_sha256};
+pub use kdf::{
+    derive_kek, is_valid_kdf_iterations, pbkdf2_hmac_sha256, KDF_ITERATIONS, LEGACY_KDF_ITERATIONS,
+};
 pub use mem::{
     generate_recovery_key, generate_uuid_v4, mem_lock, mem_unlock, normalize_recovery_key,
     random_bytes, seed_entropy, zeroize_slice, zeroize_string,

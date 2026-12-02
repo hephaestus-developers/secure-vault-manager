@@ -42,11 +42,21 @@ pub struct PasskeyAssertion {
     pub user_handle: Option<Vec<u8>>,
 }
 
+/// Bit UV (User Verified) chỉ được bật khi người dùng thật sự đã được xác thực.
+fn uv_flag(user_verified: bool) -> u8 {
+    if user_verified {
+        0x04
+    } else {
+        0x00
+    }
+}
+
 /// Sinh khóa mới và tạo Attestation Object (FIDO2 MakeCredential / WebAuthn Create).
 pub fn create_passkey_credential(
     rp_id: &str,
     challenge: &str,
     origin: &str,
+    user_verified: bool,
 ) -> Result<PasskeyRegistration, String> {
     let rng = SystemRandom::new();
 
@@ -77,14 +87,14 @@ pub fn create_passkey_credential(
 
     // 4. Xây dựng Authenticator Data:
     // - rpIdHash (32 bytes)
-    // - flags (1 byte): UP (0x01) | UV (0x04) | AT (0x40) = 0x45
+    // - flags (1 byte): UP (0x01) | AT (0x40), thêm UV (0x04) nếu đã xác thực người dùng
     // - signCount (4 bytes big-endian): 0
     // - attestedCredentialData: AAGUID (16 bytes) || credIdLen (2 bytes) || credentialId (32 bytes) || cose_key
     let mut auth_data = Vec::with_capacity(37 + 16 + 2 + credential_id.len() + cose_key.len());
 
     let rp_id_hash = sha256(rp_id.as_bytes());
     auth_data.extend_from_slice(&rp_id_hash);
-    auth_data.push(0x45); // Flags: UP=1, UV=1, AT=1
+    auth_data.push(0x41 | uv_flag(user_verified)); // UP=1, AT=1, UV theo thực tế
     auth_data.extend_from_slice(&0u32.to_be_bytes()); // signCount = 0
 
     // Attested Credential Data
@@ -110,6 +120,7 @@ pub fn create_passkey_credential(
 }
 
 /// Thực thi ký số Assertion cho yêu cầu đăng nhập (`passkey_get`).
+#[allow(clippy::too_many_arguments)]
 pub fn authenticate_passkey_assertion(
     rp_id: &str,
     challenge: &str,
@@ -118,6 +129,7 @@ pub fn authenticate_passkey_assertion(
     private_key_pkcs8: &[u8],
     sign_count: u32,
     user_handle: Option<Vec<u8>>,
+    user_verified: bool,
 ) -> Result<PasskeyAssertion, String> {
     let rng = SystemRandom::new();
 
@@ -127,12 +139,12 @@ pub fn authenticate_passkey_assertion(
 
     // 1. Authenticator Data cho Assertion:
     // - rpIdHash (32 bytes)
-    // - flags (1 byte): UP (0x01) | UV (0x04) = 0x05
+    // - flags (1 byte): UP (0x01), thêm UV (0x04) nếu đã xác thực người dùng
     // - signCount (4 bytes big-endian)
     let rp_id_hash = sha256(rp_id.as_bytes());
     let mut auth_data = Vec::with_capacity(37);
     auth_data.extend_from_slice(&rp_id_hash);
-    auth_data.push(0x05); // Flags: UP=1, UV=1
+    auth_data.push(0x01 | uv_flag(user_verified)); // UP=1, UV theo thực tế
     auth_data.extend_from_slice(&sign_count.to_be_bytes());
 
     // 2. Client Data JSON (escape JSON an toàn)
@@ -163,9 +175,13 @@ mod tests {
 
     #[test]
     fn test_passkey_create_and_assertion_roundtrip() {
-        let reg =
-            create_passkey_credential("github.com", "random_challenge_123", "https://github.com")
-                .expect("create passkey");
+        let reg = create_passkey_credential(
+            "github.com",
+            "random_challenge_123",
+            "https://github.com",
+            false,
+        )
+        .expect("create passkey");
         assert_eq!(reg.credential_id.len(), 32);
         assert_eq!(reg.algorithm, -7);
         assert!(!reg.attestation_object.is_empty());
@@ -179,6 +195,7 @@ mod tests {
             &reg.private_key_pkcs8,
             1,
             Some(b"user_123".to_vec()),
+            true,
         )
         .expect("authenticate passkey");
 
@@ -186,6 +203,19 @@ mod tests {
         assert!(!assertion.signature.is_empty());
         assert_eq!(assertion.authenticator_data.len(), 37);
         assert_eq!(assertion.authenticator_data[32], 0x05); // UP=1, UV=1
+
+        let unverified = authenticate_passkey_assertion(
+            "github.com",
+            "c",
+            "https://github.com",
+            &reg.credential_id,
+            &reg.private_key_pkcs8,
+            2,
+            None,
+            false,
+        )
+        .expect("authenticate passkey");
+        assert_eq!(unverified.authenticator_data[32], 0x01); // UP=1, UV=0
         assert_eq!(assertion.user_handle, Some(b"user_123".to_vec()));
     }
 }

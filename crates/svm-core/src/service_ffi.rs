@@ -175,6 +175,10 @@ pub unsafe extern "C" fn svm_import_preview(
     let preview_id = format!("prev-{}", generate_uuid_v4());
 
     if let Ok(mut rt) = (*ctx).runtime.lock() {
+        if !rt.vault_service.is_unlocked() {
+            return SvmStatusCode::Locked;
+        }
+        rt.clear_import_previews();
         rt.import_previews.push((preview_id.clone(), items));
     } else {
         return SvmStatusCode::Panic;
@@ -310,9 +314,11 @@ pub unsafe extern "C" fn svm_ssh_agent_stop(ctx: *mut SvmContext) -> SvmStatusCo
     if ctx.is_null() {
         return SvmStatusCode::InvalidArg;
     }
-    if let Ok(mut rt) = (*ctx).runtime.lock() {
-        rt.ssh_agent.stop();
-    }
+    let stopping = match (*ctx).runtime.lock() {
+        Ok(mut rt) => rt.begin_stop_ssh(),
+        Err(_) => return SvmStatusCode::Panic,
+    };
+    stopping.wait();
     (*ctx).emit_event(EVENT_SSH_STATUS, "{\"running\":false}");
     SvmStatusCode::Ok
 }
@@ -407,6 +413,15 @@ fn make_err_envelope(request_id: &str, code: &str, message: &str) -> String {
     err.insert("message", JsonValue::String(message.to_string()));
     obj.insert("error", err);
     obj.to_json_string()
+}
+
+/// Xác thực người dùng qua hệ điều hành khi trang web yêu cầu (`userVerification: "required"`).
+/// Trả về `Some(uv)` là giá trị trung thực của cờ UV, hoặc `None` nếu bắt buộc mà thất bại.
+fn verify_user_for_passkey(payload: &JsonValue) -> Option<bool> {
+    if payload.get_str_or("userVerification", "preferred") != "required" {
+        return Some(false);
+    }
+    svm_system::authenticate_os_user("Confirm passkey").then_some(true)
 }
 
 pub(crate) fn dispatch_bridge_request(ctx_raw: usize, req_json: &str) -> String {
@@ -544,6 +559,7 @@ pub(crate) fn dispatch_bridge_request(ctx_raw: usize, req_json: &str) -> String 
         "lock_vault" => {
             if let Ok(mut rt) = unsafe { (*ctx).runtime.lock() } {
                 rt.vault_service.lock();
+                rt.after_lock();
             }
             unsafe {
                 (*ctx).unlocked.store(false, Ordering::SeqCst);
@@ -570,6 +586,7 @@ pub(crate) fn dispatch_bridge_request(ctx_raw: usize, req_json: &str) -> String 
                 .to_lowercase();
             let from_popup = payload.get_bool_or("fromPopup", false);
             let query = payload.get_str_or("query", "").trim().to_lowercase();
+            let page_origin = payload.get_str_or("callerOrigin", "");
             let mut matches = JsonValue::new_array();
             if let Ok(rt) = unsafe { (*ctx).runtime.lock() } {
                 for item in rt.vault_service.items() {
@@ -598,7 +615,10 @@ pub(crate) fn dispatch_bridge_request(ctx_raw: usize, req_json: &str) -> String 
                     } else {
                         false
                     };
-                    if matches_entry {
+                    if matches_entry
+                        && (from_popup
+                            || !svm_webauthn::is_insecure_fill(&item.website_url, page_origin))
+                    {
                         let mut cred = JsonValue::new_object();
                         cred.insert("id", JsonValue::String(item.id.clone()));
                         cred.insert("title", JsonValue::String(item.title.clone()));
@@ -663,6 +683,16 @@ pub(crate) fn dispatch_bridge_request(ctx_raw: usize, req_json: &str) -> String 
                             request_id,
                             "DOMAIN_MISMATCH",
                             "Mục đăng nhập không khớp với tên miền trang web hiện tại",
+                        );
+                    }
+                    if svm_webauthn::is_insecure_fill(
+                        &item.website_url,
+                        payload.get_str_or("callerOrigin", ""),
+                    ) {
+                        return make_err_envelope(
+                            request_id,
+                            "INSECURE_ORIGIN",
+                            "Không điền mật khẩu HTTPS vào trang HTTP không mã hóa",
                         );
                     }
                     let mut data = JsonValue::new_object();
@@ -798,6 +828,16 @@ pub(crate) fn dispatch_bridge_request(ctx_raw: usize, req_json: &str) -> String 
                         .iter()
                         .find(|it| !it.trashed && it.id == item_id)
                     {
+                        if svm_webauthn::is_insecure_fill(
+                            &it.website_url,
+                            payload.get_str_or("callerOrigin", ""),
+                        ) {
+                            return make_err_envelope(
+                                request_id,
+                                "INSECURE_ORIGIN",
+                                "Không điền mã 2FA vào trang HTTP không mã hóa",
+                            );
+                        }
                         if !from_popup
                             && !caller_domain.is_empty()
                             && !it.website_url.trim().is_empty()
@@ -908,7 +948,14 @@ pub(crate) fn dispatch_bridge_request(ctx_raw: usize, req_json: &str) -> String 
                 }
             }
 
-            match svm_webauthn::create_passkey_credential(rp_id, challenge, origin) {
+            let Some(user_verified) = verify_user_for_passkey(&payload) else {
+                return make_err_envelope(
+                    request_id,
+                    "USER_VERIFICATION_FAILED",
+                    "Xác thực người dùng thất bại hoặc bị hủy",
+                );
+            };
+            match svm_webauthn::create_passkey_credential(rp_id, challenge, origin, user_verified) {
                 Ok(reg) => {
                     let cred_id_b64 = svm_webauthn::encode_base64url(&reg.credential_id);
                     let att_b64 = svm_webauthn::encode_base64url(&reg.attestation_object);
@@ -936,12 +983,21 @@ pub(crate) fn dispatch_bridge_request(ctx_raw: usize, req_json: &str) -> String 
                     };
                     let item = svm_webauthn::build_passkey_item(&params, &reg);
 
-                    let mut saved_id = String::new();
-                    if let Ok(mut rt) = unsafe { (*ctx).runtime.lock() } {
-                        if let Ok(id) = rt.vault_service.upsert_item(item) {
-                            saved_id = id;
+                    // Chỉ báo thành công khi khóa đã nằm trên đĩa, nếu không người dùng mất tài khoản.
+                    let saved = match unsafe { (*ctx).runtime.lock() } {
+                        Ok(mut rt) => rt.vault_service.upsert_item(item),
+                        Err(_) => Err(DomainError::Internal("Runtime lock failed".to_string())),
+                    };
+                    let saved_id = match saved {
+                        Ok(id) => id,
+                        Err(e) => {
+                            return make_err_envelope(
+                                request_id,
+                                "PASSKEY_SAVE_FAILED",
+                                e.message(),
+                            )
                         }
-                    }
+                    };
                     unsafe {
                         (*ctx).emit_event(EVENT_ITEMS_CHANGED, "{}");
                     }
@@ -1007,7 +1063,24 @@ pub(crate) fn dispatch_bridge_request(ctx_raw: usize, req_json: &str) -> String 
             };
 
             let cred_id_str = svm_webauthn::extract_passkey_credential_id(&item);
-            match svm_webauthn::execute_passkey_assertion(&mut item, rp_id, challenge, origin) {
+            let Some(user_verified) = verify_user_for_passkey(&payload) else {
+                return make_err_envelope(
+                    request_id,
+                    "USER_VERIFICATION_FAILED",
+                    "Xác thực người dùng thất bại hoặc bị hủy",
+                );
+            };
+            // Hộp thoại xác thực có thể mở khá lâu: kho có thể đã khóa trong lúc chờ.
+            if !unsafe { (*ctx).unlocked.load(Ordering::SeqCst) } {
+                return make_err_envelope(request_id, "VAULT_LOCKED", "Kho dữ liệu đang bị khóa.");
+            }
+            match svm_webauthn::execute_passkey_assertion(
+                &mut item,
+                rp_id,
+                challenge,
+                origin,
+                user_verified,
+            ) {
                 Ok(assertion) => {
                     if let Ok(mut rt) = unsafe { (*ctx).runtime.lock() } {
                         let _ = rt.vault_service.upsert_item(item);
@@ -1095,9 +1168,11 @@ pub unsafe extern "C" fn svm_bridge_stop(ctx: *mut SvmContext) -> SvmStatusCode 
     if ctx.is_null() {
         return SvmStatusCode::InvalidArg;
     }
-    if let Ok(mut rt) = (*ctx).runtime.lock() {
-        rt.bridge.stop();
-    }
+    let stopping = match (*ctx).runtime.lock() {
+        Ok(mut rt) => rt.bridge.begin_stop(),
+        Err(_) => return SvmStatusCode::Panic,
+    };
+    stopping.wait();
     (*ctx).emit_event(EVENT_BRIDGE_STATUS, "{\"listening\":false}");
     SvmStatusCode::Ok
 }
@@ -1323,7 +1398,7 @@ pub unsafe extern "C" fn svm_favicon_fetch(
             && buf.len() <= MAX_FAVICON_BYTES
             && is_supported_image_bytes(&buf)
         {
-            let _ = svm_storage::atomic_write_file(&cache_path, &buf);
+            let _ = svm_storage::atomic_write_private_file(&cache_path, &buf);
             write_svm_buffer(buf, out_png);
             return SvmStatusCode::Ok;
         }

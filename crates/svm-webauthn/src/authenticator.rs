@@ -69,6 +69,7 @@ pub fn execute_passkey_assertion(
     rp_id: &str,
     challenge: &str,
     origin: &str,
+    user_verified: bool,
 ) -> Result<PasskeyAssertion, String> {
     let priv_bytes = svm_crypto::base64_decode(&item.password).unwrap_or_default();
     if priv_bytes.is_empty() {
@@ -90,6 +91,7 @@ pub fn execute_passkey_assertion(
         &priv_bytes,
         next_sign_count,
         user_handle_bytes,
+        user_verified,
     )
 }
 
@@ -196,6 +198,44 @@ pub fn is_matching_login_domain(saved_url_or_host: &str, target_domain: &str) ->
     }
 
     false
+}
+
+fn is_ip_or_localhost(host: &str) -> bool {
+    host == "localhost"
+        || host.ends_with(".localhost")
+        || host.parse::<std::net::Ipv4Addr>().is_ok()
+        || host.starts_with('[')
+}
+
+/// Điền mục này vào trang `page_origin` có làm lộ mật khẩu HTTPS qua kết nối HTTP hay không.
+///
+/// Chỉ cho phép điền vào trang HTTP khi người dùng đã lưu rõ `http://`, hoặc lưu không kèm
+/// scheme cho địa chỉ IP / localhost (thiết bị nội bộ). `page_origin` rỗng nghĩa là không có
+/// trang đích (ví dụ chỉ sao chép từ popup).
+pub fn is_insecure_fill(saved_url: &str, page_origin: &str) -> bool {
+    let page = page_origin.trim().to_ascii_lowercase();
+    if !page.starts_with("http://") {
+        return false;
+    }
+    // Trên chính máy này lưu lượng không đi qua mạng.
+    let page_host = extract_normalized_host(&page).unwrap_or_default();
+    if page_host == "localhost"
+        || page_host.ends_with(".localhost")
+        || page_host
+            .parse::<std::net::Ipv4Addr>()
+            .is_ok_and(|ip| ip.is_loopback())
+        || page.starts_with("http://[::1]")
+    {
+        return false;
+    }
+    let saved = saved_url.trim().to_ascii_lowercase();
+    if saved.starts_with("http://") {
+        return false;
+    }
+    if saved.contains("://") {
+        return true;
+    }
+    !extract_normalized_host(&saved).is_some_and(|h| is_ip_or_localhost(&h))
 }
 
 /// Trích xuất `passkey_credential_id` (Base64URL) của một mục Passkey.
@@ -314,6 +354,7 @@ mod tests {
             "webauthn.io",
             "dGVzdGNoYWxsZW5nZQ",
             "https://webauthn.io",
+            false,
         )
         .expect("create passkey");
         let params = PasskeyItemParams {
@@ -385,5 +426,26 @@ mod tests {
         assert!(!is_matching_login_domain("https://google.com", "com"));
         assert!(!is_matching_login_domain("", "google.com"));
         assert!(!is_matching_login_domain("https://google.com", ""));
+    }
+
+    #[test]
+    fn test_is_insecure_fill() {
+        assert!(is_insecure_fill("https://bank.com", "http://bank.com"));
+        assert!(is_insecure_fill("bank.com", "http://bank.com"));
+        assert!(is_insecure_fill("", "http://bank.com"));
+        assert!(is_insecure_fill("https://bank.com", "HTTP://bank.com:80"));
+        assert!(is_insecure_fill(
+            "https://localhost.evil.com",
+            "http://localhost.evil.com"
+        ));
+
+        assert!(!is_insecure_fill("https://bank.com", "https://bank.com"));
+        assert!(!is_insecure_fill("http://old.site", "http://old.site"));
+        assert!(!is_insecure_fill("192.168.1.1", "http://192.168.1.1"));
+        assert!(!is_insecure_fill(
+            "https://localhost",
+            "http://localhost:3000"
+        ));
+        assert!(!is_insecure_fill("https://bank.com", ""));
     }
 }

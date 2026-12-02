@@ -3,7 +3,7 @@
  * @brief Điểm nhập Background Service Worker (Manifest V3) điều phối Autofill, TOTP và Passkey.
  */
 
-import { isDomainMatch, isValidWebAuthnRpId } from "../services/domain";
+import { isDomainMatch, isInsecureFill, isValidWebAuthnRpId } from "../services/domain";
 import {
   BridgeRequest,
   createBridgeRequest,
@@ -303,9 +303,18 @@ if (chromeApi?.runtime?.onMessage) {
           const req = createBridgeRequest("get_credentials", {
             ...message.payload,
             domain: queryDomain,
+            callerOrigin: isContentScript ? senderOrigin : "",
             fromPopup: !isContentScript,
           });
-          const resp = await transport.dispatch<{ credentials?: Array<{ id: string }> }>(req);
+          const resp = await transport.dispatch<{
+            credentials?: Array<{ id: string; websiteUrl?: string }>;
+          }>(req);
+          // Lọc cả ở đây để vẫn an toàn khi Desktop App là bản cũ
+          if (isContentScript && Array.isArray(resp.payload?.credentials)) {
+            resp.payload.credentials = resp.payload.credentials.filter(
+              (it) => !isInsecureFill(it.websiteUrl || "", senderOrigin),
+            );
+          }
           if (resp.ok && Array.isArray(resp.payload?.credentials) && senderTabId) {
             let itemSet = authorizedTabItems.get(senderTabId);
             if (!itemSet) {
@@ -340,6 +349,7 @@ if (chromeApi?.runtime?.onMessage) {
           message.payload = {
             ...message.payload,
             callerDomain: isContentScript ? senderHostname : "",
+            callerOrigin: isContentScript ? senderOrigin : "",
             fromPopup: !isContentScript,
           };
           const resp = await transport.dispatch(message);

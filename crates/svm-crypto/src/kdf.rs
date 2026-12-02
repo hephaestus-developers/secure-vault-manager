@@ -107,9 +107,21 @@ pub fn pbkdf2_hmac_sha256(password: &[u8], salt: &[u8], iterations: u32, out: &m
     opad_state.fill(0);
 }
 
-/// Dẫn xuất khóa bọc 256-bit (KEK) từ mật khẩu Master Password và Salt 16-byte.
-pub fn derive_kek(password: &str, salt: &[u8; 16]) -> [u8; 32] {
+/// Số vòng PBKDF2 của định dạng tệp cũ (v1).
+pub const LEGACY_KDF_ITERATIONS: u32 = 100_000;
+/// Số vòng PBKDF2 dùng cho dữ liệu mới (khuyến nghị OWASP cho PBKDF2-HMAC-SHA256).
+pub const KDF_ITERATIONS: u32 = 600_000;
+/// Giới hạn trên chấp nhận khi đọc từ tệp, chống tệp giả mạo làm treo ứng dụng.
+pub const MAX_KDF_ITERATIONS: u32 = 10_000_000;
+
+/// Kiểm tra số vòng lặp đọc từ tệp có nằm trong khoảng an toàn hay không.
+pub fn is_valid_kdf_iterations(iterations: u32) -> bool {
+    (LEGACY_KDF_ITERATIONS..=MAX_KDF_ITERATIONS).contains(&iterations)
+}
+
+/// Dẫn xuất khóa bọc 256-bit (KEK) từ mật khẩu, Salt 16-byte và số vòng lặp.
+pub fn derive_kek(password: &str, salt: &[u8; 16], iterations: u32) -> [u8; 32] {
     let mut kek = [0u8; 32];
-    pbkdf2_hmac_sha256(password.as_bytes(), salt, 100_000, &mut kek);
+    pbkdf2_hmac_sha256(password.as_bytes(), salt, iterations, &mut kek);
     kek
 }

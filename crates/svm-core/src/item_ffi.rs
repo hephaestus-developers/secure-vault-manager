@@ -264,7 +264,10 @@ pub unsafe extern "C" fn svm_history_restore(
             return SvmStatusCode::Panic;
         };
         match rt.vault_service.restore_history(&iid, revision) {
-            Ok(()) => SvmStatusCode::Ok,
+            Ok(()) => {
+                rt.sync_ssh_keys();
+                SvmStatusCode::Ok
+            }
             Err(e) => handle_domain_err(e),
         }
     })

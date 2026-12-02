@@ -2,6 +2,7 @@
 
 use svm_crypto::{
     generate_recovery_key, mem_lock, mem_unlock, random_bytes, zeroize_slice, zeroize_string,
+    KDF_ITERATIONS,
 };
 use svm_domain::{DomainError, ItemRevision, JsonValue, TrashItem, VaultItem, VaultProfile};
 use svm_storage::{VaultHeader, VaultStorage};
@@ -9,7 +10,8 @@ use svm_storage::{VaultHeader, VaultStorage};
 use crate::attachment::AttachmentMeta;
 use crate::defaults::{build_default_vaults, current_timestamp_ms};
 
-fn zeroize_vault_item(item: &mut VaultItem) {
+/// Xóa trắng mọi trường của một mục trong bộ nhớ.
+pub fn zeroize_vault_item(item: &mut VaultItem) {
     zeroize_string(&mut item.id);
     zeroize_string(&mut item.vault_id);
     zeroize_string(&mut item.title);
@@ -508,10 +510,35 @@ impl VaultService {
         zeroize_slice(&mut dek);
         mem_lock(&self.dek);
         self.unlocked = true;
+        self.upgrade_kdf_if_needed(password_or_payload);
         if self.auto_empty_trash {
             let _ = self.purge_expired_trash(30);
         }
         Ok(())
+    }
+
+    /// Nâng kho cũ lên số vòng KDF hiện tại (DEK giữ nguyên). Nếu ghi đĩa thất bại,
+    /// giữ header cũ và thử lại ở lần mở khóa sau.
+    fn upgrade_kdf_if_needed(&mut self, password: &str) {
+        let Some(old) = self.header.clone() else {
+            return;
+        };
+        let mut header = old.clone();
+        if header.master_iterations < KDF_ITERATIONS {
+            header.rewrap_master_password(&self.dek, password);
+        }
+        if header.recovery_iterations < KDF_ITERATIONS && !self.recovery_key.is_empty() {
+            header.rewrap_recovery_key(&self.dek, &self.recovery_key);
+        }
+        if header.master_iterations == old.master_iterations
+            && header.recovery_iterations == old.recovery_iterations
+        {
+            return;
+        }
+        self.header = Some(header);
+        if self.persist().is_err() {
+            self.header = Some(old);
+        }
     }
 
     /// Mở khóa kho bằng xác thực sinh trắc học / hệ điều hành thật.

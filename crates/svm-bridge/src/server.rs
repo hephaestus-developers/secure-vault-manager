@@ -5,11 +5,12 @@ use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
 use std::time::Duration;
 
 #[cfg(unix)]
-use std::os::unix::net::UnixListener;
+use std::os::unix::net::{UnixListener, UnixStream};
 
 use svm_crypto::generate_uuid_v4;
 use svm_domain::{DomainError, JsonValue};
@@ -131,6 +132,48 @@ pub fn detect_native_host_binary() -> PathBuf {
     }
 }
 
+/// Một kết nối client đang được phục vụ.
+struct ActiveConn {
+    handle: JoinHandle<()>,
+    #[cfg(unix)]
+    stream: Option<UnixStream>,
+}
+
+type ConnList = Arc<Mutex<Vec<ActiveConn>>>;
+
+fn track_conn(conns: &ConnList, conn: ActiveConn) {
+    let mut list = conns.lock().unwrap_or_else(|e| e.into_inner());
+    list.retain(|c| !c.handle.is_finished());
+    list.push(conn);
+}
+
+/// Các luồng kết nối đã được yêu cầu đóng. Gọi `wait` khi KHÔNG giữ khóa runtime,
+/// vì luồng kết nối có thể đang cần khóa đó để hoàn tất yêu cầu.
+#[must_use]
+pub struct StoppingConnections(Vec<ActiveConn>);
+
+impl StoppingConnections {
+    /// Chờ mọi luồng kết nối kết thúc hẳn.
+    pub fn wait(self) {
+        for conn in self.0 {
+            #[cfg(windows)]
+            {
+                use std::os::windows::io::AsRawHandle;
+                // Hủy thao tác đọc Named Pipe đang chặn cho tới khi luồng thoát.
+                while !conn.handle.is_finished() {
+                    unsafe {
+                        windows_sys::Win32::System::IO::CancelSynchronousIo(
+                            conn.handle.as_raw_handle() as _,
+                        );
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            }
+            let _ = conn.handle.join();
+        }
+    }
+}
+
 /// Máy chủ cầu nối tiếp nhận và điều phối các yêu cầu từ Browser Extension.
 pub struct BridgeServer {
     listening: bool,
@@ -138,7 +181,8 @@ pub struct BridgeServer {
     clients: Vec<PairedClient>,
     bound_socket_path: Option<PathBuf>,
     shutdown_signal: Arc<AtomicBool>,
-    listener_thread: Option<std::thread::JoinHandle<()>>,
+    listener_thread: Option<JoinHandle<()>>,
+    conns: ConnList,
 }
 
 impl BridgeServer {
@@ -152,6 +196,7 @@ impl BridgeServer {
             bound_socket_path: None,
             shutdown_signal: Arc::new(AtomicBool::new(false)),
             listener_thread: None,
+            conns: ConnList::default(),
         };
         s.load_clients();
         s
@@ -176,10 +221,11 @@ impl BridgeServer {
             return;
         }
         self.listening = true;
-        self.shutdown_signal.store(false, Ordering::SeqCst);
+        self.shutdown_signal = Arc::new(AtomicBool::new(false));
 
         let shutdown = Arc::clone(&self.shutdown_signal);
         let handler: Arc<dyn Fn(&str) -> String + Send + Sync> = Arc::new(handler);
+        let conns = Arc::clone(&self.conns);
 
         #[cfg(unix)]
         {
@@ -237,9 +283,22 @@ impl BridgeServer {
                             Ok((mut stream, _)) => {
                                 let _ = stream.set_nonblocking(false);
                                 let h = Arc::clone(&handler);
-                                std::thread::spawn(move || {
-                                    handle_client_stream(&mut stream, &h);
+                                // Không có bản sao để đóng thì không phục vụ: luồng sẽ không thể dừng.
+                                let Ok(closer) = stream.try_clone() else {
+                                    continue;
+                                };
+                                let sd = Arc::clone(&shutdown);
+                                let handle = std::thread::spawn(move || {
+                                    handle_client_stream(&mut stream, &h, &sd);
+                                    let _ = stream.shutdown(std::net::Shutdown::Both);
                                 });
+                                track_conn(
+                                    &conns,
+                                    ActiveConn {
+                                        handle,
+                                        stream: Some(closer),
+                                    },
+                                );
                             }
                             Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                                 std::thread::sleep(Duration::from_millis(30));
@@ -303,9 +362,11 @@ impl BridgeServer {
                     }
                     let mut file = unsafe { fs::File::from_raw_handle(h_pipe as _) };
                     let h_cb = Arc::clone(&handler);
-                    std::thread::spawn(move || {
-                        handle_client_stream(&mut file, &h_cb);
+                    let sd = Arc::clone(&shutdown);
+                    let handle = std::thread::spawn(move || {
+                        handle_client_stream(&mut file, &h_cb, &sd);
                     });
+                    track_conn(&conns, ActiveConn { handle });
                 }
             });
             self.listener_thread = Some(handle);
@@ -314,8 +375,13 @@ impl BridgeServer {
 
     /// Dừng lắng nghe socket và đóng các kết nối.
     pub fn stop(&mut self) {
+        self.begin_stop().wait();
+    }
+
+    /// Ngừng nhận kết nối mới và yêu cầu đóng các kết nối hiện có mà không chờ chúng.
+    pub fn begin_stop(&mut self) -> StoppingConnections {
         if !self.listening {
-            return;
+            return StoppingConnections(Vec::new());
         }
         self.listening = false;
         self.shutdown_signal.store(true, Ordering::SeqCst);
@@ -344,6 +410,14 @@ impl BridgeServer {
         {
             self.bound_socket_path = None;
         }
+        let active = std::mem::take(&mut *self.conns.lock().unwrap_or_else(|e| e.into_inner()));
+        #[cfg(unix)]
+        for conn in &active {
+            if let Some(stream) = &conn.stream {
+                let _ = stream.shutdown(std::net::Shutdown::Both);
+            }
+        }
+        StoppingConnections(active)
     }
 
     /// Ghi nhận hoặc cập nhật phiên trình duyệt đang hoạt động (Active Session).
@@ -421,7 +495,7 @@ impl BridgeServer {
         for c in &self.clients {
             arr.push(c.to_json());
         }
-        let _ = svm_storage::atomic_write_file(&path, arr.to_json_string().as_bytes());
+        let _ = svm_storage::atomic_write_private_file(&path, arr.to_json_string().as_bytes());
     }
 
     /// Trả về danh sách client dưới dạng chuỗi JSON `[]`.
@@ -499,13 +573,48 @@ impl BridgeServer {
 
     /// Cài đặt tệp cấu hình Native Messaging Host manifest vào thư mục cấu hình trình duyệt người dùng.
     pub fn install_manifests(&self, data_dir: &str) -> Result<Vec<String>, DomainError> {
+        let home = std::env::var("HOME")
+            .or_else(|_| std::env::var("USERPROFILE"))
+            .unwrap_or_else(|_| "/tmp".to_string());
+        let mut installed_paths = self.install_manifests_in(&home, data_dir)?;
+
+        #[cfg(windows)]
+        {
+            let dir =
+                Path::new(&self.manifest_fallback_base(data_dir)).join("native-messaging-hosts");
+            register_windows_native_host(
+                &dir.join("io.hephaestus.secure_vault_manager.json")
+                    .to_string_lossy(),
+                &dir.join("io.hephaestus.secure_vault_manager.firefox.json")
+                    .to_string_lossy(),
+            );
+        }
+
+        // Tự động cấu hình External Extensions cho các trình duyệt Chromium
+        if let Ok(mut ext_paths) =
+            crate::external_installer::ExternalExtensionInstaller::install_external_extensions()
+        {
+            installed_paths.append(&mut ext_paths);
+        }
+        Ok(installed_paths)
+    }
+
+    fn manifest_fallback_base(&self, data_dir: &str) -> String {
+        if !data_dir.trim().is_empty() {
+            data_dir.to_string()
+        } else if !self.data_dir.trim().is_empty() {
+            self.data_dir.clone()
+        } else {
+            svm_storage::resolve_default_data_dir()
+        }
+    }
+
+    /// Ghi các tệp manifest bên dưới `home` và `data_dir` (không đụng tới registry hay thư mục khác).
+    fn install_manifests_in(&self, home: &str, data_dir: &str) -> Result<Vec<String>, DomainError> {
         let host_bin = detect_native_host_binary();
         let host_bin_str = host_bin.to_string_lossy().to_string();
 
         let mut installed_paths = Vec::new();
-        let home = std::env::var("HOME")
-            .or_else(|_| std::env::var("USERPROFILE"))
-            .unwrap_or_else(|_| "/tmp".to_string());
 
         let candidate_dirs = [
             // Linux Chromium-family
@@ -537,7 +646,7 @@ impl BridgeServer {
         );
         chrome_manifest.insert("path", JsonValue::String(host_bin_str.clone()));
         chrome_manifest.insert("type", JsonValue::String("stdio".to_string()));
-        let detected_origins = self.detect_chrome_extension_origins(&home);
+        let detected_origins = self.detect_chrome_extension_origins(home);
         let mut origins = JsonValue::new_array();
         for orig in detected_origins {
             origins.push(JsonValue::String(orig));
@@ -582,15 +691,7 @@ impl BridgeServer {
         }
 
         // Luôn ghi thêm vào thư mục dữ liệu cục bộ làm dự phòng
-        let fallback_base = if data_dir.trim().is_empty() {
-            if self.data_dir.trim().is_empty() {
-                svm_storage::resolve_default_data_dir()
-            } else {
-                self.data_dir.clone()
-            }
-        } else {
-            data_dir.to_string()
-        };
+        let fallback_base = self.manifest_fallback_base(data_dir);
         let fallback_dir = Path::new(&fallback_base).join("native-messaging-hosts");
         let _ = fs::create_dir_all(&fallback_dir);
         let fallback_file = fallback_dir.join(manifest_name);
@@ -601,18 +702,7 @@ impl BridgeServer {
         {
             let firefox_file = fallback_dir.join("io.hephaestus.secure_vault_manager.firefox.json");
             let _ = fs::write(&firefox_file, firefox_json.as_bytes());
-            register_windows_native_host(
-                &fallback_file.to_string_lossy(),
-                &firefox_file.to_string_lossy(),
-            );
             installed_paths.push(firefox_file.to_string_lossy().to_string());
-        }
-
-        // Tự động cấu hình External Extensions cho các trình duyệt Chromium
-        if let Ok(mut ext_paths) =
-            crate::external_installer::ExternalExtensionInstaller::install_external_extensions()
-        {
-            installed_paths.append(&mut ext_paths);
         }
 
         Ok(installed_paths)
@@ -699,8 +789,9 @@ fn register_windows_native_host(chrome_manifest_path: &str, firefox_manifest_pat
 fn handle_client_stream<S: Read + Write>(
     stream: &mut S,
     handler: &Arc<dyn Fn(&str) -> String + Send + Sync>,
+    shutdown: &AtomicBool,
 ) {
-    loop {
+    while !shutdown.load(Ordering::SeqCst) {
         let mut len_buf = [0u8; 4];
         if stream.read_exact(&mut len_buf).is_err() {
             break;
@@ -717,6 +808,9 @@ fn handle_client_stream<S: Read + Write>(
             Ok(s) => s,
             Err(_) => break,
         };
+        if shutdown.load(Ordering::SeqCst) {
+            break;
+        }
         let resp_str = handler(&req_str);
         if let Ok(frame) = IpcEndpoint::encode_frame(resp_str.as_bytes()) {
             if stream.write_all(&frame).is_err() || stream.flush().is_err() {
@@ -733,13 +827,53 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_install_manifests() {
-        let server = BridgeServer::new("");
-        let paths = server.install_manifests("").unwrap();
-        println!("INSTALLED PATHS: {:#?}", paths);
+    fn test_install_manifests_stays_inside_given_home() {
+        let root = std::env::temp_dir().join(format!("svm_manifest_{}", generate_uuid_v4()));
+        let home = root.join("home");
+        let data = root.join("data");
+        fs::create_dir_all(home.join(".config/google-chrome")).unwrap();
+        fs::create_dir_all(home.join(".mozilla")).unwrap();
+
+        let server = BridgeServer::new(data.to_string_lossy().to_string());
+        let paths = server
+            .install_manifests_in(&home.to_string_lossy(), &data.to_string_lossy())
+            .unwrap();
+        assert!(paths.len() >= 3);
         for p in &paths {
-            println!("FILE {p}: {}", fs::read_to_string(p).unwrap_or_default());
+            assert!(
+                Path::new(p).starts_with(&root),
+                "wrote outside sandbox: {p}"
+            );
         }
-        assert!(!paths.is_empty());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_stop_ends_idle_connections() {
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let conns = ConnList::default();
+        let (mut srv, cli) = UnixStream::pair().unwrap();
+        let closer = srv.try_clone().unwrap();
+        let handler: Arc<dyn Fn(&str) -> String + Send + Sync> = Arc::new(|_| String::new());
+        let handle = std::thread::spawn(move || {
+            handle_client_stream(&mut srv, &handler, &AtomicBool::new(false));
+            done_tx.send(()).unwrap();
+        });
+        track_conn(
+            &conns,
+            ActiveConn {
+                handle,
+                stream: Some(closer),
+            },
+        );
+        let mut server = BridgeServer::new(std::env::temp_dir().to_string_lossy().to_string());
+        server.listening = true;
+        server.conns = conns;
+        server.stop();
+        done_rx
+            .try_recv()
+            .expect("connection thread must have ended");
+        drop(cli);
     }
 }

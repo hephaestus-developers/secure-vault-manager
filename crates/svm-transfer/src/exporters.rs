@@ -1,9 +1,9 @@
 //! Bộ kết xuất dữ liệu kho (`VaultItem`) ra các định dạng tệp sao lưu mã hóa SVM, JSON và CSV.
 
-use svm_crypto::{chacha20_poly1305_encrypt, derive_kek, random_bytes};
+use svm_crypto::{chacha20_poly1305_encrypt, derive_kek, random_bytes, KDF_ITERATIONS};
 use svm_domain::{DomainError, JsonValue, VaultItem};
 
-use crate::format::{TransferFormat, AAD_BACKUP, BACKUP_MAGIC};
+use crate::format::{TransferFormat, AAD_BACKUP, BACKUP_MAGIC_V2};
 
 /// Xuất danh sách `VaultItem` ra tệp trên đĩa theo định dạng `TransferFormat`.
 pub fn export_items_to_file(
@@ -41,11 +41,12 @@ pub fn export_items_to_bytes(
                     "Password is required for encrypted backup export".to_string(),
                 ));
             }
-            let kek = derive_kek(password, &salt);
+            let kek = derive_kek(password, &salt, KDF_ITERATIONS);
             let ct = chacha20_poly1305_encrypt(&kek, &nonce, AAD_BACKUP, &json_bytes);
 
-            let mut out = Vec::with_capacity(4 + 16 + 12 + ct.len());
-            out.extend_from_slice(BACKUP_MAGIC);
+            let mut out = Vec::with_capacity(4 + 4 + 16 + 12 + ct.len());
+            out.extend_from_slice(BACKUP_MAGIC_V2);
+            out.extend_from_slice(&KDF_ITERATIONS.to_le_bytes());
             out.extend_from_slice(&salt);
             out.extend_from_slice(&nonce);
             out.extend_from_slice(&ct);

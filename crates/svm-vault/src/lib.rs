@@ -10,7 +10,7 @@ pub mod items;
 pub mod service;
 
 pub use attachment::AttachmentMeta;
-pub use service::VaultService;
+pub use service::{zeroize_vault_item, VaultService};
 
 #[cfg(test)]
 mod tests {
@@ -86,5 +86,58 @@ mod tests {
         assert!(!svc.is_unlocked());
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_v1_vault_upgrades_kdf_and_keeps_both_unlock_paths() {
+        use svm_crypto::{
+            chacha20_poly1305_encrypt, derive_kek, normalize_recovery_key, KDF_ITERATIONS,
+            LEGACY_KDF_ITERATIONS,
+        };
+        let dir = std::env::temp_dir().join(format!("svm_kdf_{}", generate_uuid_v4()));
+        let storage = VaultStorage::new(dir.to_string_lossy().to_string());
+        let rec = "ABCD-EFGH-JKLM-NPQR-STUV-WXYZ";
+        let dek = [9u8; 32];
+        // Dựng tệp v1 đúng bố cục cũ
+        let mut f = b"SVM1\x01".to_vec();
+        for (secret, aad) in [
+            ("pw".to_string(), &b"svm-master-dek-v1"[..]),
+            (normalize_recovery_key(rec), &b"svm-recovery-dek-v1"[..]),
+        ] {
+            let kek = derive_kek(&secret, &[1; 16], LEGACY_KDF_ITERATIONS);
+            f.extend_from_slice(&[1; 16]);
+            f.extend_from_slice(&[2; 12]);
+            f.extend_from_slice(&chacha20_poly1305_encrypt(&kek, &[2; 12], aad, &dek));
+        }
+        f.extend_from_slice(&[3; 12]);
+        let payload = format!(r#"{{"vaults":[],"items":[],"recoveryKey":"{rec}"}}"#);
+        f.extend_from_slice(&chacha20_poly1305_encrypt(
+            &dek,
+            &[3; 12],
+            b"svm-vault-payload-v1",
+            payload.as_bytes(),
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(storage.vault_file_path(), &f).unwrap();
+
+        assert!(storage.unlock_with_recovery(rec).is_ok());
+        let mut svc = VaultService::with_storage(storage.clone());
+        assert!(svc.unlock_with_credentials("", "wrong").is_err());
+        svc.unlock_with_credentials("", "pw").unwrap();
+
+        assert_eq!(fs::read(storage.vault_file_path()).unwrap()[4], 2);
+        let (h, d, _) = storage.unlock_with_password("pw").unwrap();
+        assert_eq!(d, dek);
+        assert_eq!(h.master_iterations, KDF_ITERATIONS);
+        let (h, d, _) = storage.unlock_with_recovery(rec).unwrap();
+        assert_eq!(d, dek);
+        assert_eq!(h.recovery_iterations, KDF_ITERATIONS);
+
+        // Ghi đĩa thất bại: báo lỗi và không giữ mục trong RAM
+        fs::remove_dir_all(&dir).unwrap();
+        fs::write(&dir, b"not a directory").unwrap();
+        assert!(svc.upsert_item(VaultItem::default()).is_err());
+        assert!(svc.items().is_empty());
+        fs::remove_file(&dir).unwrap();
     }
 }

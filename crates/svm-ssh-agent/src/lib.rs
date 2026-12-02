@@ -12,7 +12,7 @@ pub use keygen::{
     build_openssh_ed25519_pub_wire, generate_ssh_keypair, parse_openssh_ed25519_private_key,
     sign_ssh_ed25519, GeneratedSshKey,
 };
-pub use server::{handle_agent_message, SshAgentServer};
+pub use server::{handle_agent_message, SshAgentServer, StoppingConnections};
 
 #[cfg(test)]
 mod tests {

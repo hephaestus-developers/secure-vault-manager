@@ -7,7 +7,7 @@ pub mod atomic;
 pub mod header;
 pub mod vault_file;
 
-pub use atomic::{atomic_write_file, resolve_default_data_dir};
+pub use atomic::{atomic_write_file, atomic_write_private_file, resolve_default_data_dir};
 pub use header::VaultHeader;
 pub use vault_file::VaultStorage;
 

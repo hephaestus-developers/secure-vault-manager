@@ -6,10 +6,11 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use svm_crypto::{
     chacha20_poly1305_decrypt, derive_kek, evaluate_password_strength, generate_uuid_v4,
+    is_valid_kdf_iterations, LEGACY_KDF_ITERATIONS,
 };
 use svm_domain::{Category, CustomField, DomainError, FieldKind, JsonValue, VaultItem};
 
-use crate::format::{TransferFormat, AAD_BACKUP, BACKUP_MAGIC};
+use crate::format::{TransferFormat, AAD_BACKUP, BACKUP_MAGIC, BACKUP_MAGIC_V2};
 
 fn now_ms() -> i64 {
     SystemTime::now()
@@ -38,19 +39,32 @@ pub fn parse_import_bytes(
         return Ok(Vec::new());
     }
 
-    // Nếu tệp bắt đầu bằng magic SVMB (Encrypted Backup)
-    if raw_bytes.len() > 32 && &raw_bytes[0..4] == BACKUP_MAGIC {
+    // Nếu tệp bắt đầu bằng magic SVMB / SVB2 (Encrypted Backup)
+    let is_v2 = raw_bytes.len() > 36 && &raw_bytes[0..4] == BACKUP_MAGIC_V2;
+    if is_v2 || (raw_bytes.len() > 32 && &raw_bytes[0..4] == BACKUP_MAGIC) {
+        let (iterations, body) = if is_v2 {
+            let iters =
+                u32::from_le_bytes([raw_bytes[4], raw_bytes[5], raw_bytes[6], raw_bytes[7]]);
+            (iters, &raw_bytes[8..])
+        } else {
+            (LEGACY_KDF_ITERATIONS, &raw_bytes[4..])
+        };
+        if !is_valid_kdf_iterations(iterations) {
+            return Err(DomainError::Parse(
+                "Invalid KDF parameters in backup".to_string(),
+            ));
+        }
         let mut salt = [0u8; 16];
-        salt.copy_from_slice(&raw_bytes[4..20]);
+        salt.copy_from_slice(&body[0..16]);
         let mut nonce = [0u8; 12];
-        nonce.copy_from_slice(&raw_bytes[20..32]);
+        nonce.copy_from_slice(&body[16..28]);
         if password.is_empty() {
             return Err(DomainError::InvalidArg(
                 "Password is required to decrypt SVM backup".to_string(),
             ));
         }
-        let kek = derive_kek(password, &salt);
-        let plain = chacha20_poly1305_decrypt(&kek, &nonce, AAD_BACKUP, &raw_bytes[32..])?;
+        let kek = derive_kek(password, &salt, iterations);
+        let plain = chacha20_poly1305_decrypt(&kek, &nonce, AAD_BACKUP, &body[28..])?;
         let text = String::from_utf8(plain).map_err(|e| DomainError::Parse(e.to_string()))?;
         return parse_json_items(&text);
     }

@@ -133,7 +133,9 @@ impl VaultService {
         }
 
         let out_id = item.id.clone();
-        if let Some(pos) = self.items.iter().position(|it| it.id == out_id) {
+        let existing = self.items.iter().position(|it| it.id == out_id);
+        let undo = existing.map(|pos| (pos, self.items[pos].clone(), self.item_revisions(&out_id)));
+        if let Some(pos) = existing {
             let prev = self.items[pos].clone();
             self.record_revision(&out_id, prev);
             self.items[pos] = item;
@@ -141,8 +143,27 @@ impl VaultService {
             self.items.insert(0, item);
         }
 
-        self.persist()?;
+        if let Err(e) = self.persist() {
+            // Ghi đĩa thất bại: trả RAM về trạng thái trước đó để không lệch với tệp.
+            match undo {
+                Some((pos, prev, revisions)) => {
+                    self.items[pos] = prev;
+                    self.revisions.retain(|(id, _)| id != &out_id);
+                    if let Some(entry) = revisions {
+                        self.revisions.push(entry);
+                    }
+                }
+                None => {
+                    self.items.remove(0);
+                }
+            }
+            return Err(e);
+        }
         Ok(out_id)
+    }
+
+    fn item_revisions(&self, item_id: &str) -> Option<(String, Vec<ItemRevision>)> {
+        self.revisions.iter().find(|(id, _)| id == item_id).cloned()
     }
 
     fn record_revision(&mut self, item_id: &str, snapshot: VaultItem) {

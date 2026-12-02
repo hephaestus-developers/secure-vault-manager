@@ -196,6 +196,43 @@ export function isDomainMatch(savedUrlOrHost: string, currentHost: string): bool
   return false;
 }
 
+function isLoopbackHost(host: string): boolean {
+  return (
+    host === "localhost" ||
+    host.endsWith(".localhost") ||
+    host === "[::1]" ||
+    /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host)
+  );
+}
+
+/**
+ * Điền mục này vào trang `pageOrigin` có làm lộ mật khẩu HTTPS qua kết nối HTTP hay không.
+ * Phải khớp với `is_insecure_fill` trong `svm-webauthn`.
+ */
+export function isInsecureFill(savedUrl: string, pageOrigin: string): boolean {
+  const page = pageOrigin.trim().toLowerCase();
+  if (!page.startsWith("http://")) return false;
+  if (isLoopbackHost(extractNormalizedHostname(page))) return false;
+  const saved = savedUrl.trim().toLowerCase();
+  if (saved.startsWith("http://")) return false;
+  if (saved.includes("://")) return true;
+  const host = extractNormalizedHostname(saved);
+  const isIp = /^\d{1,3}(\.\d{1,3}){3}$/.test(host) || host.startsWith("[");
+  return !(isIp || isLoopbackHost(host));
+}
+
+/**
+ * Khung (frame) hiện tại có được phép nhận dữ liệu điền từ popup hay không.
+ * Khung con chỉ được nhận khi tên miền của chính nó khớp với mục đã lưu.
+ */
+export function canFrameReceiveFill(
+  savedUrl: string,
+  frame: { origin: string; hostname: string; isTop: boolean },
+): boolean {
+  if (isInsecureFill(savedUrl, frame.origin)) return false;
+  return frame.isTop || isDomainMatch(savedUrl, frame.hostname);
+}
+
 /**
  * Xác thực Relying Party ID WebAuthn hợp lệ cho hostname hiện tại (hỗ trợ localhost và chặn Public Suffix).
  */

@@ -3,8 +3,8 @@
 
 use std::fs;
 #[cfg(unix)]
-use std::os::unix::fs::PermissionsExt;
-use std::path::Path;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::path::{Path, PathBuf};
 
 use svm_domain::DomainError;
 
@@ -67,31 +67,47 @@ pub fn ensure_secure_dir(dir: &Path) -> Result<(), DomainError> {
     Ok(())
 }
 
-/// Ghi nguyên tử (Atomic Write) dữ liệu ra tệp thông qua tệp tạm ngẫu nhiên duy nhất với quyền `0o600`
-/// và xả dữ liệu xuống đĩa vật lý (sync_all) trước khi đổi tên.
+/// Tạo tệp tạm quyền `0o600` cùng thư mục với `path`.
+pub(crate) fn create_private_temp(path: &Path) -> Result<(PathBuf, fs::File), DomainError> {
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let mut rand_buf = [0u8; 8];
+    svm_crypto::random_bytes(&mut rand_buf);
+    let filename = path.file_name().and_then(|f| f.to_str()).unwrap_or("vault");
+    let tmp_path = parent.join(format!(
+        ".{filename}.tmp.{}.{}",
+        std::process::id(),
+        svm_crypto::hex_encode(&rand_buf)
+    ));
+    let mut opts = fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    opts.mode(0o600);
+    let file = opts
+        .open(&tmp_path)
+        .map_err(|e| DomainError::Io(e.to_string()))?;
+    Ok((tmp_path, file))
+}
+
+/// Ghi nguyên tử vào thư mục dữ liệu riêng của ứng dụng (siết quyền thư mục về `0o700`).
+pub fn atomic_write_private_file(path: &Path, bytes: &[u8]) -> Result<(), DomainError> {
+    ensure_secure_dir(path.parent().unwrap_or_else(|| Path::new(".")))?;
+    atomic_write_file(path, bytes)
+}
+
+/// Ghi nguyên tử (Atomic Write) qua tệp tạm quyền `0o600`, xả xuống đĩa (sync_all) rồi đổi tên.
+/// Không thay đổi quyền của thư mục chứa tệp vì đó có thể là thư mục do người dùng chọn.
 pub fn atomic_write_file(path: &Path, bytes: &[u8]) -> Result<(), DomainError> {
     use std::io::Write;
 
-    let parent = path.parent().unwrap_or_else(|| Path::new("."));
-    ensure_secure_dir(parent)?;
-
-    let pid = std::process::id();
-    let mut rand_buf = [0u8; 8];
-    svm_crypto::random_bytes(&mut rand_buf);
-    let rand_suffix = svm_crypto::hex_encode(&rand_buf);
-    let filename = path.file_name().and_then(|f| f.to_str()).unwrap_or("vault");
-    let tmp_path = parent.join(format!(".{filename}.tmp.{pid}.{rand_suffix}"));
-
-    {
-        let mut file = fs::File::create(&tmp_path).map_err(|e| DomainError::Io(e.to_string()))?;
-        #[cfg(unix)]
-        {
-            let _ = fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o600));
-        }
-        file.write_all(bytes)
-            .map_err(|e| DomainError::Io(e.to_string()))?;
-        file.sync_all()
-            .map_err(|e| DomainError::Io(e.to_string()))?;
+    let (tmp_path, mut file) = create_private_temp(path)?;
+    let res = file.write_all(bytes).and_then(|()| file.sync_all());
+    drop(file);
+    if let Err(e) = res {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(DomainError::Io(e.to_string()));
     }
 
     if let Err(e) = fs::rename(&tmp_path, path) {

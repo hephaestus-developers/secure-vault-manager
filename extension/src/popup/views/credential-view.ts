@@ -10,6 +10,7 @@ import {
   sendExtensionBridgeMessage,
   UpdateTotpResponsePayload,
 } from "../../services/protocol";
+import { isInsecureFill } from "../../services/domain";
 import { createCredentialList } from "../components/CredentialList";
 import { createCloseIcon, createSearchIcon } from "../components/icons";
 import { copyText, showToast } from "../components/toast";
@@ -23,6 +24,10 @@ import {
 let searchDebounceTimer: ReturnType<typeof setTimeout> | null = null;
 
 export async function handleFillCredential(item: CredentialSummary): Promise<void> {
+  if (isInsecureFill(item.websiteUrl || "", popupStore.getState().activeOrigin)) {
+    showToast("Not filled: this page is not encrypted (http)");
+    return;
+  }
   const secretResp = await sendExtensionBridgeMessage<CredentialSecretPayload>("fill_credential", {
     itemId: item.id,
   });
@@ -42,6 +47,7 @@ export async function handleFillCredential(item: CredentialSummary): Promise<voi
           username: payload.username,
           password: payload.password,
           totpCode: payload.totpCode,
+          websiteUrl: item.websiteUrl,
         });
       }
     });
@@ -59,6 +65,7 @@ export function handleFillPasskeyUsername(pk: PasskeySummaryItem): void {
         chromeApi.tabs.sendMessage(tabId, {
           type: "SVM_FILL_ACTIVE_TAB",
           username: pk.username,
+          websiteUrl: popupStore.getState().activeOrigin,
         });
       }
     });
@@ -292,6 +299,7 @@ export function renderCredentialList(onRerender?: () => void): HTMLElement {
                   type: "SVM_FILL_ACTIVE_TAB",
                   username: item.username,
                   totpCode: code,
+                  websiteUrl: item.websiteUrl,
                 });
               }
             },

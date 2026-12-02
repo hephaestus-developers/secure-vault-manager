@@ -34,3 +34,7 @@ CMakeUserPresets.json
 *.swp
 *.swo
 *~
+
+# Downloaded by packaging/linux/fetch_appimage_tools.sh
+/packaging/linux/appimagetool
+/packaging/linux/runtime-x86_64

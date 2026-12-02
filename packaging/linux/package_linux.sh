@@ -294,10 +294,8 @@ if [[ "${BUILD_APPIMAGE}" == true ]]; then
     APPIMAGE_TOOL=""
     RUNTIME_FILE="$SCRIPT_DIR/runtime-x86_64"
 
-    if [[ -f "$SCRIPT_DIR/appimagetool" ]]; then
+    if "$SCRIPT_DIR/fetch_appimage_tools.sh"; then
         APPIMAGE_TOOL="$SCRIPT_DIR/appimagetool"
-    elif command -v appimagetool &>/dev/null; then
-        APPIMAGE_TOOL="appimagetool"
     fi
 
     if [[ -n "$APPIMAGE_TOOL" ]]; then
@@ -333,7 +331,7 @@ if [[ "${BUILD_APPIMAGE}" == true ]]; then
             echo "   [!] Không thể tạo AppImage (yêu cầu FUSE hoặc runtime tương thích)."
         fi
     else
-        echo "   [!] Không tìm thấy appimagetool, bỏ qua AppImage."
+        echo "   [!] Không tải hoặc xác minh được appimagetool, bỏ qua AppImage."
     fi
 fi
 

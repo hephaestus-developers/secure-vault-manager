@@ -2,6 +2,8 @@
 
 /// Magic bytes nhận diện tệp sao lưu mã hóa `.svm` / `.svmb`.
 pub const BACKUP_MAGIC: &[u8; 4] = b"SVMB";
+/// Magic bytes của tệp sao lưu v2 (kèm số vòng KDF u32 little-endian ngay sau magic).
+pub const BACKUP_MAGIC_V2: &[u8; 4] = b"SVB2";
 /// Dữ liệu xác thực bổ sung (AAD) cho tệp sao lưu mã hóa.
 pub const AAD_BACKUP: &[u8] = b"svm-encrypted-backup-v1";
 

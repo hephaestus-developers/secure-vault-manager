@@ -4,8 +4,35 @@ use std::fs::{self, File};
 use std::io::{BufReader, BufWriter, Cursor, Read, Write};
 use std::path::{Path, PathBuf};
 
-const ATTACHMENT_STREAM_MAGIC: &[u8; 4] = b"SVMA";
+/// Định dạng cũ: điểm kết thúc tệp không được xác thực (chỉ còn hỗ trợ đọc).
+const ATTACHMENT_STREAM_MAGIC_V1: &[u8; 4] = b"SVMA";
+/// Định dạng hiện tại: cờ "chunk cuối" nằm trong AAD nên không thể cắt bớt tệp.
+const ATTACHMENT_STREAM_MAGIC: &[u8; 4] = b"SVMC";
 const ATTACHMENT_CHUNK_SIZE: usize = 65_536;
+
+fn build_chunk_aad_v2(attachment_id: &str, chunk_idx: u64, is_last: bool) -> Vec<u8> {
+    let mut aad = Vec::with_capacity(AAD_ATTACHMENT_V2.len() + attachment_id.len() + 9);
+    aad.extend_from_slice(AAD_ATTACHMENT_V2);
+    aad.extend_from_slice(attachment_id.as_bytes());
+    aad.extend_from_slice(&chunk_idx.to_le_bytes());
+    aad.push(is_last as u8);
+    aad
+}
+
+/// Đọc tới khi đầy bộ đệm hoặc hết luồng, trả về số byte đã đọc.
+fn read_full<R: Read>(reader: &mut R, buf: &mut [u8]) -> Result<usize, DomainError> {
+    let mut filled = 0usize;
+    while filled < buf.len() {
+        let n = reader
+            .read(&mut buf[filled..])
+            .map_err(|e| DomainError::Io(e.to_string()))?;
+        if n == 0 {
+            break;
+        }
+        filled += n;
+    }
+    Ok(filled)
+}
 
 fn build_chunk_aad(chunk_idx: u64) -> Vec<u8> {
     let mut aad = Vec::with_capacity(AAD_ATTACHMENT.len() + 8);
@@ -24,15 +51,18 @@ fn build_chunk_aad_with_id(attachment_id: &str, chunk_idx: u64) -> Vec<u8> {
 
 use svm_crypto::{
     chacha20_poly1305_decrypt, chacha20_poly1305_encrypt, derive_kek, hex_decode, hex_encode,
-    normalize_recovery_key, random_bytes, sha256, zeroize_slice, zeroize_string,
+    is_valid_kdf_iterations, normalize_recovery_key, random_bytes, sha256, zeroize_slice,
+    zeroize_string, LEGACY_KDF_ITERATIONS,
 };
 use svm_domain::{DomainError, JsonValue};
 use svm_system::{keystore_delete_secret, keystore_get_secret, keystore_set_secret};
 
-use crate::atomic::{atomic_write_file, ensure_secure_dir, resolve_default_data_dir};
+use crate::atomic::{
+    atomic_write_private_file, create_private_temp, ensure_secure_dir, resolve_default_data_dir,
+};
 use crate::header::{
-    VaultHeader, AAD_ATTACHMENT, AAD_BIOMETRIC, AAD_MASTER_DEK, AAD_PAYLOAD, AAD_RECOVERY_DEK,
-    HEADER_LEN, VAULT_MAGIC, VAULT_VERSION,
+    VaultHeader, AAD_ATTACHMENT, AAD_ATTACHMENT_V2, AAD_BIOMETRIC, AAD_MASTER_DEK, AAD_PAYLOAD,
+    AAD_RECOVERY_DEK, HEADER_LEN, HEADER_LEN_V1, VAULT_MAGIC, VAULT_VERSION, VAULT_VERSION_V1,
 };
 
 /// Bộ quản lý hệ thống tệp lưu trữ của kho dữ liệu.
@@ -103,21 +133,37 @@ impl VaultStorage {
 
     /// Ghi nguyên tử (Atomic Write) dữ liệu ra tệp thông qua tệp tạm `.tmp` rồi đổi tên.
     pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), DomainError> {
-        atomic_write_file(path, bytes)
+        atomic_write_private_file(path, bytes)
     }
 
     /// Sao lưu an toàn tệp kho cũ sang `vault.svm.abandoned.<timestamp>` và đặt lại kho dữ liệu.
     pub fn backup_and_reset_vault(&self) -> Result<Option<PathBuf>, DomainError> {
         let vault_file = self.vault_file_path();
+        let ts = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+
+        // Chuyển tệp đính kèm sang bản sao lưu trước: thiếu chúng thì bản sao lưu không trọn vẹn.
+        let att_dir = Path::new(&self.base_path).join("attachments");
+        let att_backup = Path::new(&self.base_path).join(format!("attachments.abandoned.{ts}"));
+        let att_moved = att_dir.exists();
+        if att_moved {
+            fs::rename(&att_dir, &att_backup)
+                .map_err(|e| DomainError::Io(format!("Không thể sao lưu tệp đính kèm: {e}")))?;
+        }
+
         let backup_path = if vault_file.exists() {
-            let ts = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_secs())
-                .unwrap_or(0);
             let backup_target =
                 Path::new(&self.base_path).join(format!("vault.svm.abandoned.{ts}"));
-            fs::rename(&vault_file, &backup_target)
-                .map_err(|e| DomainError::Io(format!("Không thể sao lưu tệp kho cũ: {e}")))?;
+            if let Err(e) = fs::rename(&vault_file, &backup_target) {
+                if att_moved {
+                    let _ = fs::rename(&att_backup, &att_dir);
+                }
+                return Err(DomainError::Io(format!(
+                    "Không thể sao lưu tệp kho cũ: {e}"
+                )));
+            }
             Some(backup_target)
         } else {
             None
@@ -132,11 +178,6 @@ impl VaultStorage {
         let clients_file = self.clients_file_path();
         if clients_file.exists() {
             let _ = fs::remove_file(clients_file);
-        }
-
-        let att_dir = Path::new(&self.base_path).join("attachments");
-        if att_dir.exists() {
-            let _ = fs::remove_dir_all(att_dir);
         }
 
         Ok(backup_path)
@@ -174,6 +215,8 @@ impl VaultStorage {
         let mut file_bytes = Vec::with_capacity(HEADER_LEN + encrypted_payload.len());
         file_bytes.extend_from_slice(VAULT_MAGIC);
         file_bytes.push(VAULT_VERSION);
+        file_bytes.extend_from_slice(&header.master_iterations.to_le_bytes());
+        file_bytes.extend_from_slice(&header.recovery_iterations.to_le_bytes());
         file_bytes.extend_from_slice(&header.master_salt);
         file_bytes.extend_from_slice(&header.master_nonce);
         file_bytes.extend_from_slice(&header.master_wrapped_dek);
@@ -190,38 +233,65 @@ impl VaultStorage {
     fn read_raw_envelope(&self) -> Result<(VaultHeader, [u8; 12], Vec<u8>), DomainError> {
         let path = self.vault_file_path();
         let bytes = fs::read(&path).map_err(|e| DomainError::Io(e.to_string()))?;
-        if bytes.len() < HEADER_LEN + 16 {
-            return Err(DomainError::Parse(
-                "Corrupted vault.svm file (too short)".to_string(),
-            ));
+        let too_short = || DomainError::Parse("Corrupted vault.svm file (too short)".to_string());
+        if bytes.len() < HEADER_LEN_V1 + 16 {
+            return Err(too_short());
         }
-        if &bytes[0..4] != VAULT_MAGIC || bytes[4] != VAULT_VERSION {
+        if &bytes[0..4] != VAULT_MAGIC {
             return Err(DomainError::Parse(
                 "Invalid vault.svm magic or version".to_string(),
             ));
         }
+        let (master_iterations, recovery_iterations, mut pos) = match bytes[4] {
+            VAULT_VERSION_V1 => (LEGACY_KDF_ITERATIONS, LEGACY_KDF_ITERATIONS, 5),
+            VAULT_VERSION => {
+                if bytes.len() < HEADER_LEN + 16 {
+                    return Err(too_short());
+                }
+                let read_u32 = |at: usize| {
+                    u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]])
+                };
+                (read_u32(5), read_u32(9), 13)
+            }
+            _ => {
+                return Err(DomainError::Parse(
+                    "Invalid vault.svm magic or version".to_string(),
+                ))
+            }
+        };
+        if !is_valid_kdf_iterations(master_iterations)
+            || !is_valid_kdf_iterations(recovery_iterations)
+        {
+            return Err(DomainError::Parse(
+                "Invalid KDF parameters in vault.svm".to_string(),
+            ));
+        }
 
+        let mut take = |out: &mut [u8]| {
+            out.copy_from_slice(&bytes[pos..pos + out.len()]);
+            pos += out.len();
+        };
         let mut master_salt = [0u8; 16];
-        master_salt.copy_from_slice(&bytes[5..21]);
+        take(&mut master_salt);
         let mut master_nonce = [0u8; 12];
-        master_nonce.copy_from_slice(&bytes[21..33]);
+        take(&mut master_nonce);
         let mut master_wrapped_dek = [0u8; 48];
-        master_wrapped_dek.copy_from_slice(&bytes[33..81]);
-
+        take(&mut master_wrapped_dek);
         let mut recovery_salt = [0u8; 16];
-        recovery_salt.copy_from_slice(&bytes[81..97]);
+        take(&mut recovery_salt);
         let mut recovery_nonce = [0u8; 12];
-        recovery_nonce.copy_from_slice(&bytes[97..109]);
+        take(&mut recovery_nonce);
         let mut recovery_wrapped_dek = [0u8; 48];
-        recovery_wrapped_dek.copy_from_slice(&bytes[109..157]);
-
+        take(&mut recovery_wrapped_dek);
         let mut payload_nonce = [0u8; 12];
-        payload_nonce.copy_from_slice(&bytes[157..169]);
+        take(&mut payload_nonce);
 
-        let encrypted_payload = bytes[169..].to_vec();
+        let encrypted_payload = bytes[pos..].to_vec();
 
         Ok((
             VaultHeader {
+                master_iterations,
+                recovery_iterations,
                 master_salt,
                 master_nonce,
                 master_wrapped_dek,
@@ -240,7 +310,7 @@ impl VaultStorage {
         password: &str,
     ) -> Result<(VaultHeader, [u8; 32], String), DomainError> {
         let (header, payload_nonce, encrypted_payload) = self.read_raw_envelope()?;
-        let mut master_kek = derive_kek(password, &header.master_salt);
+        let mut master_kek = derive_kek(password, &header.master_salt, header.master_iterations);
         let mut dek_vec = chacha20_poly1305_decrypt(
             &master_kek,
             &header.master_nonce,
@@ -268,7 +338,8 @@ impl VaultStorage {
     ) -> Result<(VaultHeader, [u8; 32], String), DomainError> {
         let (header, payload_nonce, encrypted_payload) = self.read_raw_envelope()?;
         let norm_rec = normalize_recovery_key(recovery_key);
-        let mut recovery_kek = derive_kek(&norm_rec, &header.recovery_salt);
+        let mut recovery_kek =
+            derive_kek(&norm_rec, &header.recovery_salt, header.recovery_iterations);
         let dek_res = chacha20_poly1305_decrypt(
             &recovery_kek,
             &header.recovery_nonce,
@@ -282,7 +353,8 @@ impl VaultStorage {
             Err(_) => {
                 let raw_norm = recovery_key.trim().to_uppercase();
                 if raw_norm != norm_rec {
-                    let mut fallback_kek = derive_kek(&raw_norm, &header.recovery_salt);
+                    let mut fallback_kek =
+                        derive_kek(&raw_norm, &header.recovery_salt, header.recovery_iterations);
                     let res = chacha20_poly1305_decrypt(
                         &fallback_kek,
                         &header.recovery_nonce,
@@ -431,28 +503,21 @@ impl VaultStorage {
                 .map_err(|e| DomainError::Io(e.to_string()))?;
 
             let mut buf = vec![0u8; ATTACHMENT_CHUNK_SIZE];
+            let mut next = vec![0u8; ATTACHMENT_CHUNK_SIZE];
             let mut total_bytes: u64 = 0;
             let mut chunk_idx: u64 = 0;
+            let mut filled = read_full(&mut reader, &mut buf)?;
 
+            // Đọc trước một chunk để biết chunk hiện tại có phải chunk cuối không.
+            // Tệp rỗng vẫn ghi đúng một chunk cuối rỗng.
             loop {
-                let mut filled = 0usize;
-                while filled < ATTACHMENT_CHUNK_SIZE {
-                    let n = reader
-                        .read(&mut buf[filled..])
-                        .map_err(|e| DomainError::Io(e.to_string()))?;
-                    if n == 0 {
-                        break;
-                    }
-                    filled += n;
-                }
-                if filled == 0 {
-                    break;
-                }
+                let next_filled = read_full(&mut reader, &mut next)?;
+                let is_last = next_filled == 0;
 
                 total_bytes += filled as u64;
                 let mut nonce = [0u8; 12];
                 random_bytes(&mut nonce);
-                let aad = build_chunk_aad_with_id(attachment_id, chunk_idx);
+                let aad = build_chunk_aad_v2(attachment_id, chunk_idx, is_last);
                 let ct = chacha20_poly1305_encrypt(dek, &nonce, &aad, &buf[..filled]);
                 zeroize_slice(&mut buf[..filled]);
 
@@ -466,8 +531,14 @@ impl VaultStorage {
                     .write_all(&ct)
                     .map_err(|e| DomainError::Io(e.to_string()))?;
                 chunk_idx += 1;
+                if is_last {
+                    break;
+                }
+                std::mem::swap(&mut buf, &mut next);
+                filled = next_filled;
             }
             zeroize_slice(&mut buf);
+            zeroize_slice(&mut next);
 
             // Sentinel 0u32 đánh dấu kết thúc luồng chunk toàn vẹn
             writer
@@ -538,8 +609,9 @@ impl VaultStorage {
             .read_exact(&mut magic)
             .map_err(|_| DomainError::Crypto("Corrupted attachment file".to_string()))
             .is_ok()
-            && &magic == ATTACHMENT_STREAM_MAGIC
+            && (&magic == ATTACHMENT_STREAM_MAGIC || &magic == ATTACHMENT_STREAM_MAGIC_V1)
         {
+            let is_v2 = &magic == ATTACHMENT_STREAM_MAGIC;
             let mut reader = BufReader::new(file);
             let mut chunk_sz_bytes = [0u8; 4];
             reader
@@ -553,6 +625,7 @@ impl VaultStorage {
             }
 
             let mut chunk_idx: u64 = 0;
+            let mut saw_last = false;
             loop {
                 let mut len_buf = [0u8; 4];
                 reader
@@ -560,7 +633,17 @@ impl VaultStorage {
                     .map_err(|_| DomainError::Crypto("Truncated attachment stream".to_string()))?;
                 let ct_len = u32::from_le_bytes(len_buf) as usize;
                 if ct_len == 0 {
+                    if is_v2 && !saw_last {
+                        return Err(DomainError::Crypto(
+                            "Truncated attachment stream".to_string(),
+                        ));
+                    }
                     break;
+                }
+                if saw_last {
+                    return Err(DomainError::Crypto(
+                        "Unexpected data after last attachment chunk".to_string(),
+                    ));
                 }
                 if ct_len < 16 || ct_len > max_chunk_sz + 16 {
                     return Err(DomainError::Crypto(
@@ -577,12 +660,25 @@ impl VaultStorage {
                     .read_exact(&mut ct)
                     .map_err(|_| DomainError::Crypto("Truncated attachment chunk".to_string()))?;
 
-                let aad_with_id = build_chunk_aad_with_id(attachment_id, chunk_idx);
-                let mut plain = match chacha20_poly1305_decrypt(dek, &nonce, &aad_with_id, &ct) {
-                    Ok(p) => p,
-                    Err(_) => {
-                        let legacy_aad = build_chunk_aad(chunk_idx);
-                        chacha20_poly1305_decrypt(dek, &nonce, &legacy_aad, &ct)?
+                let mut plain = if is_v2 {
+                    let mid_aad = build_chunk_aad_v2(attachment_id, chunk_idx, false);
+                    match chacha20_poly1305_decrypt(dek, &nonce, &mid_aad, &ct) {
+                        Ok(p) => p,
+                        Err(_) => {
+                            let last_aad = build_chunk_aad_v2(attachment_id, chunk_idx, true);
+                            let p = chacha20_poly1305_decrypt(dek, &nonce, &last_aad, &ct)?;
+                            saw_last = true;
+                            p
+                        }
+                    }
+                } else {
+                    let aad_with_id = build_chunk_aad_with_id(attachment_id, chunk_idx);
+                    match chacha20_poly1305_decrypt(dek, &nonce, &aad_with_id, &ct) {
+                        Ok(p) => p,
+                        Err(_) => {
+                            let legacy_aad = build_chunk_aad(chunk_idx);
+                            chacha20_poly1305_decrypt(dek, &nonce, &legacy_aad, &ct)?
+                        }
                     }
                 };
                 writer
@@ -619,8 +715,23 @@ impl VaultStorage {
         attachment_id: &str,
         dst_path: &Path,
     ) -> Result<(), DomainError> {
-        let out_file = File::create(dst_path).map_err(|e| DomainError::Io(e.to_string()))?;
-        self.load_attachment_to_writer(dek, attachment_id, BufWriter::new(out_file))
+        // Ghi ra tệp tạm rồi đổi tên: tệp đích không bao giờ chứa dữ liệu dở dang.
+        let (tmp_path, out_file) = create_private_temp(dst_path)?;
+        let res = self
+            .load_attachment_to_writer(dek, attachment_id, BufWriter::new(&out_file))
+            .and_then(|()| {
+                out_file
+                    .sync_all()
+                    .map_err(|e| DomainError::Io(e.to_string()))
+            });
+        drop(out_file);
+        let res = res.and_then(|()| {
+            fs::rename(&tmp_path, dst_path).map_err(|e| DomainError::Io(e.to_string()))
+        });
+        if res.is_err() {
+            let _ = fs::remove_file(&tmp_path);
+        }
+        res
     }
 
     /// Đọc và giải mã tệp đính kèm vào RAM (cho tệp nhỏ).
@@ -759,6 +870,90 @@ mod tests {
         fs::copy(&src, &swapped).unwrap();
         assert!(storage.load_attachment(&dek, "att_other").is_err());
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    fn temp_storage() -> (PathBuf, VaultStorage) {
+        let dir = std::env::temp_dir().join(format!("svm_vf_{}", svm_crypto::generate_uuid_v4()));
+        let storage = VaultStorage::new(dir.to_string_lossy().to_string());
+        (dir, storage)
+    }
+
+    #[test]
+    fn test_attachment_truncation_detected_and_v1_still_readable() {
+        let dek = [0x42u8; 32];
+        let (dir, storage) = temp_storage();
+        for len in [0usize, 1, 65_535, 65_536, 65_537, 131_072, 200_000] {
+            let data: Vec<u8> = (0..len).map(|i| i as u8).collect();
+            storage.store_attachment(&dek, "a", &data).unwrap();
+            assert_eq!(storage.load_attachment(&dek, "a").unwrap(), data);
+        }
+
+        // Cắt còn 2 chunk đầu rồi giả mạo dấu kết thúc
+        let path = dir.join("attachments/a.bin");
+        let full = fs::read(&path).unwrap();
+        let chunk = 4 + 12 + 65_536 + 16;
+        let mut cut = full[..8 + 2 * chunk].to_vec();
+        cut.extend_from_slice(&0u32.to_le_bytes());
+        fs::write(&path, &cut).unwrap();
+        assert!(storage.load_attachment(&dek, "a").is_err());
+
+        // Xuất thất bại không được để lại tệp đích hay tệp tạm
+        let out = dir.join("out");
+        fs::create_dir(&out).unwrap();
+        assert!(storage
+            .export_attachment_file(&dek, "a", &out.join("x"))
+            .is_err());
+        assert_eq!(fs::read_dir(&out).unwrap().count(), 0);
+
+        // Tệp SVMA cũ vẫn đọc được
+        let nonce = [7u8; 12];
+        let ct =
+            chacha20_poly1305_encrypt(&dek, &nonce, &build_chunk_aad_with_id("old", 0), b"legacy");
+        let mut old = ATTACHMENT_STREAM_MAGIC_V1.to_vec();
+        old.extend_from_slice(&65_536u32.to_le_bytes());
+        old.extend_from_slice(&(ct.len() as u32).to_le_bytes());
+        old.extend_from_slice(&nonce);
+        old.extend_from_slice(&ct);
+        old.extend_from_slice(&0u32.to_le_bytes());
+        fs::write(dir.join("attachments/old.bin"), &old).unwrap();
+        assert_eq!(storage.load_attachment(&dek, "old").unwrap(), b"legacy");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_reset_keeps_attachments_in_backup() {
+        let (dir, storage) = temp_storage();
+        storage
+            .store_attachment(&[0x42u8; 32], "a", b"keep me")
+            .unwrap();
+        fs::write(storage.vault_file_path(), b"vault").unwrap();
+        storage.backup_and_reset_vault().unwrap();
+        let kept = fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .find(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .starts_with("attachments.abandoned.")
+            })
+            .expect("attachment backup");
+        assert!(kept.path().join("a.bin").exists());
+        assert!(!dir.join("attachments").exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_export_does_not_change_folder_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+        let (dir, _) = temp_storage();
+        fs::create_dir_all(&dir).unwrap();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+        crate::atomic_write_file(&dir.join("export.csv"), b"x").unwrap();
+        let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&dir), 0o755);
+        assert_eq!(mode(&dir.join("export.csv")), 0o600);
         let _ = fs::remove_dir_all(&dir);
     }
 }

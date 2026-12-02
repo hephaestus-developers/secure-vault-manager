@@ -281,10 +281,7 @@ impl FfiContext {
         match rt.vault_service.unlock_with_credentials(vault_id, password) {
             Ok(()) => {
                 self.inner.unlocked.store(true, Ordering::Release);
-                let is_unlocked = rt.vault_service.is_unlocked();
-                let items = rt.vault_service.items();
-                let ssh_prompt = rt.vault_service.ssh_prompt_approval();
-                rt.ssh_agent.sync_keys(is_unlocked, items, ssh_prompt);
+                rt.sync_ssh_keys();
                 drop(rt);
                 self.inner.emit_event(EVENT_VAULT_UNLOCKED, "{}");
                 ffi_bool_ok(true)
@@ -301,10 +298,7 @@ impl FfiContext {
         match rt.vault_service.unlock_biometric() {
             Ok(()) => {
                 self.inner.unlocked.store(true, Ordering::Release);
-                let is_unlocked = rt.vault_service.is_unlocked();
-                let items = rt.vault_service.items();
-                let ssh_prompt = rt.vault_service.ssh_prompt_approval();
-                rt.ssh_agent.sync_keys(is_unlocked, items, ssh_prompt);
+                rt.sync_ssh_keys();
                 drop(rt);
                 self.inner.emit_event(EVENT_VAULT_UNLOCKED, "{}");
                 ffi_bool_ok(true)
@@ -320,7 +314,7 @@ impl FfiContext {
 
         rt.vault_service.lock();
         self.inner.unlocked.store(false, Ordering::Release);
-        rt.ssh_agent.sync_keys(false, &[], false);
+        rt.after_lock();
         drop(rt);
         self.inner.emit_event(EVENT_VAULT_LOCKED, "{}");
         ffi_bool_ok(true)
@@ -365,6 +359,7 @@ impl FfiContext {
 
         match rt.vault_service.delete_vault(vault_id, password) {
             Ok(()) => {
+                rt.sync_ssh_keys();
                 if !rt.vault_service.is_unlocked() {
                     self.inner.unlocked.store(false, Ordering::Release);
                 }
@@ -422,7 +417,7 @@ impl FfiContext {
         if let Ok(mut rt) = self.inner.runtime.lock() {
             if rt.vault_service.report_idle(idle_ms) {
                 self.inner.unlocked.store(false, Ordering::Release);
-                rt.ssh_agent.sync_keys(false, &[], false);
+                rt.after_lock();
                 drop(rt);
                 self.inner.emit_event(EVENT_VAULT_LOCKED, "{}");
             }
@@ -437,7 +432,7 @@ impl FfiContext {
         match rt.vault_service.reset_vault() {
             Ok(_) => {
                 self.inner.unlocked.store(false, Ordering::Release);
-                rt.ssh_agent.sync_keys(false, &[], false);
+                rt.after_lock();
                 drop(rt);
                 self.inner.emit_event(EVENT_VAULT_LOCKED, "{}");
                 ffi_bool_ok(true)
@@ -482,10 +477,7 @@ impl FfiContext {
 
         match rt.vault_service.upsert_item_json(item_json) {
             Ok(item_id) => {
-                let is_unlocked = rt.vault_service.is_unlocked();
-                let items = rt.vault_service.items();
-                let ssh_prompt = rt.vault_service.ssh_prompt_approval();
-                rt.ssh_agent.sync_keys(is_unlocked, items, ssh_prompt);
+                rt.sync_ssh_keys();
                 drop(rt);
                 self.inner.emit_event(EVENT_ITEMS_CHANGED, "{}");
                 ffi_str_ok(item_id)
@@ -501,6 +493,7 @@ impl FfiContext {
 
         match rt.vault_service.trash_item(item_id) {
             Ok(()) => {
+                rt.sync_ssh_keys();
                 drop(rt);
                 self.inner.emit_event(EVENT_ITEMS_CHANGED, "{}");
                 ffi_bool_ok(true)
@@ -516,6 +509,7 @@ impl FfiContext {
 
         match rt.vault_service.restore_item(item_id) {
             Ok(()) => {
+                rt.sync_ssh_keys();
                 drop(rt);
                 self.inner.emit_event(EVENT_ITEMS_CHANGED, "{}");
                 ffi_bool_ok(true)
@@ -531,6 +525,7 @@ impl FfiContext {
 
         match rt.vault_service.purge_item(item_id) {
             Ok(()) => {
+                rt.sync_ssh_keys();
                 drop(rt);
                 self.inner.emit_event(EVENT_ITEMS_CHANGED, "{}");
                 ffi_bool_ok(true)
@@ -569,6 +564,7 @@ impl FfiContext {
 
         match rt.vault_service.restore_history(item_id, revision as u32) {
             Ok(()) => {
+                rt.sync_ssh_keys();
                 drop(rt);
                 self.inner.emit_event(EVENT_ITEMS_CHANGED, "{}");
                 ffi_bool_ok(true)
@@ -664,11 +660,15 @@ impl FfiContext {
             return ffi_str_err("Runtime mutex poisoned");
         };
 
+        if !rt.vault_service.is_unlocked() {
+            return ffi_str_err("Vault is locked");
+        }
         let tf = TransferFormat::from_code(format);
         match parse_import_file(tf, file_path, password) {
             Ok(items) => {
                 let preview_id = format!("prev-{}", generate_uuid_v4());
                 let count = items.len();
+                rt.clear_import_previews();
                 rt.import_previews.push((preview_id.clone(), items));
 
                 let mut obj = JsonValue::new_object();
@@ -725,6 +725,9 @@ impl FfiContext {
             return ffi_bool_err("Runtime mutex poisoned");
         };
 
+        if !rt.vault_service.is_unlocked() {
+            return ffi_bool_err("Vault is locked");
+        }
         let tf = TransferFormat::from_code(format);
         match export_items_to_file(tf, rt.vault_service.items(), file_path, password) {
             Ok(()) => ffi_bool_ok(true),
@@ -757,7 +760,9 @@ impl FfiContext {
             return ffi_bool_err("Runtime mutex poisoned");
         };
 
-        rt.ssh_agent.stop();
+        let stopping = rt.begin_stop_ssh();
+        drop(rt);
+        stopping.wait();
         self.inner
             .emit_event(EVENT_SSH_STATUS, "{\"running\":false}");
         ffi_bool_ok(true)
@@ -800,10 +805,7 @@ impl FfiContext {
         }
         match rt.vault_service.upsert_item(item.clone()) {
             Ok(saved_id) => {
-                let is_unlocked = rt.vault_service.is_unlocked();
-                let items = rt.vault_service.items();
-                let ssh_prompt = rt.vault_service.ssh_prompt_approval();
-                rt.ssh_agent.sync_keys(is_unlocked, items, ssh_prompt);
+                rt.sync_ssh_keys();
                 drop(rt);
                 self.inner
                     .emit_event(EVENT_ITEMS_CHANGED, "{\"action\":\"ssh_generate\"}");
@@ -832,7 +834,9 @@ impl FfiContext {
             return ffi_bool_err("Runtime mutex poisoned");
         };
 
-        rt.bridge.stop();
+        let stopping = rt.bridge.begin_stop();
+        drop(rt);
+        stopping.wait();
         self.inner
             .emit_event(EVENT_BRIDGE_STATUS, "{\"listening\":false}");
         ffi_bool_ok(true)

@@ -209,6 +209,7 @@ pub unsafe extern "C" fn svm_vault_lock(ctx: *mut SvmContext) -> SvmStatusCode {
     }
     if let Ok(mut rt) = (*ctx).runtime.lock() {
         rt.vault_service.lock();
+        rt.after_lock();
     }
     (*ctx).unlocked.store(false, Ordering::SeqCst);
     sync_ssh_agent(ctx);
@@ -274,7 +275,10 @@ pub unsafe extern "C" fn svm_vault_delete(
             return SvmStatusCode::Panic;
         };
         match rt.vault_service.delete_vault(&vid, &pw) {
-            Ok(()) => SvmStatusCode::Ok,
+            Ok(()) => {
+                rt.sync_ssh_keys();
+                SvmStatusCode::Ok
+            }
             Err(e) => handle_domain_err(e),
         }
     })

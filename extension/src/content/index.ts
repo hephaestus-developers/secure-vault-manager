@@ -3,6 +3,7 @@
  * @brief Điểm nhập Content Script của Browser Extension: khởi tạo Autofill, Form Capture và Passkey Bridge.
  */
 
+import { canFrameReceiveFill } from "../services/domain";
 import { autofillCredentialsOnPage } from "./autofill";
 import { attachFormSubmitCapture, checkPendingLoginAfterNavigation } from "./form-capture";
 import { setupPasskeyBridge } from "./passkey_bridge";
@@ -28,6 +29,7 @@ if (runtimeChrome?.runtime?.onMessage) {
         username?: string;
         password?: string;
         totpCode?: string;
+        websiteUrl?: string;
         itemTitle?: string;
         toast?: QrCropResultToastParams;
         params?: PasskeyModalParams;
@@ -36,6 +38,13 @@ if (runtimeChrome?.runtime?.onMessage) {
       sendResponse: (resp: Record<string, unknown>) => void,
     ) => {
       if (message?.type === "SVM_FILL_ACTIVE_TAB") {
+        // Thông điệp này tới mọi khung của tab, kể cả quảng cáo từ tên miền khác.
+        const allowed = canFrameReceiveFill(String(message.websiteUrl || ""), {
+          origin: window.location.origin,
+          hostname: window.location.hostname,
+          isTop: window === window.top,
+        });
+        if (!allowed) return false;
         const filled = autofillCredentialsOnPage({
           username: message.username,
           password: message.password,
