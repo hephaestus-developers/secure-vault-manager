@@ -14,6 +14,7 @@
 #include <QHBoxLayout>
 #include <QIcon>
 #include <QRandomGenerator>
+#include <QStyle>
 #include <QUrl>
 #include <QVBoxLayout>
 
@@ -304,15 +305,20 @@ void FieldRowWidget::onCopyClicked() {
   emit copyRequested(m_value, m_label);
 }
 
+static void setEmptyStyle(QWidget *label, bool empty) {
+  label->setProperty("empty", empty);
+  label->style()->unpolish(label);
+  label->style()->polish(label);
+}
+
 void FieldRowWidget::updateDisplay() {
   if (m_value.isEmpty()) {
     m_valueLabel->setText(tr("(empty)"));
-    m_valueLabel->setStyleSheet(
-        QStringLiteral("color: #64748B; font-style: italic;"));
+    setEmptyStyle(m_valueLabel, true);
     return;
   }
 
-  m_valueLabel->setStyleSheet(QString());
+  setEmptyStyle(m_valueLabel, false);
 
   if (m_type == FieldType::Concealed) {
     if (m_lineEdit) {

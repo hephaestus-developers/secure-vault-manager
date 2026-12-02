@@ -20,7 +20,9 @@ enum class ThemeMode { Dark, Light };
 
 struct ThemePalette {
   QColor background;
+  QColor chrome; // Thanh tiêu đề, sidebar
   QColor surface;
+  QColor field; // Nền ô nhập liệu
   QColor surfaceOverlay;
   QColor foreground;
   QColor mutedForeground;
@@ -57,6 +59,7 @@ struct ThemePalette {
 
   QColor info;
   QColor infoHover;
+  QColor infoPressed;
   QColor infoBg;
   QColor infoBorder;
   QColor infoForeground;
@@ -130,6 +133,9 @@ signals:
 private:
   ThemeManager();
   void ensureStylesheetsLoaded();
+  [[nodiscard]] static const ThemePalette &paletteFor(ThemeMode mode);
+  [[nodiscard]] static QString renderStylesheet(const QString &source,
+                                                ThemeMode mode);
   void prewarmIcons();
 
   ThemeMode m_currentMode{ThemeMode::Dark};

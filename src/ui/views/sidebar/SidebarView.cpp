@@ -253,7 +253,7 @@ void SidebarView::setupCollapsedUI() {
   m_collapsedLockBtn = new QPushButton(m_collapsedWidget);
   m_collapsedLockBtn->setObjectName(QStringLiteral("SidebarCompactLockBtn"));
   m_collapsedLockBtn->setIcon(
-      app::ThemeManager::instance().icon(QStringLiteral("lock")));
+      app::ThemeManager::instance().icon(QStringLiteral("lock_neutral")));
   m_collapsedLockBtn->setIconSize(QSize(18, 18));
   m_collapsedLockBtn->setFixedSize(36, 36);
   m_collapsedLockBtn->setToolTip(tr("Lock Vault (Ctrl+L)"));
@@ -398,10 +398,11 @@ void SidebarView::updateThemeIcons() {
     }
   }
   if (m_lockIconLabel) {
-    m_lockIconLabel->setPixmap(tm.icon(QStringLiteral("lock")).pixmap(18, 18));
+    m_lockIconLabel->setPixmap(
+        tm.icon(QStringLiteral("lock_neutral")).pixmap(18, 18));
   }
   if (m_collapsedLockBtn) {
-    m_collapsedLockBtn->setIcon(tm.icon(QStringLiteral("lock")));
+    m_collapsedLockBtn->setIcon(tm.icon(QStringLiteral("lock_neutral")));
   }
   if (m_newVaultBtn) {
     m_newVaultBtn->setIcon(tm.icon(QStringLiteral("plus")));

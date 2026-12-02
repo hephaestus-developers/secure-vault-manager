@@ -113,7 +113,7 @@ QWidget *ResetVaultDialog::createWarningPage() {
   tf.setPointSize(14);
   tf.setBold(true);
   m_warnTitleLabel->setFont(tf);
-  m_warnTitleLabel->setStyleSheet(QStringLiteral("color: #f38ba8;"));
+  m_warnTitleLabel->setObjectName(QStringLiteral("DangerTitleLabel"));
   iconRow->addWidget(m_warnTitleLabel, 1);
   layout->addLayout(iconRow);
 
@@ -134,10 +134,7 @@ QWidget *ResetVaultDialog::createWarningPage() {
   // Khung thông báo Safety Net
   auto *safetyBox = new QWidget(page);
   safetyBox->setObjectName(QStringLiteral("SafetyNetBox"));
-  safetyBox->setStyleSheet(
-      QStringLiteral("background-color: rgba(137, 180, 250, 0.08); border: 1px "
-                     "solid rgba(137, 180, 250, 0.25); border-radius: 8px; "
-                     "padding: 10px;"));
+  safetyBox->setAttribute(Qt::WA_StyledBackground, true);
   auto *safetyLayout = new QVBoxLayout(safetyBox);
   safetyLayout->setContentsMargins(12, 10, 12, 10);
   safetyLayout->setSpacing(6);
@@ -146,8 +143,7 @@ QWidget *ResetVaultDialog::createWarningPage() {
   QFont sf = m_safetyTitle->font();
   sf.setBold(true);
   m_safetyTitle->setFont(sf);
-  m_safetyTitle->setStyleSheet(
-      QStringLiteral("color: #89b4fa; font-size: 12px;"));
+  m_safetyTitle->setObjectName(QStringLiteral("SafetyNetTitle"));
   safetyLayout->addWidget(m_safetyTitle);
 
   m_backupNoticeLabel = new QLabel(
@@ -158,8 +154,7 @@ QWidget *ResetVaultDialog::createWarningPage() {
          "be rescued."),
       safetyBox);
   m_backupNoticeLabel->setWordWrap(true);
-  m_backupNoticeLabel->setStyleSheet(
-      QStringLiteral("color: #cdd6f4; font-size: 11.5px; line-height: 1.4;"));
+  m_backupNoticeLabel->setObjectName(QStringLiteral("SafetyNetText"));
   safetyLayout->addWidget(m_backupNoticeLabel);
   layout->addWidget(safetyBox);
 
@@ -178,12 +173,7 @@ QWidget *ResetVaultDialog::createWarningPage() {
   m_proceedBtn = new QPushButton(tr("I Understand, Continue Reset"), page);
   m_proceedBtn->setFixedHeight(36);
   m_proceedBtn->setCursor(Qt::PointingHandCursor);
-  m_proceedBtn->setStyleSheet(QStringLiteral(
-      "QPushButton { background-color: transparent; border: 1px "
-      "solid #f38ba8; color: #f38ba8; border-radius: 6px; "
-      "padding: 0 14px; font-weight: 600; font-size: 12.5px; } "
-      "QPushButton:hover { background-color: rgba(243, 139, 168, "
-      "0.15); }"));
+  m_proceedBtn->setObjectName(QStringLiteral("DangerButton"));
   connect(m_proceedBtn, &QPushButton::clicked, this,
           &ResetVaultDialog::onProceedToConfirm);
   btnLayout->addWidget(m_proceedBtn);
@@ -239,8 +229,6 @@ QWidget *ResetVaultDialog::createConfirmPage() {
 
   m_confirmErrorLabel = new QLabel(page);
   m_confirmErrorLabel->setObjectName(QStringLiteral("DialogErrorLabel"));
-  m_confirmErrorLabel->setStyleSheet(
-      QStringLiteral("color: #f38ba8; font-size: 12px;"));
   layout->addWidget(m_confirmErrorLabel);
 
   layout->addStretch(1);
@@ -262,17 +250,6 @@ QWidget *ResetVaultDialog::createConfirmPage() {
   m_executeResetBtn->setFixedHeight(36);
   m_executeResetBtn->setEnabled(false);
   m_executeResetBtn->setCursor(Qt::PointingHandCursor);
-  const auto &pal = app::ThemeManager::instance().palette();
-  m_executeResetBtn->setStyleSheet(
-      QStringLiteral(
-          "QPushButton { background-color: %1; color: %2; "
-          "border: none; border-radius: 6px; padding: 0 16px; "
-          "font-weight: 700; font-size: 12.5px; } "
-          "QPushButton:hover { opacity: 0.9; } "
-          "QPushButton:disabled { background-color: %3; color: %4; }")
-          .arg(pal.danger.name(), pal.dangerForeground.name(),
-               pal.disabledBg.name(QColor::HexArgb),
-               pal.disabledForeground.name(QColor::HexArgb)));
   connect(m_executeResetBtn, &QPushButton::clicked, this,
           &ResetVaultDialog::onPerformReset);
   btnLayout->addWidget(m_executeResetBtn);

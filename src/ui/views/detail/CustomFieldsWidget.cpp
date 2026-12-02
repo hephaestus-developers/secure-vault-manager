@@ -41,10 +41,8 @@ void CustomFieldsWidget::setupUI() {
   // 3. Thông báo rỗng
   m_emptyLabel = new QLabel(
       tr("No custom fields yet. Click \"Add Field\" to create one."), this);
-  m_emptyLabel->setObjectName(QStringLiteral("DetailSectionEmptyLabel"));
+  m_emptyLabel->setObjectName(QStringLiteral("CustomFieldsEmptyLabel"));
   m_emptyLabel->setContentsMargins(12, 0, 12, 0);
-  m_emptyLabel->setStyleSheet(
-      QStringLiteral("color: #64748B; font-style: italic; padding: 4px 0;"));
   rootLayout->addWidget(m_emptyLabel);
 
   // 4. Nút Thêm trường (căn lề ngang 12px khớp với FieldRowInput)

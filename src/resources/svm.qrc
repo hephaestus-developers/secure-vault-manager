@@ -190,8 +190,7 @@
         <file>icons/actions/trash_light.svg</file>
 
         <!-- Stylesheets -->
-        <file>styles/dark.qss</file>
-        <file>styles/light.qss</file>
+        <file>styles/theme.qss</file>
 
         <!-- Translations -->
         <file>i18n/en.json</file>

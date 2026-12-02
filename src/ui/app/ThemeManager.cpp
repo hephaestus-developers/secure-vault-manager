@@ -15,6 +15,7 @@
 #include <QDirIterator>
 #include <QElapsedTimer>
 #include <QFile>
+#include <QRegularExpression>
 #include <QWidget>
 
 namespace svm::app {
@@ -38,23 +39,86 @@ void ThemeManager::initialize() {
 }
 
 void ThemeManager::ensureStylesheetsLoaded() {
-  if (m_darkQss.isEmpty()) {
-    QFile darkFile(QStringLiteral(":/styles/dark.qss"));
-    if (darkFile.open(QIODevice::ReadOnly | QIODevice::Text)) {
-      m_darkQss = QString::fromUtf8(darkFile.readAll());
-    } else {
-      qWarning() << "[ThemeManager] Failed to read :/styles/dark.qss";
-    }
+  if (!m_darkQss.isEmpty() && !m_lightQss.isEmpty()) {
+    return;
   }
+  QFile file(QStringLiteral(":/styles/theme.qss"));
+  if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) {
+    qWarning() << "[ThemeManager] Failed to read :/styles/theme.qss";
+    return;
+  }
+  const QString source = QString::fromUtf8(file.readAll());
+  m_darkQss = renderStylesheet(source, ThemeMode::Dark);
+  m_lightQss = renderStylesheet(source, ThemeMode::Light);
+}
 
-  if (m_lightQss.isEmpty()) {
-    QFile lightFile(QStringLiteral(":/styles/light.qss"));
-    if (lightFile.open(QIODevice::ReadOnly | QIODevice::Text)) {
-      m_lightQss = QString::fromUtf8(lightFile.readAll());
+QString ThemeManager::renderStylesheet(const QString &source, ThemeMode mode) {
+  const ThemePalette &p = paletteFor(mode);
+  const QHash<QString, QColor> colors{
+      {QStringLiteral("background"), p.background},
+      {QStringLiteral("border"), p.border},
+      {QStringLiteral("borderFocus"), p.borderFocus},
+      {QStringLiteral("borderInput"), p.borderInput},
+      {QStringLiteral("borderStrong"), p.borderStrong},
+      {QStringLiteral("chrome"), p.chrome},
+      {QStringLiteral("danger"), p.danger},
+      {QStringLiteral("dangerBg"), p.dangerBg},
+      {QStringLiteral("dangerBorder"), p.dangerBorder},
+      {QStringLiteral("dangerForeground"), p.dangerForeground},
+      {QStringLiteral("disabledBg"), p.disabledBg},
+      {QStringLiteral("disabledForeground"), p.disabledForeground},
+      {QStringLiteral("field"), p.field},
+      {QStringLiteral("foreground"), p.foreground},
+      {QStringLiteral("hover1"), p.hover1},
+      {QStringLiteral("hover2"), p.hover2},
+      {QStringLiteral("hover3"), p.hover3},
+      {QStringLiteral("info"), p.info},
+      {QStringLiteral("infoBg"), p.infoBg},
+      {QStringLiteral("infoBorder"), p.infoBorder},
+      {QStringLiteral("infoForeground"), p.infoForeground},
+      {QStringLiteral("infoHover"), p.infoHover},
+      {QStringLiteral("infoPressed"), p.infoPressed},
+      {QStringLiteral("mutedForeground"), p.mutedForeground},
+      {QStringLiteral("neutralBg"), p.neutralBg},
+      {QStringLiteral("neutralBorder"), p.neutralBorder},
+      {QStringLiteral("selection"), p.selection},
+      {QStringLiteral("success"), p.success},
+      {QStringLiteral("successBg"), p.successBg},
+      {QStringLiteral("successBorder"), p.successBorder},
+      {QStringLiteral("surface"), p.surface},
+      {QStringLiteral("surfaceOverlay"), p.surfaceOverlay},
+      {QStringLiteral("warning"), p.warning},
+      {QStringLiteral("warningBg"), p.warningBg},
+      {QStringLiteral("warningBorder"), p.warningBorder},
+  };
+
+  static const QRegularExpression token(QStringLiteral("@([A-Za-z0-9]+)"));
+  QString out;
+  out.reserve(source.size() * 2);
+  qsizetype last = 0;
+  auto it = token.globalMatch(source);
+  while (it.hasNext()) {
+    const auto match = it.next();
+    out += QStringView(source).sliced(last, match.capturedStart() - last);
+    last = match.capturedEnd();
+    const QString name = match.captured(1);
+    if (name == QLatin1String("iconSuffix")) {
+      out += mode == ThemeMode::Dark ? QLatin1String("dark")
+                                     : QLatin1String("light");
+    } else if (const auto c = colors.constFind(name); c != colors.constEnd()) {
+      out += c->alpha() == 255 ? c->name()
+                               : QStringLiteral("rgba(%1, %2, %3, %4)")
+                                     .arg(c->red())
+                                     .arg(c->green())
+                                     .arg(c->blue())
+                                     .arg(c->alpha());
     } else {
-      qWarning() << "[ThemeManager] Failed to read :/styles/light.qss";
+      // Chỉ phần chú thích đầu tệp mới có token không phải màu.
+      out += match.captured(0);
     }
   }
+  out += QStringView(source).sliced(last);
+  return out;
 }
 
 void ThemeManager::prewarmIcons() {
@@ -168,129 +232,111 @@ void ThemeManager::applyTheme(ThemeMode mode) {
 ThemeMode ThemeManager::currentMode() const { return m_currentMode; }
 
 const ThemePalette &ThemeManager::palette() const {
+  return paletteFor(m_currentMode);
+}
+
+const ThemePalette &ThemeManager::paletteFor(ThemeMode mode) {
+  // Xám slate theo logo két sắt; xanh petrol chỉ dành cho hành động và lựa
+  // chọn.
   static const ThemePalette kLightPalette{
-      // 1. Background, Surface & Foreground
-      QColor(0xf4, 0xf4, 0xf6), // background: #f4f4f6
-      QColor(0xff, 0xff, 0xff), // surface: #ffffff
-      QColor(0xff, 0xff, 0xff), // surfaceOverlay: #ffffff
-      QColor(0x2c, 0x2c, 0x2c), // foreground: #2c2c2c
-      QColor(0x66, 0x66, 0x66), // mutedForeground: #666666
-
-      // 2. Borders
-      QColor(0xe4, 0xe4, 0xe7),       // border: #e4e4e7
-      QColor(0xd4, 0xd4, 0xd8),       // borderStrong: #d4d4d8
-      QColor(0x8a, 0x8a, 0x93),       // borderInput: #8a8a93
-      QColor(0x1d, 0x4e, 0xd8),       // borderFocus: #1d4ed8
-      QColor(0x2c, 0x2c, 0x2c, 0x1a), // tabRail: 10% foreground
-
-      // 3. Primary & Selection
-      QColor(0x18, 0x18, 0x18),       // primary: #181818
-      QColor(0x2e, 0x2e, 0x2e),       // primaryHover: #2e2e2e
-      QColor(0xff, 0xff, 0xff),       // primaryForeground: #ffffff
-      QColor(0x25, 0x63, 0xeb, 0x33), // selection: #2563eb33
-
-      // 4. Interaction
-      QColor(0x00, 0x00, 0x00, 0x0a), // hover1
-      QColor(0x00, 0x00, 0x00, 0x12), // hover2
-      QColor(0x00, 0x00, 0x00, 0x1c), // hover3
-      QColor(0x00, 0x00, 0x00, 0x0f), // disabledBg
-      QColor(0x2c, 0x2c, 0x2c, 0x73), // disabledForeground
-
-      // 5. Semantic
-      QColor(0xc7, 0x00, 0x36), // danger: #c70036
-      QColor(0xff, 0xf1, 0xf2), // dangerBg: #fff1f2
-      QColor(0xfe, 0xcd, 0xd3), // dangerBorder: #fecdd3
-      QColor(0xff, 0xff, 0xff), // dangerForeground: #ffffff
-
-      QColor(0x00, 0x7a, 0x55), // success: #007a55
-      QColor(0xec, 0xfd, 0xf5), // successBg: #ecfdf5
-      QColor(0xa4, 0xf4, 0xcf), // successBorder: #a4f4cf
-
-      QColor(0xbb, 0x4d, 0x00), // warning: #bb4d00
-      QColor(0xff, 0xfb, 0xeb), // warningBg: #fffbeb
-      QColor(0xfe, 0xe6, 0x85), // warningBorder: #fee685
-
-      QColor(0x1d, 0x4e, 0xd8), // info: #1d4ed8
-      QColor(0x1e, 0x40, 0xaf), // infoHover: #1e40af
-      QColor(0xef, 0xf6, 0xff), // infoBg: #eff6ff
-      QColor(0xbf, 0xdb, 0xfe), // infoBorder: #bfdbfe
-      QColor(0xff, 0xff, 0xff), // infoForeground: #ffffff
-
-      QColor(0x52, 0x52, 0x5c), // neutral: #52525c
-      QColor(0xf4, 0xf4, 0xf5), // neutralBg: #f4f4f5
-      QColor(0xe4, 0xe4, 0xe7), // neutralBorder: #e4e4e7
-
-      // 6. Category
-      QColor(0x25, 0x63, 0xeb), // cat1: #2563eb
-      QColor(0x0d, 0x94, 0x88), // cat2: #0d9488
-      QColor(0x7c, 0x3a, 0xed), // cat3: #7c3aed
-      QColor(0xc0, 0x26, 0xd3), // cat4: #c026d3
-      QColor(0xd9, 0x77, 0x06), // cat5: #d97706
-      QColor(0xe1, 0x1d, 0x48), // cat6: #e11d48
+      QColor(0xf3, 0xf5, 0xf7),       // background
+      QColor(0xe8, 0xec, 0xf0),       // chrome
+      QColor(0xff, 0xff, 0xff),       // surface
+      QColor(0xf6, 0xf8, 0xfa),       // field
+      QColor(0xff, 0xff, 0xff),       // surfaceOverlay
+      QColor(0x17, 0x21, 0x2b),       // foreground
+      QColor(0x52, 0x60, 0x70),       // mutedForeground
+      QColor(0xdc, 0xe2, 0xe8),       // border
+      QColor(0xc6, 0xcf, 0xd8),       // borderStrong
+      QColor(0x7a, 0x88, 0x96),       // borderInput
+      QColor(0x0b, 0x6b, 0x75),       // borderFocus
+      QColor(0x17, 0x21, 0x2b, 0x1a), // tabRail
+      QColor(0x17, 0x21, 0x2b),       // primary
+      QColor(0x2b, 0x38, 0x45),       // primaryHover
+      QColor(0xff, 0xff, 0xff),       // primaryForeground
+      QColor(0x0b, 0x6b, 0x75, 0x33), // selection
+      QColor(0x17, 0x21, 0x2b, 0x0d), // hover1
+      QColor(0x17, 0x21, 0x2b, 0x17), // hover2
+      QColor(0x17, 0x21, 0x2b, 0x24), // hover3
+      QColor(0x17, 0x21, 0x2b, 0x0f), // disabledBg
+      QColor(0x17, 0x21, 0x2b, 0x73), // disabledForeground
+      QColor(0xb4, 0x23, 0x35),       // danger
+      QColor(0xfd, 0xee, 0xee),       // dangerBg
+      QColor(0xf2, 0xc4, 0xc8),       // dangerBorder
+      QColor(0xff, 0xff, 0xff),       // dangerForeground
+      QColor(0x1b, 0x7a, 0x3d),       // success
+      QColor(0xea, 0xf6, 0xee),       // successBg
+      QColor(0xb5, 0xdc, 0xc2),       // successBorder
+      QColor(0x8f, 0x54, 0x00),       // warning
+      QColor(0xfd, 0xf4, 0xe3),       // warningBg
+      QColor(0xec, 0xd3, 0xa0),       // warningBorder
+      QColor(0x0b, 0x6b, 0x75),       // info
+      QColor(0x09, 0x58, 0x61),       // infoHover
+      QColor(0x07, 0x47, 0x4e),       // infoPressed
+      QColor(0xe1, 0xf0, 0xf1),       // infoBg
+      QColor(0xa9, 0xd2, 0xd6),       // infoBorder
+      QColor(0xff, 0xff, 0xff),       // infoForeground
+      QColor(0x52, 0x60, 0x70),       // neutral
+      QColor(0xee, 0xf1, 0xf4),       // neutralBg
+      QColor(0xd5, 0xdc, 0xe3),       // neutralBorder
+      QColor(0x1f, 0x5f, 0xa8),       // cat1
+      QColor(0x0b, 0x6b, 0x75),       // cat2
+      QColor(0x6a, 0x4b, 0xb5),       // cat3
+      QColor(0x9a, 0x3b, 0x8f),       // cat4
+      QColor(0x8f, 0x54, 0x00),       // cat5
+      QColor(0xb2, 0x45, 0x3a),       // cat6
   };
 
   static const ThemePalette kDarkPalette{
-      // 1. Background, Surface & Foreground
-      QColor(0x05, 0x06, 0x0f), // background: #05060f
-      QColor(0x0f, 0x11, 0x1a), // surface: #0f111a
-      QColor(0x17, 0x1a, 0x26), // surfaceOverlay: #171a26
-      QColor(0xe9, 0xed, 0xf5), // foreground: #e9edf5
-      QColor(0x8b, 0x93, 0xa7), // mutedForeground: #8b93a7
-
-      // 2. Borders
-      QColor(0xa0, 0xb4, 0xdc, 0x1f), // border: #a0b4dc1f
-      QColor(0xa0, 0xb4, 0xdc, 0x29), // borderStrong: #a0b4dc29
-      QColor(0x5f, 0x67, 0x79),       // borderInput: #5f6779
-      QColor(0x60, 0xa5, 0xfa, 0xb3), // borderFocus
-      QColor(0xe9, 0xed, 0xf5, 0x1a), // tabRail: 10% foreground
-
-      // 3. Primary & Selection
-      QColor(0xe9, 0xed, 0xf5),       // primary: #e9edf5
-      QColor(0xcf, 0xd5, 0xe0),       // primaryHover: #cfd5e0
-      QColor(0x05, 0x06, 0x0f),       // primaryForeground: #05060f
-      QColor(0x60, 0xa5, 0xfa, 0x40), // selection: #60a5fa40
-
-      // 4. Interaction
+      QColor(0x14, 0x1a, 0x21),       // background
+      QColor(0x0f, 0x14, 0x19),       // chrome
+      QColor(0x1b, 0x23, 0x2c),       // surface
+      QColor(0x14, 0x1b, 0x23),       // field
+      QColor(0x23, 0x2d, 0x38),       // surfaceOverlay
+      QColor(0xe4, 0xea, 0xf0),       // foreground
+      QColor(0x97, 0xa5, 0xb3),       // mutedForeground
+      QColor(0x2a, 0x35, 0x40),       // border
+      QColor(0x37, 0x45, 0x53),       // borderStrong
+      QColor(0x6b, 0x7b, 0x8b),       // borderInput
+      QColor(0x5e, 0xc4, 0xcc),       // borderFocus
+      QColor(0xe4, 0xea, 0xf0, 0x1a), // tabRail
+      QColor(0xe4, 0xea, 0xf0),       // primary
+      QColor(0xcb, 0xd4, 0xdd),       // primaryHover
+      QColor(0x0f, 0x14, 0x19),       // primaryForeground
+      QColor(0x5e, 0xc4, 0xcc, 0x40), // selection
       QColor(0xff, 0xff, 0xff, 0x0d), // hover1
-      QColor(0xff, 0xff, 0xff, 0x14), // hover2
-      QColor(0xff, 0xff, 0xff, 0x21), // hover3
+      QColor(0xff, 0xff, 0xff, 0x17), // hover2
+      QColor(0xff, 0xff, 0xff, 0x24), // hover3
       QColor(0xff, 0xff, 0xff, 0x0f), // disabledBg
-      QColor(0xe9, 0xed, 0xf5, 0x6b), // disabledForeground
-
-      // 5. Semantic
-      QColor(0xff, 0x63, 0x7e),       // danger: #ff637e
-      QColor(0xff, 0x20, 0x56, 0x1a), // dangerBg: #ff20561a
-      QColor(0xff, 0x20, 0x56, 0x4d), // dangerBorder: #ff20564d
-      QColor(0x05, 0x06, 0x0f),       // dangerForeground: #05060f
-
-      QColor(0x00, 0xd4, 0x92),       // success: #00d492
-      QColor(0x00, 0xbc, 0x7d, 0x26), // successBg: #00bc7d26
-      QColor(0x00, 0xbc, 0x7d, 0x4d), // successBorder: #00bc7d4d
-
-      QColor(0xff, 0x89, 0x04),       // warning: #ff8904
-      QColor(0xfe, 0x9a, 0x00, 0x26), // warningBg: #fe9a0026
-      QColor(0xfe, 0x9a, 0x00, 0x4d), // warningBorder: #fe9a004d
-
-      QColor(0x60, 0xa5, 0xfa),       // info: #60a5fa
-      QColor(0x93, 0xc5, 0xfd),       // infoHover: #93c5fd
-      QColor(0x3b, 0x82, 0xf6, 0x26), // infoBg: #3b82f626
-      QColor(0x3b, 0x82, 0xf6, 0x4d), // infoBorder: #3b82f64d
-      QColor(0x05, 0x06, 0x0f),       // infoForeground: #05060f
-
-      QColor(0x9f, 0x9f, 0xa9),       // neutral: #9f9fa9
-      QColor(0x71, 0x71, 0x7b, 0x26), // neutralBg: #71717b26
-      QColor(0x71, 0x71, 0x7b, 0x4d), // neutralBorder: #71717b4d
-
-      // 6. Category
-      QColor(0x60, 0xa5, 0xfa), // cat1: #60a5fa
-      QColor(0x2d, 0xd4, 0xbf), // cat2: #2dd4bf
-      QColor(0xa7, 0x8b, 0xfa), // cat3: #a78bfa
-      QColor(0xe8, 0x79, 0xf9), // cat4: #e879f9
-      QColor(0xfb, 0xbf, 0x24), // cat5: #fbbf24
-      QColor(0xfb, 0x71, 0x85), // cat6: #fb7185
+      QColor(0xe4, 0xea, 0xf0, 0x6b), // disabledForeground
+      QColor(0xff, 0x8a, 0x8f),       // danger
+      QColor(0xff, 0x8a, 0x8f, 0x1f), // dangerBg
+      QColor(0xff, 0x8a, 0x8f, 0x52), // dangerBorder
+      QColor(0x2a, 0x06, 0x08),       // dangerForeground
+      QColor(0x6f, 0xcf, 0x8e),       // success
+      QColor(0x6f, 0xcf, 0x8e, 0x1f), // successBg
+      QColor(0x6f, 0xcf, 0x8e, 0x4d), // successBorder
+      QColor(0xf0, 0xb3, 0x5a),       // warning
+      QColor(0xf0, 0xb3, 0x5a, 0x1f), // warningBg
+      QColor(0xf0, 0xb3, 0x5a, 0x4d), // warningBorder
+      QColor(0x5e, 0xc4, 0xcc),       // info
+      QColor(0x82, 0xd6, 0xdc),       // infoHover
+      QColor(0x3f, 0xa7, 0xb0),       // infoPressed
+      QColor(0x5e, 0xc4, 0xcc, 0x1f), // infoBg
+      QColor(0x5e, 0xc4, 0xcc, 0x52), // infoBorder
+      QColor(0x06, 0x18, 0x1a),       // infoForeground
+      QColor(0x97, 0xa5, 0xb3),       // neutral
+      QColor(0x97, 0xa5, 0xb3, 0x1f), // neutralBg
+      QColor(0x97, 0xa5, 0xb3, 0x47), // neutralBorder
+      QColor(0x7f, 0xb4, 0xee),       // cat1
+      QColor(0x5e, 0xc4, 0xcc),       // cat2
+      QColor(0xb3, 0xa0, 0xf0),       // cat3
+      QColor(0xe0, 0x9a, 0xd6),       // cat4
+      QColor(0xf0, 0xb3, 0x5a),       // cat5
+      QColor(0xf2, 0x9a, 0x8c),       // cat6
   };
 
-  return (m_currentMode == ThemeMode::Dark) ? kDarkPalette : kLightPalette;
+  return mode == ThemeMode::Dark ? kDarkPalette : kLightPalette;
 }
 
 QString ThemeManager::iconPath(const QString &baseName) const {

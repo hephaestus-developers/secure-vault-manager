@@ -110,8 +110,7 @@ void LockScreenView::setupUI() {
   // Caps lock warning
   m_capsLockLabel = new QLabel(m_cardWidget);
   m_capsLockLabel->setAlignment(Qt::AlignCenter);
-  m_capsLockLabel->setStyleSheet(
-      QStringLiteral("color: #f59e0b; font-size: 11px; font-weight: 500;"));
+  m_capsLockLabel->setObjectName(QStringLiteral("CapsLockLabel"));
   m_capsLockLabel->hide();
   cardLayout->addWidget(m_capsLockLabel);
 

@@ -138,11 +138,6 @@ void RecoveryDialog::setupUI() {
   m_lostAllCredsBtn->setObjectName(QStringLiteral("LostAllCredsBtn"));
   m_lostAllCredsBtn->setFlat(true);
   m_lostAllCredsBtn->setCursor(Qt::PointingHandCursor);
-  m_lostAllCredsBtn->setStyleSheet(
-      QStringLiteral("QPushButton { color: #f38ba8; font-size: 11.5px; border: "
-                     "none; text-decoration: underline; text-align: left; "
-                     "background: transparent; padding: 4px 0; } "
-                     "QPushButton:hover { color: #eba0ac; }"));
   connect(m_lostAllCredsBtn, &QPushButton::clicked, this,
           &RecoveryDialog::onResetVaultClicked);
   layout->addWidget(m_lostAllCredsBtn);

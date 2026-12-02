@@ -33,18 +33,17 @@ void PasswordEntropyMeter::setupUI() {
   for (int i = 0; i < 4; ++i) {
     m_segments[i] = new QWidget(barsContainer);
     m_segments[i]->setFixedHeight(4);
-    m_segments[i]->setStyleSheet(
-        QStringLiteral("background-color: #313244; border-radius: 2px;"));
     barsLayout->addWidget(m_segments[i]);
   }
 
   rootLayout->addWidget(barsContainer);
 
   m_label = new QLabel(this);
-  m_label->setStyleSheet(QStringLiteral("font-size: 11px; color: #a6adc8;"));
   rootLayout->addWidget(m_label);
 
   updateDisplay();
+  connect(&app::ThemeManager::instance(), &app::ThemeManager::themeChanged,
+          this, &PasswordEntropyMeter::updateDisplay);
 }
 
 void PasswordEntropyMeter::setPassword(const QString &password) {
@@ -162,8 +161,8 @@ void PasswordEntropyMeter::updateDisplay() {
           QStringLiteral("font-size: 11px; font-weight: 500; color: %1;")
               .arg(activeColor));
     } else {
-      m_label->setStyleSheet(
-          QStringLiteral("font-size: 11px; color: #a6adc8;"));
+      m_label->setStyleSheet(QStringLiteral("font-size: 11px; color: %1;")
+                                 .arg(pal.mutedForeground.name()));
     }
   }
 }

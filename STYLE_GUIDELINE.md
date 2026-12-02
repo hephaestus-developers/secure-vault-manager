@@ -6,88 +6,74 @@
 
 ---
 
-## 1. Triết lý Thiết kế (Design Philosophy)
+## 1. Nguyên tắc thiết kế
 
-Secure Vault Manager là ứng dụng bảo mật tài khoản và quản lý thông tin nhạy cảm hoạt động ngoại tuyến (Local-First, Zero-Knowledge). Hệ thống giao diện sử dụng nền **Catppuccin Mocha (Dark)** và **Catppuccin Latte (Light)** kết hợp ngôn ngữ **Tối Giản Tương Phản Cao (High-Contrast Inverted Primary CTA)**:
+1. **Phân lớp bằng nền:** `chrome` (thanh tiêu đề, sidebar) → `background` → `surface` (thẻ) → `surfaceOverlay` (menu).
+2. **Một màu nhấn:** xanh petrol (`info`) chỉ dùng cho hành động chính, focus và mục đang chọn.
+3. **Ít viền:** danh sách phẳng; nút biểu tượng chỉ hiện nền khi rê chuột.
+4. **Đỏ chỉ dành cho hành động nguy hiểm.** Khóa kho không dùng màu đỏ.
+5. **Độ tương phản chữ tối thiểu 4.5:1** (trừ chữ bị vô hiệu hóa).
+6. **Không emoji.** Dùng biểu tượng SVG qua `ThemeManager`.
 
-1. **Tin cậy & Tinh nhuệ (Cryptographic Solidity):** Toàn bộ giao diện dùng bề mặt tối/sáng trung tính dịu mắt, phân cấp ranh giới rõ ràng bằng đường viền `1px solid` sắc nét.
-2. **Nguyên lý Nghịch đảo Tương phản cho Nút Chính (Inverted Primary CTA):**
-   - **Light Theme:** Nền sáng (`#eff1f5` / `#ffffff`) kết hợp cùng nút bấm hành động chính màu **Đen than (`#1e1e2e`)** với chữ **Trắng (`#ffffff`)**.
-   - **Dark Theme:** Nền tối (`#181825` / `#1e1e2e`) kết hợp cùng nút bấm hành động chính màu **Trắng tinh (`#ffffff`)** với chữ **Đen than (`#11111b`)**.
-3. **Kiến trúc Viền Khối Sắc Nét (1px Hairline Border):** Toàn bộ cửa sổ chính, hộp thoại không viền (`Qt::FramelessWindowHint`) và các thẻ nội dung sử dụng đường viền `1px solid` kết hợp độ chênh sắc độ giữa các tầng bề mặt.
-4. **Màu Ngữ nghĩa (Semantic & Accent Colors):** Màu xanh dương accent (`#89b4fa` Dark / `#1e66f5` Light), cùng màu trạng thái **Xanh lá (An toàn)**, **Đỏ (Nguy hiểm/Xóa)**, **Vàng cam (Cảnh báo/Yêu thích)** làm điểm nhấn thị giác nổi bật trên nền trung tính.
-5. **Không sử dụng Emoji & Không lộ Thuật ngữ Mật mã Khó hiểu:** Dùng 100% SVG icons chuẩn hoá qua `ThemeManager`; cắt gọn tiêu đề dài bằng `ElidedLabel` (`...`); hiển thị thân thiện các thông tin kỹ thuật (ví dụ: mã COSE thuật toán Passkey hiển thị dạng `ES256 (ECDSA P-256 / SHA-256) • COSE -7`).
+## 2. Cách dùng màu
 
-```mermaid
-graph TD
-    A["Secure Vault Manager Design System"] --> B["Catppuccin Mocha / Latte Surfaces"]
-    A --> C["Cơ chế Nghịch đảo CTA Sáng/Tối"]
-    A --> D["Frameless Desktop + Inline Menubar"]
-    B --> E["Dark: #11111b / #181825 / #1e1e2e | Light: #e2e6ed / #eff1f5 / #ffffff"]
-    C --> F["Light CTA: #1e1e2e / #ffffff | Dark CTA: #ffffff / #11111b"]
-    D --> G["Header 38px + Context Menu & DialogDragHelper"]
-```
+- Cả hai theme dùng chung `src/resources/styles/theme.qss`. Viết `@tênToken`, không viết mã màu.
+- Giá trị màu nằm ở `ThemeManager::paletteFor()` trong `src/ui/app/ThemeManager.cpp`.
+- Trong C++, dùng `ThemeManager::instance().palette()`.
+- Token mới phải được thêm vào `ThemePalette` và bảng tra trong `renderStylesheet()`.
 
----
+## 3. Bảng màu
 
-## 2. Hệ Phân Cấp Bề Mặt & Độ Sâu (Elevation Hierarchy)
+| Token | Light | Dark |
+| :--- | :--- | :--- |
+| `background` | `#f3f5f7` | `#141a21` |
+| `chrome` | `#e8ecf0` | `#0f1419` |
+| `surface` | `#ffffff` | `#1b232c` |
+| `field` | `#f6f8fa` | `#141b23` |
+| `surfaceOverlay` | `#ffffff` | `#232d38` |
+| `foreground` | `#17212b` | `#e4eaf0` |
+| `mutedForeground` | `#526070` | `#97a5b3` |
+| `border` | `#dce2e8` | `#2a3540` |
+| `borderStrong` | `#c6cfd8` | `#374553` |
+| `borderInput` | `#7a8896` | `#6b7b8b` |
+| `borderFocus` | `#0b6b75` | `#5ec4cc` |
+| `tabRail` | `#17212b (10%)` | `#e4eaf0 (10%)` |
+| `primary` | `#17212b` | `#e4eaf0` |
+| `primaryHover` | `#2b3845` | `#cbd4dd` |
+| `primaryForeground` | `#ffffff` | `#0f1419` |
+| `selection` | `#0b6b75 (20%)` | `#5ec4cc (25%)` |
+| `hover1` | `#17212b (5%)` | `#ffffff (5%)` |
+| `hover2` | `#17212b (9%)` | `#ffffff (9%)` |
+| `hover3` | `#17212b (14%)` | `#ffffff (14%)` |
+| `disabledBg` | `#17212b (6%)` | `#ffffff (6%)` |
+| `disabledForeground` | `#17212b (45%)` | `#e4eaf0 (42%)` |
+| `danger` | `#b42335` | `#ff8a8f` |
+| `dangerBg` | `#fdeeee` | `#ff8a8f (12%)` |
+| `dangerBorder` | `#f2c4c8` | `#ff8a8f (32%)` |
+| `dangerForeground` | `#ffffff` | `#2a0608` |
+| `success` | `#1b7a3d` | `#6fcf8e` |
+| `successBg` | `#eaf6ee` | `#6fcf8e (12%)` |
+| `successBorder` | `#b5dcc2` | `#6fcf8e (30%)` |
+| `warning` | `#8f5400` | `#f0b35a` |
+| `warningBg` | `#fdf4e3` | `#f0b35a (12%)` |
+| `warningBorder` | `#ecd3a0` | `#f0b35a (30%)` |
+| `info` | `#0b6b75` | `#5ec4cc` |
+| `infoHover` | `#095861` | `#82d6dc` |
+| `infoPressed` | `#07474e` | `#3fa7b0` |
+| `infoBg` | `#e1f0f1` | `#5ec4cc (12%)` |
+| `infoBorder` | `#a9d2d6` | `#5ec4cc (32%)` |
+| `infoForeground` | `#ffffff` | `#06181a` |
+| `neutral` | `#526070` | `#97a5b3` |
+| `neutralBg` | `#eef1f4` | `#97a5b3 (12%)` |
+| `neutralBorder` | `#d5dce3` | `#97a5b3 (28%)` |
+| `cat1` | `#1f5fa8` | `#7fb4ee` |
+| `cat2` | `#0b6b75` | `#5ec4cc` |
+| `cat3` | `#6a4bb5` | `#b3a0f0` |
+| `cat4` | `#9a3b8f` | `#e09ad6` |
+| `cat5` | `#8f5400` | `#f0b35a` |
+| `cat6` | `#b2453a` | `#f29a8c` |
 
-Giao diện phân bổ theo các tầng bề mặt phẳng (Flat Layering) kết hợp viền `1px solid` (tham chiếu thực tế trong `ui/resources/styles/dark.qss` và `light.qss`):
-
-| Tầng (Layer) | Vai trò giao diện | Dark Theme Background | Dark Theme Border | Light Theme Background | Light Theme Border |
-| :--- | :--- | :--- | :--- | :--- | :--- |
-| **L0: Canvas** | Nền ngoài cùng, Onboarding, Lock Screen | `#11111b` (Crust) | `1px solid #45475a` (Window) | `#e2e6ed` | `1px solid #bcc0cc` (Window) |
-| **L1: Workspace** | Bố cục 3 cột, Sidebar, ItemListView | `#181825` (Mantle) / `#1e1e2e` | `1px solid #313244` | `#e6e9ef` / `#eff1f5` | `1px solid #ccd0da` |
-| **L2: Card / Panel** | `DetailSectionCard`, `SettingSectionCard`, Dialog Card, Tab Pane | `#1e1e2e` / `#181825` | `1px solid #313244` / `#45475a` | `#ffffff` / `#f4f5f8` | `1px solid #ccd0da` / `#bcc0cc` |
-| **L3: Controls / Input** | Ô nhập liệu (`QLineEdit`), `ShortcutKeyBadge`, Inline action buttons | `#181825` | `1px solid #313244` / `#45475a` | `#ffffff` / `#f4f4f6` | `1px solid #ccd0da` |
-| **L4: Floating / Popup** | `UnifiedHeaderBar`, `QMenu`, Context Menu (`#ItemListContextMenu`), `InWindowPopupOverlay` | `#181825` / `#1e1e2e` | `1px solid #313244` / `#45475a` | `#e6e9ef` / `#eff1f5` | `1px solid #ccd0da` / `#bcc0cc` |
-
----
-
-## 3. Bảng Màu Chuẩn (Color Token Palette)
-
-### 3.1. Dark Theme (`ui/resources/styles/dark.qss`)
-
-| Token | Tên màu | Mã HEX | Vai trò & Ứng dụng |
-| :--- | :--- | :--- | :--- |
-| `bg-canvas` | Crust | `#11111b` | Nền ngoài cùng, Header Bar của Dialog (`#AboutDialogHeader`, `#KeyboardShortcutsDialogHeader`, `#NotificationDialogHeader`, `#SettingsDialogHeader`) |
-| `bg-surface` | Mantle | `#181825` | Nền Sidebar, nền `UnifiedHeaderBar`, nền Card Dialog, ô nhập liệu |
-| `bg-card` | Base | `#1e1e2e` | Nền `DetailSectionCard`, `ShortcutSectionCard`, `QMenu`, nút mặc định |
-| `bg-hover` | Surface 0 | `#313244` | Trạng thái hover của `QMenu::item`, `#HeaderMenuBtn`, `#HeaderThemeToggleBtn`, `#HeaderSettingsBtn`, viền subtle |
-| `bg-active` | Surface 1 | `#45475a` | Trạng thái pressed, viền khung ngoài Window/Dialog, viền nút phụ |
-| `border-focus` | Text / White | `#cdd6f4` / `#ffffff` | Viền `1px solid` khi focus ô nhập liệu, viền chọn thẻ |
-| `text-primary` | Text / White | `#cdd6f4` / `#ffffff` | Tiêu đề chính, nội dung trường dữ liệu, chữ trên menu |
-| `text-secondary` | Subtext 0 | `#a6adc8` / `#bac2de` | Nhãn phụ, mô tả ngắn, chữ `#HeaderMenuBtn` bình thường (`#bac2de`) |
-| `text-muted` | Overlay 0 | `#6c7086` | Chữ vô hiệu hóa (disabled), placeholder |
-| `accent-blue` | Blue | `#89b4fa` | Nhãn nhóm tiêu đề section (`#ShortcutSectionTitle`), badge thông tin |
-| **`brand-primary`** | **Pure White** | **`#ffffff`** | **Nút hành động chính (CTA) với chữ `#11111b`** |
-| *CTA Hover* | Latte Base | `#eff1f5` | Hover trên CTA |
-| `status-success` | Green | `#a6e3a1` | Trạng thái an toàn, mã secret/2FA, Recovery Key |
-| `status-warning` | Yellow | `#f9e2af` | Biểu tượng ngôi sao yêu thích (`star_filled.svg`), cảnh báo bảo mật |
-| `status-danger` | Red / Win Close | `#f38ba8` / `#e81123` | Nút xóa, lỗi xác thực; `#e81123` khi hover `#WinCloseBtn` |
-
----
-
-### 3.2. Light Theme (`ui/resources/styles/light.qss`)
-
-| Token | Tên màu | Mã HEX | Vai trò & Ứng dụng |
-| :--- | :--- | :--- | :--- |
-| `bg-canvas` | Deep Latte Base | `#e2e6ed` | Nền canvas Onboarding / Lock Screen |
-| `bg-surface` | Mantle / Crust | `#e6e9ef` / `#eff1f5` | Nền Sidebar (`#e6e9ef`), `QMenu` (`#eff1f5`), `Header` của Dialog (`#e6e9ef`) |
-| `bg-card` | Pure White | `#ffffff` | Khối `DetailSectionCard`, nền Dialog Card, ô nhập liệu |
-| `bg-hover` | Surface 0 | `#ccd0da` / `#dce0e8` | Hover trên `#HeaderMenuBtn` (`#ccd0da`), hover trên `QMenu::item` (`#dce0e8`) |
-| `bg-active` | Surface 1 | `#bcc0cc` | Pressed state, viền khung ngoài Window/Dialog |
-| `border-focus` | Deep Slate | `#2f3540` / `#1e1e2e` | Viền `1px solid` khi focus vào ô nhập liệu |
-| `text-primary` | Latte Text | `#4c4f69` | Nội dung chính, mô tả, `#HeaderMenuBtn` |
-| `text-heading` | Deep Charcoal | `#1e1e2e` | Tiêu đề lớn, tiêu đề Dialog, `QMenu::item:selected` |
-| `text-secondary` | Subtext 0 | `#6c6f85` | Nhãn phụ, mô tả tính năng |
-| `text-muted` | Subtext 1 Refined | `#7c7f93` | Chữ bị vô hiệu hóa (`disabled`), placeholder |
-| `accent-blue` | Latte Blue | `#1e66f5` | Nhãn tiêu đề section (`#ShortcutSectionTitle`) |
-| **`brand-primary`** | **Deep Slate** | **`#1e1e2e`** | **Nút hành động chính (CTA) với chữ Trắng `#ffffff`** |
-| *CTA Hover* | Surface 0 | `#313244` | Hover trên CTA |
-| `status-success` | Latte Green | `#40a02b` | Mã khóa khôi phục, mật khẩu mạnh |
-| `status-warning` | Latte Yellow | `#df8e1d` | Cảnh báo bảo mật |
-| `status-danger` | Latte Red / Win Close | `#d20f39` / `#e81123` | Nút nguy hiểm, thông báo lỗi; `#e81123` khi hover `#WinCloseBtn` |
+> Các mã màu ở mục 4-7 bên dưới là của giao diện cũ. Khi khác nhau, bảng này là chuẩn.
 
 ---
 

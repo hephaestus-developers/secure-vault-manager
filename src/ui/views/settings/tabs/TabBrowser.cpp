@@ -76,8 +76,14 @@ void TabBrowser::setupUI() {
   hintLayout->setSpacing(10);
 
   auto *hintIcon = new QLabel(m_hintBox);
-  hintIcon->setPixmap(
-      QIcon(QStringLiteral(":/icons/actions/info.svg")).pixmap(18, 18));
+  auto updateHintIcon = [hintIcon]() {
+    hintIcon->setPixmap(app::ThemeManager::instance()
+                            .icon(QStringLiteral("info"))
+                            .pixmap(18, 18));
+  };
+  updateHintIcon();
+  connect(&app::ThemeManager::instance(), &app::ThemeManager::themeChanged,
+          hintIcon, updateHintIcon);
   hintLayout->addWidget(hintIcon);
 
   m_hintLabel = new QLabel(
@@ -180,7 +186,8 @@ void TabBrowser::populateBrowsers() {
        {QStringLiteral("firefox.desktop"),
         QStringLiteral("firefox-esr.desktop"),
         QStringLiteral("org.mozilla.firefox.desktop")},
-       QStringLiteral("https://addons.mozilla.org/"),
+       QStringLiteral("https://addons.mozilla.org/en-US/firefox/addon/"
+                      "secure-vault-manager-extension/"),
        true,
        false,
        false},

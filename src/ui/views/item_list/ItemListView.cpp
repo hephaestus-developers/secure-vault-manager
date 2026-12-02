@@ -116,8 +116,8 @@ void ItemListView::setupUI() {
     const bool isLight =
         (app::ThemeManager::instance().currentMode() == app::ThemeMode::Light);
     m_newBtn->setIcon(
-        QIcon(isLight ? QStringLiteral(":/icons/actions/plus_light.svg")
-                      : QStringLiteral(":/icons/actions/plus_dark.svg")));
+        QIcon(isLight ? QStringLiteral(":/icons/actions/plus_on_dark.svg")
+                      : QStringLiteral(":/icons/actions/plus_on_light.svg")));
   };
   updateNewBtnIcon();
 

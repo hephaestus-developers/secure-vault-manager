@@ -45,28 +45,22 @@ void ItemCardDelegate::paint(QPainter *painter,
   const bool compact = (app::SettingsManager::instance().listDensity() ==
                         app::ListDensity::Compact);
   const QRect rect =
-      option.rect.adjusted(6, compact ? 4 : 5, -6, compact ? -4 : -5);
+      option.rect.adjusted(6, compact ? 2 : 3, -6, compact ? -2 : -3);
   const bool isSelected = (option.state & QStyle::State_Selected);
   const bool isHovered = (option.state & QStyle::State_MouseOver);
 
   const auto &pal = app::ThemeManager::instance().palette();
 
-  // 1. Vẽ nền Card bo góc 8px (Nền nhẹ + viền nhấn --info khi Selected)
+  // 1. Danh sách phẳng: chỉ tô nền khi được chọn hoặc rê chuột
   QPainterPath cardPath;
   cardPath.addRoundedRect(rect, 8, 8);
 
   if (isSelected) {
-    painter->fillPath(cardPath, isLight ? pal.surface : pal.selection);
-    painter->setPen(QPen(pal.info, 1.5));
+    painter->fillPath(cardPath, pal.infoBg);
+    painter->setPen(QPen(pal.infoBorder, 1));
     painter->drawPath(cardPath);
   } else if (isHovered) {
-    painter->fillPath(cardPath, isLight ? pal.hover1 : pal.surfaceOverlay);
-    painter->setPen(QPen(pal.borderStrong, 1));
-    painter->drawPath(cardPath);
-  } else {
-    painter->fillPath(cardPath, pal.surface);
-    painter->setPen(QPen(pal.border, 1));
-    painter->drawPath(cardPath);
+    painter->fillPath(cardPath, pal.hover1);
   }
 
   // 2. Icon danh mục / Favicon bên trái (36x36 container)
@@ -163,7 +157,7 @@ void ItemCardDelegate::paint(QPainter *painter,
   }
 
   // Dòng 1: Title + Badge 2FA (nếu có)
-  const int titleY = rect.top() + (compact ? 6 : 13);
+  const int titleY = rect.top() + (compact ? 8 : 15);
   constexpr int kTotpBadgeW = 30;
   constexpr int kTotpBadgeH = 16;
   constexpr int kTotpBadgeGap = 6;
@@ -211,7 +205,7 @@ void ItemCardDelegate::paint(QPainter *painter,
   const QString elidedSub =
       fmSub.elidedText(subtitle, Qt::ElideRight, contentWidth);
   painter->drawText(
-      QRect(textLeft, rect.top() + (compact ? 25 : 35), contentWidth, 18),
+      QRect(textLeft, rect.top() + (compact ? 27 : 37), contentWidth, 18),
       Qt::AlignLeft | Qt::AlignVCenter, elidedSub);
 
   // 5. Icon Favorite cố định sát mép phải

@@ -38,6 +38,8 @@ Versions use calendar numbering: `YEAR.MONTH.PATCH`.
 
 ### Changed
 
+- Redesigned light and dark themes: softer dark mode, a teal accent, a flat item list, and fewer
+  outlines. Both themes now share one style template.
 - Sites that require user verification now show a system prompt each time you use a passkey.
   Other sites show no prompt and are told you were not verified, so some may ask for an
   extra step.

@@ -15,6 +15,7 @@
 #include <QHBoxLayout>
 #include <QIcon>
 #include <QListView>
+#include <QStyle>
 #include <QTextCharFormat>
 #include <QUuid>
 #include <QVBoxLayout>
@@ -242,12 +243,10 @@ void CustomFieldRowWidget::updateCalendarTheme() {
     return;
   }
 
-  const bool isLight =
-      (app::ThemeManager::instance().currentMode() == app::ThemeMode::Light);
+  const auto &pal = app::ThemeManager::instance().palette();
 
   QTextCharFormat defaultFmt;
-  defaultFmt.setForeground(isLight ? QColor(0x2F, 0x35, 0x40)
-                                   : QColor(0xCD, 0xD6, 0xF4));
+  defaultFmt.setForeground(pal.foreground);
   calendar->setWeekdayTextFormat(Qt::Monday, defaultFmt);
   calendar->setWeekdayTextFormat(Qt::Tuesday, defaultFmt);
   calendar->setWeekdayTextFormat(Qt::Wednesday, defaultFmt);
@@ -256,14 +255,12 @@ void CustomFieldRowWidget::updateCalendarTheme() {
 
   // Cuối tuần: dùng màu dịu mắt thay vì màu đỏ gắt mặc định của hệ thống
   QTextCharFormat weekendFmt;
-  weekendFmt.setForeground(isLight ? QColor(0xD2, 0x0F, 0x39)
-                                   : QColor(0xF3, 0x8B, 0xA8));
+  weekendFmt.setForeground(pal.mutedForeground);
   calendar->setWeekdayTextFormat(Qt::Saturday, weekendFmt);
   calendar->setWeekdayTextFormat(Qt::Sunday, weekendFmt);
 
   QTextCharFormat headerFmt;
-  headerFmt.setForeground(isLight ? QColor(0x5C, 0x5F, 0x77)
-                                  : QColor(0xA6, 0xAD, 0xC8));
+  headerFmt.setForeground(pal.mutedForeground);
   headerFmt.setFontWeight(QFont::Bold);
   calendar->setHeaderTextFormat(headerFmt);
 }
@@ -397,6 +394,12 @@ void CustomFieldRowWidget::onCopyClicked() {
   emit copyRequested(m_field.value, m_field.label);
 }
 
+static void setEmptyStyle(QWidget *label, bool empty) {
+  label->setProperty("empty", empty);
+  label->style()->unpolish(label);
+  label->style()->polish(label);
+}
+
 void CustomFieldRowWidget::updateDisplay() {
   m_labelView->setText(m_field.label.isEmpty() ? tr("CUSTOM FIELD")
                                                : m_field.label.toUpper());
@@ -405,12 +408,11 @@ void CustomFieldRowWidget::updateDisplay() {
 
   if (m_field.value.isEmpty()) {
     m_valueView->setText(tr("(empty)"));
-    m_valueView->setStyleSheet(
-        QStringLiteral("color: #64748B; font-style: italic;"));
+    setEmptyStyle(m_valueView, true);
     return;
   }
 
-  m_valueView->setStyleSheet(QString());
+  setEmptyStyle(m_valueView, false);
 
   if (m_field.kind == models::CustomFieldKind::Concealed) {
     if (m_isRevealed) {

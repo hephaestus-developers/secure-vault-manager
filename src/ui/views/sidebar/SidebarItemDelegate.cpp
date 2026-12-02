@@ -39,8 +39,6 @@ void SidebarItemDelegate::paint(QPainter *painter,
   painter->setRenderHint(QPainter::Antialiasing);
 
   const auto &pal = app::ThemeManager::instance().palette();
-  const bool isLight =
-      (app::ThemeManager::instance().currentMode() == app::ThemeMode::Light);
   const bool isHeader = index.data(IsHeaderRole).toBool();
 
   // 1. Vẽ Tiêu đề Nhóm (Header: CATEGORIES)
@@ -70,11 +68,7 @@ void SidebarItemDelegate::paint(QPainter *painter,
   bgPath.addRoundedRect(rect, 6, 6);
 
   if (isSelected) {
-    painter->fillPath(bgPath, isLight ? pal.surface : pal.hover2);
-    if (isLight) {
-      painter->setPen(QPen(pal.border, 1));
-      painter->drawPath(bgPath);
-    }
+    painter->fillPath(bgPath, pal.infoBg);
 
     // Thanh chỉ thị xanh dương (--info) bên mép trái
     QPainterPath indicatorPath;
@@ -112,15 +106,7 @@ void SidebarItemDelegate::paint(QPainter *painter,
                           rect.top() + (rect.height() - 18) / 2, badgeWidth,
                           18);
 
-    QPainterPath badgePath;
-    badgePath.addRoundedRect(badgeRect, 9, 9);
-    painter->fillPath(badgePath, isSelected ? pal.hover2 : pal.hover1);
-    if (isLight && isSelected) {
-      painter->setPen(QPen(pal.border, 1));
-      painter->drawPath(badgePath);
-    }
-
-    painter->setPen(isSelected ? pal.foreground : pal.mutedForeground);
+    painter->setPen(isSelected ? pal.info : pal.mutedForeground);
     painter->setFont(badgeFont);
     painter->drawText(badgeRect, Qt::AlignCenter, countText);
   } else {
@@ -177,8 +163,6 @@ void CompactSidebarDelegate::paint(QPainter *painter,
   painter->save();
   painter->setRenderHint(QPainter::Antialiasing);
 
-  const bool isLight =
-      (app::ThemeManager::instance().currentMode() == app::ThemeMode::Light);
   const bool isHeader = index.data(SidebarItemDelegate::IsHeaderRole).toBool();
 
   // 1. Vẽ đường phân cách mini (Separator) thay thế cho tiêu đề nhóm khi thu
@@ -189,7 +173,7 @@ void CompactSidebarDelegate::paint(QPainter *painter,
         option.rect.left() + (option.rect.width() - lineW) / 2.0;
     const qreal lineY = option.rect.top() + option.rect.height() / 2.0;
 
-    QPen pen(isLight ? QColor(0xBC, 0xC0, 0xCC) : QColor(0x45, 0x47, 0x5A));
+    QPen pen(app::ThemeManager::instance().palette().borderStrong);
     pen.setWidthF(1.2);
     pen.setCapStyle(Qt::RoundCap);
     painter->setPen(pen);
@@ -211,11 +195,7 @@ void CompactSidebarDelegate::paint(QPainter *painter,
   bgPath.addRoundedRect(cardRect, 6, 6);
 
   if (isSelected) {
-    painter->fillPath(bgPath, isLight ? pal.surface : pal.hover2);
-    if (isLight) {
-      painter->setPen(QPen(pal.border, 1));
-      painter->drawPath(bgPath);
-    }
+    painter->fillPath(bgPath, pal.infoBg);
 
     // Thanh chỉ thị xanh dương (--info) bên mép trái
     QPainterPath indicatorPath;

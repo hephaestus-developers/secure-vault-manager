@@ -451,8 +451,7 @@ QWidget *OnboardingWizardView::createStepPassword() {
           [this]() { m_pwdMismatchLabel->clear(); });
 
   m_pwdMismatchLabel = new QLabel(page);
-  m_pwdMismatchLabel->setStyleSheet(
-      QStringLiteral("color: #f38ba8; font-size: 11px; font-weight: 500;"));
+  m_pwdMismatchLabel->setObjectName(QStringLiteral("PasswordMismatchLabel"));
   layout->addWidget(m_pwdMismatchLabel);
 
   layout->addStretch(1);
