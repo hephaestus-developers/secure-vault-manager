@@ -1,0 +1,11 @@
+pub mod about;
+pub mod app_root;
+pub mod detail;
+pub mod dialogs;
+pub mod fields;
+pub mod history;
+pub mod lock;
+pub mod onboarding;
+pub mod settings;
+pub mod vault_form;
+pub mod workspace;

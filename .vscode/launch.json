@@ -2,10 +2,10 @@
   "version": "0.2.0",
   "configurations": [
     {
-      "name": "Launch SVM Desktop UI",
+      "name": "Launch SVM Desktop",
       "type": "cppdbg",
       "request": "launch",
-      "program": "${workspaceFolder}/build/debug/svm",
+      "program": "${workspaceFolder}/target/debug/svm",
       "args": [],
       "stopAtEntry": false,
       "cwd": "${workspaceFolder}",
@@ -14,15 +14,15 @@
       "MIMode": "gdb",
       "linux": {
         "MIMode": "gdb",
-        "program": "${workspaceFolder}/build/debug/svm"
+        "program": "${workspaceFolder}/target/debug/svm"
       },
       "osx": {
         "MIMode": "lldb",
-        "program": "${workspaceFolder}/build/debug/svm"
+        "program": "${workspaceFolder}/target/debug/svm"
       },
       "windows": {
         "MIMode": "gdb",
-        "program": "${workspaceFolder}/build/debug/svm.exe"
+        "program": "${workspaceFolder}/target/debug/svm.exe"
       }
     },
     {

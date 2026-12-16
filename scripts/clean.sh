@@ -21,7 +21,7 @@ if command -v cargo >/dev/null 2>&1; then
     cargo clean 2>/dev/null || true
 fi
 
-# Dọn dẹp thư mục build của CMake và packages
+# Dọn dẹp thư mục build/ (staging đóng gói)
 if [[ -d "build" ]]; then
     echo "  - Xóa build/..."
     rm -rf build/
@@ -33,14 +33,12 @@ if [[ -d "dist" ]]; then
     rm -rf dist/
 fi
 
-# Xóa target cxxbridge nếu có
 if [[ -d "target" ]]; then
     echo "  - Xóa target/..."
     rm -rf target/
 fi
 
-# Xóa symlink compile_commands.json và các tệp tạm
-rm -f compile_commands.json
+# Xóa các tệp tạm của quá trình đóng gói
 rm -rf packaging/linux/.rpmbuild* packaging/linux/deb-staging* packaging/linux/AppDir*
 
 # Xóa các tệp thư viện động rải rác nếu có

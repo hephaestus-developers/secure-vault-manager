@@ -35,7 +35,7 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 
 [Files]
-; Cài đặt toàn bộ thư mục bundle (đã bao gồm Qt6 DLLs, plugins, svm.exe, svm-cli.exe, svm-native-host.exe, svm_core.dll)
+; Cài đặt toàn bộ thư mục bundle (svm.exe, svm-cli.exe, svm-native-host.exe, manifest native messaging)
 Source: "{#SourceBundleDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "svm.ico"; DestDir: "{app}"; Flags: ignoreversion
 

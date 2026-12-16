@@ -10,8 +10,8 @@ Tài liệu hướng dẫn dựng ứng dụng `Secure Vault Manager.app`, tạo
 # Cài đặt Xcode Command Line Tools
 xcode-select --install
 
-# Cài đặt Qt 6 qua Homebrew (nếu chưa có)
-brew install qt@6
+# Cài đặt Rust toolchain (nếu chưa có)
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
 ```
 
 ---
@@ -36,8 +36,7 @@ Tất cả các script đều hỗ trợ cờ `-r, --release` (mặc định) v�
 ./packaging/macos/package_macos.sh --debug
 ```
 
-- Tự động gọi `macdeployqt` để copy Qt6 frameworks và plugins vào trong bundle.
-- Tự động sửa `@rpath` bằng `install_name_tool`.
+- Biên dịch `svm`, `svm-cli`, `svm-native-host` bằng Cargo rồi đặt vào `Contents/MacOS/` (không cần framework ngoài).
 - Toàn bộ sản phẩm xuất xưởng được đưa vào thư mục `dist/` kèm file `SHA256SUMS` và `release-manifest.json`.
 
 ---

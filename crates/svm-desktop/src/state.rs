@@ -1,0 +1,585 @@
+//! Application-wide state shared by every view: lock state, vaults, items of
+//! the active vault, and persisted preferences (theme, language).
+
+use std::{
+    collections::HashMap,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+use futures::StreamExt;
+use gpui_kit::{App, AppContext, ClipboardItem, Context, Entity, EventEmitter, Image, ImageFormat};
+use svm_domain::{JsonValue, VaultItem, VaultProfile};
+
+use crate::{
+    core::{Core, CoreEvent, PromptRequest},
+    i18n::{self, Language},
+    platform, theme,
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Screen {
+    Onboarding,
+    Locked,
+    Main,
+}
+
+/// Notifications for views that must react to a change, beyond re-rendering.
+#[derive(Clone, Debug)]
+pub enum AppEvent {
+    /// The vault was locked: views must drop every decrypted value they hold.
+    Locked,
+    ItemsReloaded,
+    /// A prompt needs the user and no window may be open: show one.
+    NeedWindow,
+    /// Another launch asked for a new item (`--new-item`); see
+    /// [`AppState::take_new_item_request`].
+    NewItemRequested,
+}
+
+pub struct AppState {
+    pub core: Core,
+    pub configured: bool,
+    pub unlocked: bool,
+    pub vaults: Vec<VaultProfile>,
+    pub active_vault: String,
+    pub items: Vec<VaultItem>,
+    settings: JsonValue,
+    last_activity: Instant,
+    /// SHA-256 of the secret this app last put on the clipboard, so it only
+    /// ever wipes its own copy (the secret itself is not retained).
+    copied_secret_digest: Option<[u8; 32]>,
+    /// SSH signing requests waiting for the user, oldest first.
+    pub pending_prompts: Vec<PromptRequest>,
+    /// Website icons by host; `None` while fetching or when there is none.
+    favicons: HashMap<String, Option<Arc<Image>>>,
+    /// A new item was requested from the command line; the workspace opens
+    /// the editor once the vault is unlocked.
+    new_item_requested: bool,
+}
+
+/// How often the idle check runs; bounds the auto-lock overshoot.
+const IDLE_CHECK_INTERVAL: Duration = Duration::from_secs(10);
+
+impl EventEmitter<AppEvent> for AppState {}
+
+impl AppState {
+    pub fn new(cx: &mut App) -> Entity<Self> {
+        let (core, mut events) = Core::open();
+        let settings = core.settings();
+        let list = core.list_vaults();
+        let state = cx.new(|_| Self {
+            unlocked: core.is_unlocked(),
+            configured: list.configured,
+            active_vault: primary_vault(&list.vaults),
+            vaults: list.vaults,
+            items: Vec::new(),
+            settings,
+            core,
+            last_activity: Instant::now(),
+            copied_secret_digest: None,
+            favicons: HashMap::new(),
+            new_item_requested: false,
+            pending_prompts: Vec::new(),
+        });
+        state.update(cx, |this, _| this.start_services());
+
+        // Core events arrive from core threads; apply them on the UI thread.
+        let weak = state.downgrade();
+        cx.spawn(async move |cx| {
+            while let Some(event) = events.next().await {
+                if weak
+                    .update(cx, |this, cx| this.on_core_event(event, cx))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
+
+        let weak = state.downgrade();
+        cx.spawn(async move |cx| loop {
+            cx.background_executor().timer(IDLE_CHECK_INTERVAL).await;
+            if weak.update(cx, |this, cx| this.check_idle(cx)).is_err() {
+                break;
+            }
+        })
+        .detach();
+
+        let weak = state.downgrade();
+        let mut session_locks = platform::session_lock_events();
+        cx.spawn(async move |cx| {
+            while session_locks.next().await.is_some() {
+                let alive = weak.update(cx, |this, cx| {
+                    if this.unlocked && this.setting_bool("lock_on_sleep", true) {
+                        this.lock(cx);
+                    }
+                });
+                if alive.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+        state
+    }
+
+    // ── Background services ────────────────────────────────────────────
+
+    /// Starts the browser bridge and SSH agent as configured (Qt did this
+    /// when its main window was created).
+    fn start_services(&mut self) {
+        if self.setting_bool("browser_bridge_enabled", true) {
+            self.enable_bridge();
+        }
+        if self.setting_bool("ssh_agent_enabled", false) {
+            let _ = self.core.start_ssh_agent();
+        }
+    }
+
+    fn enable_bridge(&self) {
+        if let Err(err) = self.core.start_bridge() {
+            eprintln!("[state] start_bridge failed: {err}");
+        }
+        if let Err(err) = self.core.install_native_host() {
+            eprintln!("[state] native host install failed: {err}");
+        }
+    }
+
+    /// Stops the background services; call before the process exits.
+    pub fn shutdown(&mut self) {
+        for request in self.pending_prompts.drain(..) {
+            self.core.prompt_respond(&request.request_id, false);
+        }
+        let _ = self.core.stop_bridge();
+        let _ = self.core.stop_ssh_agent();
+    }
+
+    pub fn set_bridge_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.set_setting("browser_bridge_enabled", JsonValue::Bool(enabled));
+        if enabled {
+            self.enable_bridge();
+        } else {
+            let _ = self.core.stop_bridge();
+        }
+        cx.notify();
+    }
+
+    pub fn set_ssh_agent_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.set_setting("ssh_agent_enabled", JsonValue::Bool(enabled));
+        let result = if enabled {
+            self.core.start_ssh_agent()
+        } else {
+            self.core.stop_ssh_agent()
+        };
+        if let Err(err) = result {
+            eprintln!("[state] ssh agent toggle failed: {err}");
+        }
+        cx.notify();
+    }
+
+    pub fn respond_prompt(&mut self, request_id: &str, approved: bool, cx: &mut Context<Self>) {
+        self.pending_prompts.retain(|p| p.request_id != request_id);
+        self.core.prompt_respond(request_id, approved);
+        cx.notify();
+    }
+
+    /// Records user input; resets the auto-lock countdown.
+    pub fn note_activity(&mut self) {
+        self.last_activity = Instant::now();
+    }
+
+    fn auto_lock_minutes(&self) -> u64 {
+        self.settings.get_i64_or("auto_lock_minutes", 15).max(0) as u64
+    }
+
+    fn check_idle(&mut self, cx: &mut Context<Self>) {
+        let minutes = self.auto_lock_minutes();
+        if !self.unlocked || minutes == 0 {
+            return;
+        }
+        let idle = self.last_activity.elapsed();
+        if idle >= Duration::from_secs(minutes * 60) {
+            // The core applies its own threshold and emits VaultLocked.
+            self.core.report_idle(idle.as_millis() as u64);
+            self.lock(cx);
+        }
+    }
+
+    // ── Clipboard ──────────────────────────────────────────────────────
+
+    /// Copies `value`; a sensitive value is wiped again after the configured
+    /// delay and when the vault locks, unless the user copied something else.
+    pub fn copy_to_clipboard(&mut self, value: String, sensitive: bool, cx: &mut Context<Self>) {
+        cx.write_to_clipboard(ClipboardItem::new_string(value.clone()));
+        if !sensitive {
+            self.copied_secret_digest = None;
+            return;
+        }
+        let digest = svm_crypto::sha256(value.as_bytes());
+        self.copied_secret_digest = Some(digest);
+        let seconds = self.clipboard_clear_seconds();
+        if seconds == 0 {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_secs(seconds))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.copied_secret_digest == Some(digest) {
+                    this.wipe_own_clipboard(cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn wipe_own_clipboard(&mut self, cx: &mut Context<Self>) {
+        let Some(digest) = self.copied_secret_digest.take() else {
+            return;
+        };
+        let current = cx.read_from_clipboard().and_then(|c| c.text());
+        if current.is_some_and(|text| svm_crypto::sha256(text.as_bytes()) == digest) {
+            cx.write_to_clipboard(ClipboardItem::new_string(String::new()));
+        }
+    }
+
+    pub fn screen(&self) -> Screen {
+        if !self.configured {
+            Screen::Onboarding
+        } else if !self.unlocked {
+            Screen::Locked
+        } else {
+            Screen::Main
+        }
+    }
+
+    fn on_core_event(&mut self, event: CoreEvent, cx: &mut Context<Self>) {
+        match event {
+            CoreEvent::VaultLocked => self.mark_locked(cx),
+            CoreEvent::VaultUnlocked => self.mark_unlocked(cx),
+            CoreEvent::ItemsChanged => {
+                self.refresh_vaults();
+                self.reload_items(cx);
+            }
+            CoreEvent::Prompt(request) => {
+                self.pending_prompts.push(request);
+                cx.emit(AppEvent::NeedWindow);
+                cx.notify();
+            }
+            CoreEvent::PromptCancelled(id) => {
+                self.pending_prompts.retain(|p| p.request_id != id);
+                cx.notify();
+            }
+            CoreEvent::ServicesChanged => cx.notify(),
+            CoreEvent::SettingsChanged => self.settings = self.core.settings(),
+            _ => {}
+        }
+    }
+
+    // ── Lock lifecycle ─────────────────────────────────────────────────
+
+    /// Called after a successful unlock or first-run setup.
+    pub fn mark_unlocked(&mut self, cx: &mut Context<Self>) {
+        self.refresh_vaults();
+        self.unlocked = true;
+        self.last_activity = Instant::now();
+        self.reload_items(cx);
+    }
+
+    pub fn lock(&mut self, cx: &mut Context<Self>) {
+        let _ = self.core.lock_vault();
+        self.mark_locked(cx);
+    }
+
+    fn mark_locked(&mut self, cx: &mut Context<Self>) {
+        if !self.unlocked {
+            return;
+        }
+        self.unlocked = false;
+        self.items.clear();
+        self.favicons.clear();
+        if self.settings.get_bool_or("clear_clipboard_on_lock", true) {
+            self.wipe_own_clipboard(cx);
+        }
+        cx.emit(AppEvent::Locked);
+        cx.notify();
+    }
+
+    pub fn primary_vault_id(&self) -> String {
+        primary_vault(&self.vaults)
+    }
+
+    // ── Vaults & items ─────────────────────────────────────────────────
+
+    /// Re-reads the vault list; keeps the active vault when it still exists.
+    pub fn refresh_vaults(&mut self) {
+        let list = self.core.list_vaults();
+        self.configured = list.configured || !list.vaults.is_empty();
+        if !list.vaults.iter().any(|v| v.id == self.active_vault) {
+            self.active_vault = primary_vault(&list.vaults);
+        }
+        self.vaults = list.vaults;
+    }
+
+    /// Runs a vault-list mutation, then refreshes vaults and items.
+    pub fn update_vaults(
+        &mut self,
+        op: impl FnOnce(&Core) -> Result<(), String>,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let result = op(&self.core);
+        self.refresh_vaults();
+        self.reload_items(cx);
+        result
+    }
+
+    /// Erases every vault and returns to the setup wizard.
+    pub fn factory_reset(&mut self, cx: &mut Context<Self>) -> Result<(), String> {
+        let _ = self.core.stop_ssh_agent();
+        self.core.reset_vault()?;
+        self.unlocked = false;
+        self.configured = false;
+        self.vaults.clear();
+        self.items.clear();
+        self.favicons.clear();
+        self.settings = self.core.settings();
+        self.wipe_own_clipboard(cx);
+        cx.emit(AppEvent::Locked);
+        cx.notify();
+        Ok(())
+    }
+
+    pub fn set_active_vault(&mut self, vault_id: String, cx: &mut Context<Self>) {
+        if self.active_vault != vault_id {
+            self.active_vault = vault_id;
+            self.reload_items(cx);
+        }
+    }
+
+    pub fn reload_items(&mut self, cx: &mut Context<Self>) {
+        if !self.unlocked {
+            return;
+        }
+        match self.core.list_items(&self.active_vault) {
+            Ok(items) => self.items = items,
+            Err(err) => eprintln!("[state] list_items failed: {err}"),
+        }
+        cx.emit(AppEvent::ItemsReloaded);
+        cx.notify();
+    }
+
+    pub fn request_new_item(&mut self, cx: &mut Context<Self>) {
+        self.new_item_requested = true;
+        cx.emit(AppEvent::NewItemRequested);
+    }
+
+    /// Consumes a pending command-line new-item request.
+    pub fn take_new_item_request(&mut self) -> bool {
+        std::mem::take(&mut self.new_item_requested)
+    }
+
+    /// The website icon for `url`, once fetched (opt-in: the domain is sent
+    /// to the website).
+    pub fn favicon(&self, url: &str) -> Option<Arc<Image>> {
+        if !self.setting_bool("favicon_fetch_enabled", false) {
+            return None;
+        }
+        self.favicons.get(&favicon_host(url)?)?.clone()
+    }
+
+    /// Starts fetching the icons of `urls` not requested yet.
+    pub fn request_favicons(&mut self, urls: Vec<String>, cx: &mut Context<Self>) {
+        if !self.unlocked || !self.setting_bool("favicon_fetch_enabled", false) {
+            return;
+        }
+        for host in urls.iter().filter_map(|url| favicon_host(url)) {
+            if self.favicons.contains_key(&host) {
+                continue;
+            }
+            self.favicons.insert(host.clone(), None);
+            let core = self.core.clone();
+            cx.spawn(async move |this, cx| {
+                let fetch_host = host.clone();
+                let bytes = cx
+                    .background_spawn(async move { core.fetch_favicon(&fetch_host) })
+                    .await;
+                let image = bytes.and_then(|bytes| {
+                    let format = sniff_image_format(&bytes)?;
+                    Some(Arc::new(Image::from_bytes(format, bytes)))
+                });
+                if image.is_some() {
+                    let _ = this.update(cx, |this, cx| {
+                        this.favicons.insert(host, image);
+                        cx.notify();
+                    });
+                }
+            })
+            .detach();
+        }
+    }
+
+    // ── Preferences ────────────────────────────────────────────────────
+
+    pub fn dark_theme(&self) -> bool {
+        self.settings.get_str_or("theme", "dark") != "light"
+    }
+
+    pub fn language(&self) -> Language {
+        Language::from_code(self.settings.get_str_or("language", "en"))
+    }
+
+    /// Seconds after which a copied secret is wiped from the clipboard
+    /// (0 disables the wipe).
+    pub fn clipboard_clear_seconds(&self) -> u64 {
+        self.settings
+            .get_i64_or("clipboard_clear_seconds", 30)
+            .max(0) as u64
+    }
+
+    pub fn set_dark_theme(&mut self, dark: bool, cx: &mut Context<Self>) {
+        self.set_setting(
+            "theme",
+            JsonValue::String(if dark { "dark" } else { "light" }.into()),
+        );
+        theme::apply(dark, None, cx);
+        cx.notify();
+    }
+
+    pub fn set_language(&mut self, language: Language, cx: &mut Context<Self>) {
+        self.set_setting("language", JsonValue::String(language.code().into()));
+        i18n::set_language(language);
+        cx.refresh_windows();
+        cx.notify();
+    }
+
+    pub fn setting_bool(&self, key: &str, default: bool) -> bool {
+        self.settings.get_bool_or(key, default)
+    }
+
+    pub fn setting_i64(&self, key: &str, default: i64) -> i64 {
+        self.settings.get_i64_or(key, default)
+    }
+
+    pub fn setting_str(&self, key: &str, default: &str) -> String {
+        self.settings.get_str_or(key, default).to_string()
+    }
+
+    /// Stores a plain preference (one without side effects).
+    pub fn set_preference(&mut self, key: &str, value: JsonValue, cx: &mut Context<Self>) {
+        self.set_setting(key, value);
+        cx.notify();
+    }
+
+    pub fn set_launch_on_startup(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.set_setting("launch_on_startup", JsonValue::Bool(enabled));
+        if let Err(err) = platform::set_launch_on_startup(enabled) {
+            eprintln!("[state] autostart update failed: {err}");
+        }
+        cx.notify();
+    }
+
+    /// Turns biometric unlock on or off; returns whether it took effect.
+    pub fn set_biometric_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) -> bool {
+        let result = if enabled {
+            // The unlocked session supplies the key; no password needed.
+            self.core.enable_biometric("")
+        } else {
+            self.core.disable_biometric()
+        };
+        let ok = result.is_ok();
+        if ok {
+            self.set_setting("biometric_enabled", JsonValue::Bool(enabled));
+        }
+        cx.notify();
+        ok
+    }
+    fn set_setting(&mut self, key: &str, value: JsonValue) {
+        // Re-read first: the core writes this file too.
+        self.settings = self.core.settings();
+        if self.settings.as_object().is_none() {
+            self.settings = JsonValue::new_object();
+        }
+        self.settings.insert(key, value);
+        if let Err(err) = self.core.save_settings(&self.settings) {
+            eprintln!("[state] save_settings failed: {err}");
+        }
+    }
+}
+
+fn primary_vault(vaults: &[VaultProfile]) -> String {
+    vaults
+        .iter()
+        .find(|v| v.is_default)
+        .or_else(|| vaults.first())
+        .map(|v| v.id.clone())
+        .unwrap_or_else(|| "personal".to_string())
+}
+
+/// The host part of a website URL (`https://www.github.com/x` → `www.github.com`).
+fn favicon_host(url: &str) -> Option<String> {
+    let url = url.trim();
+    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
+    let host = rest.split(['/', '?', '#']).next()?;
+    let host = host.rsplit_once('@').map_or(host, |(_, h)| h);
+    let host = host.split(':').next()?.to_ascii_lowercase();
+    (host.contains('.') && !host.is_empty()).then_some(host)
+}
+
+/// Recognises the image formats websites serve as icons.
+fn sniff_image_format(bytes: &[u8]) -> Option<ImageFormat> {
+    match bytes {
+        [0x89, b'P', b'N', b'G', ..] => Some(ImageFormat::Png),
+        [0xFF, 0xD8, ..] => Some(ImageFormat::Jpeg),
+        [0, 0, 1, 0, ..] => Some(ImageFormat::Ico),
+        [b'G', b'I', b'F', ..] => Some(ImageFormat::Gif),
+        [b'R', b'I', b'F', b'F', _, _, _, _, b'W', b'E', b'B', b'P', ..] => Some(ImageFormat::Webp),
+        [b'B', b'M', ..] => Some(ImageFormat::Bmp),
+        _ => {
+            let head = String::from_utf8_lossy(&bytes[..bytes.len().min(256)]).to_ascii_lowercase();
+            head.contains("<svg").then_some(ImageFormat::Svg)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn favicon_host_extracts_the_domain() {
+        assert_eq!(
+            favicon_host("https://github.com/login").as_deref(),
+            Some("github.com")
+        );
+        assert_eq!(
+            favicon_host("WWW.Example.org:8443/x?y").as_deref(),
+            Some("www.example.org")
+        );
+        assert_eq!(
+            favicon_host("ftp://user@files.example.net").as_deref(),
+            Some("files.example.net")
+        );
+        assert_eq!(favicon_host("localhost"), None);
+        assert_eq!(favicon_host(""), None);
+    }
+
+    #[test]
+    fn sniffs_common_icon_formats() {
+        assert!(matches!(
+            sniff_image_format(b"\x89PNG\r\n"),
+            Some(ImageFormat::Png)
+        ));
+        assert!(matches!(
+            sniff_image_format(&[0, 0, 1, 0, 1, 0]),
+            Some(ImageFormat::Ico)
+        ));
+        assert!(matches!(
+            sniff_image_format(b"<?xml?><svg/>"),
+            Some(ImageFormat::Svg)
+        ));
+        assert!(sniff_image_format(b"<html>").is_none());
+    }
+}

@@ -2,7 +2,7 @@
 # ==============================================================================
 # Comprehensive packaging script for Linux:
 # Generates Portable Directory, TAR.GZ, DEB, RPM, and AppImage formats
-# with bundled Qt 6 libraries, ICU, and zero-knowledge Rust Core.
+# from the Cargo-built binaries (svm, svm-cli, svm-native-host).
 # ==============================================================================
 set -euo pipefail
 umask 022
@@ -30,9 +30,9 @@ Sử dụng: $(basename "$0") [TÙY CHỌN]
 
 Định dạng xuất xưởng:
   --all              Đóng gói tất cả định dạng (TAR.GZ, DEB, RPM, AppImage - Mặc định)
-  --tar              Chỉ đóng gói thư mục Portable và file .tar.gz (kèm bundled Qt)
-  --deb              Chỉ đóng gói gói Debian / Ubuntu (.deb - dùng Qt hệ thống)
-  --rpm              Chỉ đóng gói gói Red Hat / Fedora (.rpm - dùng Qt hệ thống)
+  --tar              Chỉ đóng gói thư mục Portable và file .tar.gz
+  --deb              Chỉ đóng gói gói Debian / Ubuntu (.deb)
+  --rpm              Chỉ đóng gói gói Red Hat / Fedora (.rpm)
   --appimage         Chỉ đóng gói gói Portable AppImage (All-in-one tự chứa)
 
 Tùy chọn cấu hình:
@@ -108,123 +108,35 @@ echo "  Targets: TAR=$BUILD_TAR, DEB=$BUILD_DEB, RPM=$BUILD_RPM, AppImage=$BUILD
 echo "===================================================="
 
 # -----------------------------------------------------------------------------
-# 1. Build application via CMake Presets
+# 1. Build binaries via Cargo
 # -----------------------------------------------------------------------------
 echo "-> [1/5] Building application (${BUILD_MODE} mode)..."
-cmake --preset "${BUILD_MODE}"
-cmake --build --preset "build-${BUILD_MODE}" -j"$(nproc 2>/dev/null || echo 4)"
-
-RELEASE_BIN="$PROJECT_ROOT/build/${BUILD_MODE}/svm"
-RELEASE_LIB="$PROJECT_ROOT/build/${BUILD_MODE}/libsvm_core.so"
-CLI_BIN="$PROJECT_ROOT/build/${BUILD_MODE}/svm-cli"
-HOST_BIN="$PROJECT_ROOT/build/${BUILD_MODE}/svm-native-host"
-
-if [[ ! -f "$RELEASE_BIN" ]]; then
-    echo "Lỗi: Không tìm thấy file thực thi tại: $RELEASE_BIN" >&2
-    exit 1
-fi
+# shellcheck source=../cargo-build.sh
+source "$PROJECT_ROOT/packaging/cargo-build.sh"
+svm_cargo_build "${BUILD_MODE}"
 
 mkdir -p "$DIST_DIR"
 
 # -----------------------------------------------------------------------------
-# 2. Helper functions for Bundling Qt 6 (Portable TAR.GZ & AppImage)
+# 2. Portable staging directory (shared by TAR.GZ & AppImage)
 # -----------------------------------------------------------------------------
-QT_PLUGIN_DIR=$(qmake6 -query QT_INSTALL_PLUGINS 2>/dev/null || echo "/usr/lib/x86_64-linux-gnu/qt6/plugins")
-QT_LIB_DIR=$(qmake6 -query QT_INSTALL_LIBS 2>/dev/null || echo "/usr/lib/x86_64-linux-gnu")
-
-copy_lib() {
-    local pattern="$1"
-    for f in $(find "$QT_LIB_DIR" /lib/x86_64-linux-gnu /usr/lib/x86_64-linux-gnu -maxdepth 1 -name "$pattern" 2>/dev/null); do
-        if [ -f "$f" ] || [ -L "$f" ]; then
-            cp -d "$f" "$BUNDLE_DIR/lib/" 2>/dev/null || true
-            if [ -L "$f" ]; then
-                local target
-                target=$(readlink -f "$f")
-                if [ -f "$target" ]; then
-                    cp -p "$target" "$BUNDLE_DIR/lib/" 2>/dev/null || true
-                fi
-            fi
-        fi
-    done
-}
-
-copy_plugin_dir() {
-    local dir_name="$1"
-    if [ -d "$QT_PLUGIN_DIR/$dir_name" ]; then
-        mkdir -p "$BUNDLE_DIR/plugins/$dir_name"
-        cp -dpR "$QT_PLUGIN_DIR/$dir_name"/* "$BUNDLE_DIR/plugins/$dir_name/" 2>/dev/null || true
-    fi
-}
-
 prepare_bundle_dir() {
-    if [[ -d "$BUNDLE_DIR" && -f "$BUNDLE_DIR/svm" && -d "$BUNDLE_DIR/lib" ]]; then
+    if [[ -d "$BUNDLE_DIR" && -x "$BUNDLE_DIR/bin/svm" ]]; then
         return 0
     fi
 
     echo "-> Preparing Portable Staging Directory: $BUNDLE_DIR"
     rm -rf "$BUNDLE_DIR"
     mkdir -p "$BUNDLE_DIR/bin"
-    mkdir -p "$BUNDLE_DIR/lib"
-    mkdir -p "$BUNDLE_DIR/plugins"
     mkdir -p "$BUNDLE_DIR/share/applications"
     mkdir -p "$BUNDLE_DIR/share/icons/hicolor/scalable/apps"
 
-    cp -p "$RELEASE_BIN" "$BUNDLE_DIR/bin/svm-bin"
-    if [[ -f "$CLI_BIN" ]]; then cp -p "$CLI_BIN" "$BUNDLE_DIR/bin/"; fi
-    if [[ -f "$HOST_BIN" ]]; then cp -p "$HOST_BIN" "$BUNDLE_DIR/bin/"; fi
-    if [[ -f "$RELEASE_LIB" ]]; then cp -p "$RELEASE_LIB" "$BUNDLE_DIR/lib/"; fi
-
-    cp -p "$SCRIPT_DIR/svm" "$BUNDLE_DIR/svm"
-    cp -p "$SCRIPT_DIR/svm" "$BUNDLE_DIR/bin/svm"
-    cp -p "$SCRIPT_DIR/qt.conf" "$BUNDLE_DIR/bin/qt.conf"
-    chmod +x "$BUNDLE_DIR/svm" "$BUNDLE_DIR/bin/svm"
-
-    # Bundle Qt 6 core libraries
-    copy_lib "libQt6Widgets.so.6*"
-    copy_lib "libQt6Gui.so.6*"
-    copy_lib "libQt6Core.so.6*"
-    copy_lib "libQt6Network.so.6*"
-    copy_lib "libQt6DBus.so.6*"
-    copy_lib "libQt6XcbQpa.so.6*"
-    copy_lib "libQt6WaylandClient.so.6*"
-    copy_lib "libQt6WlShellIntegration.so.6*"
-    copy_lib "libQt6Svg.so.6*"
-    copy_lib "libQt6OpenGL.so.6*"
-    copy_lib "libQt6WaylandEglClientHwIntegration.so.6*"
-
-    # Bundle input dependencies & supporting runtimes
-    copy_lib "libxkbcommon*.so.*"
-    copy_lib "libicui18n.so.*"
-    copy_lib "libicuuc.so.*"
-    copy_lib "libicudata.so.*"
-    copy_lib "libdouble-conversion.so.*"
-    copy_lib "libmd4c.so.*"
-    copy_lib "libpcre2-16.so.*"
-    copy_lib "libb2.so.*"
-    copy_lib "libharfbuzz.so.*"
-    copy_lib "libfreetype.so.*"
-    copy_lib "libpng16.so.*"
-    copy_lib "libz.so.*"
-    copy_lib "libzstd.so.*"
-
-    # Bundle Qt plugins
-    copy_plugin_dir "platforms"
-    copy_plugin_dir "wayland-shell-integration"
-    copy_plugin_dir "wayland-decoration-client"
-    copy_plugin_dir "wayland-graphics-integration-client"
-    copy_plugin_dir "xcbglintegrations"
-    copy_plugin_dir "platformthemes"
-    copy_plugin_dir "imageformats"
-    copy_plugin_dir "iconengines"
-    copy_plugin_dir "platforminputcontexts"
+    install -m 755 "$SVM_BIN_DIR/svm" "$SVM_BIN_DIR/svm-cli" "$SVM_BIN_DIR/svm-native-host" "$BUNDLE_DIR/bin/"
+    ln -sf bin/svm "$BUNDLE_DIR/svm"
 
     # Strip symbols in release mode
     if [[ "${BUILD_MODE}" == "release" ]]; then
-        find "$BUNDLE_DIR/lib" -type f -name "*.so*" -exec strip --strip-unneeded {} + 2>/dev/null || true
-        find "$BUNDLE_DIR/plugins" -type f -name "*.so*" -exec strip --strip-unneeded {} + 2>/dev/null || true
-        strip --strip-unneeded "$BUNDLE_DIR/bin/svm-bin" 2>/dev/null || true
-        if [[ -f "$BUNDLE_DIR/bin/svm-cli" ]]; then strip --strip-unneeded "$BUNDLE_DIR/bin/svm-cli" 2>/dev/null || true; fi
-        if [[ -f "$BUNDLE_DIR/bin/svm-native-host" ]]; then strip --strip-unneeded "$BUNDLE_DIR/bin/svm-native-host" 2>/dev/null || true; fi
+        strip --strip-unneeded "$BUNDLE_DIR/bin/"* 2>/dev/null || true
     fi
 
     # Desktop & Assets
@@ -305,8 +217,8 @@ if [[ "${BUILD_APPIMAGE}" == true ]]; then
         cp -dpR "$BUNDLE_DIR"/* "$APPDIR/"
 
         # AppImage entry point setup
-        cp -p "$APPDIR/svm" "$APPDIR/AppRun"
-        chmod +x "$APPDIR/AppRun"
+        rm -f "$APPDIR/svm"
+        ln -sf bin/svm "$APPDIR/AppRun"
         cp -p "$SCRIPT_DIR/io.github.hephaestus.svm.desktop" "$APPDIR/"
         if [[ -f "$SCRIPT_DIR/icons/hicolor/scalable/apps/io.github.hephaestus.svm.svg" ]]; then
             cp -p "$SCRIPT_DIR/icons/hicolor/scalable/apps/io.github.hephaestus.svm.svg" "$APPDIR/"

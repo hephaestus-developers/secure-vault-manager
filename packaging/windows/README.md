@@ -6,9 +6,8 @@ Tài liệu hướng dẫn biên dịch và đóng gói Secure Vault Manager tr�
 
 ## 1. Yêu cầu Tiền đề (Prerequisites)
 
-- Visual Studio 2022 C++ Build Tools (MSVC 19.3x+).
+- Visual Studio 2022 C++ Build Tools (MSVC linker cho Rust).
 - Rust toolchain (`stable-x86_64-pc-windows-msvc`).
-- Qt 6.6+ (MSVC 64-bit).
 - Inno Setup 6 (để build file `Setup.exe` qua lệnh `iscc`).
 - WiX Toolset v3.11+ (để build file Enterprise `.msi` qua `candle` & `light`).
 

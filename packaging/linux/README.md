@@ -28,7 +28,7 @@ Tất cả kịch bản đóng gói đều hỗ trợ độc lập hai chế đ�
 
 ### 2.1. Đóng gói Debian / Ubuntu (.deb)
 
-Gói `.deb` được đóng gói chuẩn quy cách Debian/Ubuntu với dependencies của hệ điều hành (`libc6`, `libqt6core6`, `libqt6gui6`, `libqt6widgets6`, `libqt6network6`):
+Gói `.deb` được đóng gói chuẩn quy cách Debian/Ubuntu với dependencies của hệ điều hành (`libc6`, `libxcb1`, `libxkbcommon0`, `libxkbcommon-x11-0`, `libvulkan1` hoặc `libegl1`):
 
 ```bash
 # 1. Đóng gói Release Native (.deb dùng dependencies hệ thống):
@@ -41,7 +41,7 @@ Gói `.deb` được đóng gói chuẩn quy cách Debian/Ubuntu với dependenc
 ```
 
 - Cấu trúc cài đặt chuẩn Enterprise:
-  - Cài đặt toàn bộ binaries & private shared libraries vào `/opt/secure-vault-manager/` (`bin/svm`, `bin/svm-cli`, `bin/svm-native-host`, `lib/libsvm_core.so`).
+  - Cài đặt toàn bộ binaries vào `/opt/secure-vault-manager/` (`bin/svm`, `bin/svm-cli`, `bin/svm-native-host`).
   - Tự động gắn symlink vào hệ thống: `/usr/bin/svm`, `/usr/bin/svm-cli`, `/usr/bin/svm-native-host`.
   - Tự động đăng ký Native Messaging Manifest cho Chromium, Chrome, Brave, Edge và Firefox.
 - Lệnh cài đặt thử nghiệm:
@@ -54,7 +54,7 @@ Gói `.deb` được đóng gói chuẩn quy cách Debian/Ubuntu với dependenc
 
 ### 2.2. Đóng gói Portable AppImage
 
-AppImage được tạo ra với đầy đủ Qt6, ICU, Qt platform plugins và thư viện Rust Core. Chạy được ngay trên mọi Linux chỉ với 1 click:
+AppImage chứa các binary Rust (giao diện GPUI, CLI, native host); chỉ cần các thư viện đồ họa hệ thống (X11/Wayland, Vulkan hoặc EGL). Chạy được ngay trên mọi Linux chỉ với 1 click:
 
 ```bash
 # Đóng gói bản Release AppImage tự chứa:
@@ -71,7 +71,7 @@ AppImage được tạo ra với đầy đủ Qt6, ICU, Qt platform plugins và 
 
 ### 2.3. Đóng gói Red Hat / Fedora (.rpm)
 
-Gói `.rpm` được đóng gói chuẩn quy cách RPM với dependencies của hệ điều hành (`qt6-qtbase-gui`, `qt6-qtbase`):
+Gói `.rpm` được đóng gói chuẩn quy cách RPM với dependencies của hệ điều hành (`libxcb`, `libxkbcommon`, `libxkbcommon-x11`):
 
 ```bash
 # Đóng gói bản Release Native (.rpm dùng dependencies hệ thống):

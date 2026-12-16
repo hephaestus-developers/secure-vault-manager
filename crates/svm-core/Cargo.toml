@@ -7,10 +7,9 @@ license.workspace = true
 
 [lib]
 name = "svm_core"
-crate-type = ["cdylib", "rlib", "staticlib"]
+crate-type = ["rlib"]
 
 [dependencies]
-cxx = "1.0.205"
 svm-domain = { path = "../svm-domain" }
 svm-crypto = { path = "../svm-crypto" }
 svm-storage = { path = "../svm-storage" }
@@ -23,7 +22,4 @@ svm-bridge = { path = "../svm-bridge" }
 svm-system = { path = "../svm-system" }
 svm-transfer = { path = "../svm-transfer" }
 ureq = { version = "3.5.2", default-features = false, features = ["rustls", "gzip"] }
-
-[build-dependencies]
-cxx-build = "1.0.205"
 

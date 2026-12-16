@@ -1,9 +1,9 @@
 //! # svm-core
 //!
-//! Thư viện chia sẻ động C-ABI (`libsvm_core.so` / `.dylib` / `.dll`) cho **Secure Vault Manager (SVM)**.
+//! Lõi ứng dụng của **Secure Vault Manager (SVM)**: [`FfiContext`] gom vault, SSH agent,
+//! browser bridge và cài đặt thành một API Rust mà giao diện desktop (`svm-desktop`) gọi trực tiếp.
 //!
-//! Crate này đóng vai trò là ranh giới FFI (Foreign Function Interface) chính giữa hệ thống lõi Rust
-//! và giao diện người dùng C++17 Qt6 Desktop.
+//! Các hàm `extern "C"` (`svm_*`) là lớp C-ABI cũ, giữ lại theo `docs/04. FFI Contract.md`.
 //!
 //! # Nguyên tắc thiết kế FFI:
 //! 1. **Ownership Contract**: Mọi chuỗi/bộ đệm do Rust cấp phát bắt buộc phải được giải phóng bằng

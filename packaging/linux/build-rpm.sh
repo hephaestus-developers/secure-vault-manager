@@ -25,7 +25,7 @@ Tùy chọn đóng gói RPM:
   -h, --help         Hiển thị hướng dẫn này
 
 Ví dụ:
-  ./packaging/linux/build-rpm.sh              # Đóng gói Native Release (dùng Qt hệ thống)
+  ./packaging/linux/build-rpm.sh              # Đóng gói Native Release
   ./packaging/linux/build-rpm.sh --debug      # Đóng gói bản Debug (.rpm)
 EOF
     exit 0
@@ -53,12 +53,10 @@ done
 
 EXTRA_SPEC_HEADERS=""
 if [[ "${BUILD_MODE}" == "release" ]]; then
-    CMAKE_BUILD_TYPE="Release"
-    BUILD_DIR="${ROOT_DIR}/build/release"
+    BUILD_LABEL="Release"
     PKG_NAME="${PKG_BASE_NAME}"
 else
-    CMAKE_BUILD_TYPE="Debug"
-    BUILD_DIR="${ROOT_DIR}/build/debug"
+    BUILD_LABEL="Debug"
     PKG_NAME="${PKG_BASE_NAME}-debug"
     EXTRA_SPEC_HEADERS="Provides: ${PKG_BASE_NAME} = %{version}-%{release}
 Conflicts: ${PKG_BASE_NAME}
@@ -70,17 +68,14 @@ RPM_ROOT="${ROOT_DIR}/build/packages/rpmbuild-${BUILD_MODE}"
 OUTPUT_DIR="${ROOT_DIR}/build/packages"
 
 echo "======================================================================"
-echo "==> [Build RPM] Chế độ đóng gói: [${CMAKE_BUILD_TYPE^^}]"
+echo "==> [Build RPM] Chế độ đóng gói: [${BUILD_LABEL^^}]"
 echo "==> [Build RPM] Gói mục tiêu: ${PKG_NAME}-${PKG_VERSION}"
 echo "======================================================================"
 
-# Kiểm tra xem binary đã được biên dịch chưa, nếu chưa thì tự động biên dịch
-if [[ ! -f "${BUILD_DIR}/svm" && ! -f "${BUILD_DIR}/ui/svm" ]]; then
-    echo "==> [Build RPM] Chưa tìm thấy binaries tại: ${BUILD_DIR}"
-    echo "==> [Build RPM] Đang tiến hành biên dịch [${CMAKE_BUILD_TYPE}] bằng CMake presets..."
-    cmake --preset "${BUILD_MODE}"
-    cmake --build --preset "build-${BUILD_MODE}" -j"$(nproc 2>/dev/null || echo 4)"
-fi
+# Biên dịch các binary bằng Cargo (bỏ qua bước nào đã cập nhật)
+# shellcheck source=../cargo-build.sh
+source "${ROOT_DIR}/packaging/cargo-build.sh"
+svm_cargo_build "${BUILD_MODE}"
 
 echo "==> [Build RPM] Chuẩn bị môi trường rpmbuild tại: ${RPM_ROOT}"
 rm -rf "${RPM_ROOT}"
@@ -96,12 +91,13 @@ Release:        1%{?dist}
 Summary:        Enterprise-grade zero-knowledge local password and credential manager
 License:        MIT
 URL:            https://github.com/hephaestus-developers/secure-vault-manager
-Requires:       qt6-qtbase-gui >= 6.2.0
+Requires:       libxcb, libxkbcommon, libxkbcommon-x11
+Recommends:     vulkan-loader, libwayland-client, mesa-vulkan-drivers
 ${EXTRA_SPEC_HEADERS}
 
 %description
 Secure Vault Manager is a high-performance, private, and secure credential vault
-powered by Qt 6 and a zero-knowledge Rust Core cryptographic engine.
+with a native GPUI interface and a zero-knowledge Rust core.
 
 %install
 rm -rf \$RPM_BUILD_ROOT
@@ -114,45 +110,12 @@ mkdir -p \$RPM_BUILD_ROOT/etc/chromium/native-messaging-hosts
 mkdir -p \$RPM_BUILD_ROOT/etc/opt/chrome/native-messaging-hosts
 mkdir -p \$RPM_BUILD_ROOT/usr/lib/mozilla/native-messaging-hosts
 
-cmake --install "${BUILD_DIR}" --prefix "\$RPM_BUILD_ROOT/opt/secure-vault-manager"
-
-if [ -d "\$RPM_BUILD_ROOT/opt/secure-vault-manager/lib64" ] && [ ! -d "\$RPM_BUILD_ROOT/opt/secure-vault-manager/lib" ]; then
-    mv "\$RPM_BUILD_ROOT/opt/secure-vault-manager/lib64" "\$RPM_BUILD_ROOT/opt/secure-vault-manager/lib"
-fi
-
-if [ ! -f "\$RPM_BUILD_ROOT/opt/secure-vault-manager/bin/svm-cli" ]; then
-    if [ -f "${BUILD_DIR}/core/svm-cli" ]; then
-        install -m 755 "${BUILD_DIR}/core/svm-cli" \$RPM_BUILD_ROOT/opt/secure-vault-manager/bin/svm-cli
-    elif [ -f "${ROOT_DIR}/core/target/${BUILD_MODE}/svm-cli" ]; then
-        install -m 755 "${ROOT_DIR}/core/target/${BUILD_MODE}/svm-cli" \$RPM_BUILD_ROOT/opt/secure-vault-manager/bin/svm-cli
-    fi
-fi
-
-if [ ! -f "\$RPM_BUILD_ROOT/opt/secure-vault-manager/bin/svm-native-host" ]; then
-    if [ -f "${BUILD_DIR}/core/svm-native-host" ]; then
-        install -m 755 "${BUILD_DIR}/core/svm-native-host" \$RPM_BUILD_ROOT/opt/secure-vault-manager/bin/svm-native-host
-    elif [ -f "${ROOT_DIR}/core/target/${BUILD_MODE}/svm-native-host" ]; then
-        install -m 755 "${ROOT_DIR}/core/target/${BUILD_MODE}/svm-native-host" \$RPM_BUILD_ROOT/opt/secure-vault-manager/bin/svm-native-host
-    fi
-fi
-
-if [ ! -f "\$RPM_BUILD_ROOT/opt/secure-vault-manager/lib/libsvm_core.so" ]; then
-    mkdir -p \$RPM_BUILD_ROOT/opt/secure-vault-manager/lib
-    if [ -f "${BUILD_DIR}/core/libsvm_core.so" ]; then
-        install -m 755 "${BUILD_DIR}/core/libsvm_core.so" \$RPM_BUILD_ROOT/opt/secure-vault-manager/lib/libsvm_core.so
-    elif [ -f "${ROOT_DIR}/core/target/${BUILD_MODE}/libsvm_core.so" ]; then
-        install -m 755 "${ROOT_DIR}/core/target/${BUILD_MODE}/libsvm_core.so" \$RPM_BUILD_ROOT/opt/secure-vault-manager/lib/libsvm_core.so
-    fi
-fi
+mkdir -p \$RPM_BUILD_ROOT/opt/secure-vault-manager/bin
+install -m 755 "${SVM_BIN_DIR}/svm" "${SVM_BIN_DIR}/svm-cli" "${SVM_BIN_DIR}/svm-native-host" \$RPM_BUILD_ROOT/opt/secure-vault-manager/bin/
 
 if [ "${BUILD_MODE}" = "release" ]; then
-    strip --strip-unneeded \$RPM_BUILD_ROOT/opt/secure-vault-manager/bin/svm || true
-    strip --strip-unneeded \$RPM_BUILD_ROOT/opt/secure-vault-manager/bin/svm-cli || true
-    strip --strip-unneeded \$RPM_BUILD_ROOT/opt/secure-vault-manager/bin/svm-native-host || true
-    strip --strip-unneeded \$RPM_BUILD_ROOT/opt/secure-vault-manager/lib/libsvm_core.so || true
+    strip --strip-unneeded \$RPM_BUILD_ROOT/opt/secure-vault-manager/bin/* || true
 fi
-
-cp -p "${ROOT_DIR}/packaging/linux/svm" \$RPM_BUILD_ROOT/opt/secure-vault-manager/bin/svm.sh 2>/dev/null || true
 
 ln -sf /opt/secure-vault-manager/bin/svm \$RPM_BUILD_ROOT/usr/bin/svm
 ln -sf /opt/secure-vault-manager/bin/svm-cli \$RPM_BUILD_ROOT/usr/bin/svm-cli

@@ -26,7 +26,7 @@ Tùy chọn đóng gói:
   -h, --help         Hiển thị hướng dẫn này
 
 Ví dụ:
-  ./packaging/linux/build-deb.sh              # Đóng gói Native Release (dùng Qt hệ thống)
+  ./packaging/linux/build-deb.sh              # Đóng gói Native Release
   ./packaging/linux/build-deb.sh --debug      # Đóng gói bản Debug
 EOF
     exit 0
@@ -53,31 +53,26 @@ while [[ $# -gt 0 ]]; do
 done
 
 if [[ "${BUILD_MODE}" == "release" ]]; then
-    CMAKE_BUILD_TYPE="Release"
-    BUILD_DIR="${ROOT_DIR}/build/release"
+    BUILD_LABEL="Release"
     PKG_NAME="${PKG_BASE_NAME}"
     DEB_NAME="${PKG_NAME}_${PKG_VERSION}_${PKG_ARCH}.deb"
     PKG_DESC_SUFFIX=""
 else
-    CMAKE_BUILD_TYPE="Debug"
-    BUILD_DIR="${ROOT_DIR}/build/debug"
+    BUILD_LABEL="Debug"
     PKG_NAME="${PKG_BASE_NAME}-debug"
     DEB_NAME="${PKG_NAME}_${PKG_VERSION}_${PKG_ARCH}.deb"
     PKG_DESC_SUFFIX=" (Debug Build with DWARF Symbols)"
 fi
 
 echo "======================================================================"
-echo "==> [Build DEB] Chế độ đóng gói: [${CMAKE_BUILD_TYPE^^}]"
+echo "==> [Build DEB] Chế độ đóng gói: [${BUILD_LABEL^^}]"
 echo "==> [Build DEB] Tên gói: ${DEB_NAME}"
 echo "======================================================================"
 
-# Kiểm tra xem binary đã được biên dịch chưa, nếu chưa thì tự động biên dịch
-if [[ ! -f "${BUILD_DIR}/svm" && ! -f "${BUILD_DIR}/ui/svm" ]]; then
-    echo "==> [Build DEB] Chưa tìm thấy binaries tại: ${BUILD_DIR}"
-    echo "==> [Build DEB] Đang tiến hành biên dịch [${CMAKE_BUILD_TYPE}] bằng CMake presets..."
-    cmake --preset "${BUILD_MODE}"
-    cmake --build --preset "build-${BUILD_MODE}" -j"$(nproc 2>/dev/null || echo 4)"
-fi
+# Biên dịch các binary bằng Cargo (bỏ qua bước nào đã cập nhật)
+# shellcheck source=../cargo-build.sh
+source "${ROOT_DIR}/packaging/cargo-build.sh"
+svm_cargo_build "${BUILD_MODE}"
 
 STAGING_DIR="${ROOT_DIR}/build/packages/deb-staging"
 OUTPUT_DIR="${ROOT_DIR}/build/packages"
@@ -87,7 +82,6 @@ echo "==> [Build DEB] Chuẩn bị staging directory tại: ${STAGING_DIR}"
 rm -rf "${STAGING_DIR}"
 mkdir -p "${STAGING_DIR}/DEBIAN"
 mkdir -p "${OPT_DIR}/bin"
-mkdir -p "${OPT_DIR}/lib"
 mkdir -p "${STAGING_DIR}/usr/bin"
 mkdir -p "${STAGING_DIR}/usr/share/applications"
 mkdir -p "${STAGING_DIR}/usr/share/metainfo"
@@ -97,40 +91,9 @@ mkdir -p "${STAGING_DIR}/etc/opt/chrome/native-messaging-hosts"
 mkdir -p "${STAGING_DIR}/usr/lib/mozilla/native-messaging-hosts"
 mkdir -p "${OUTPUT_DIR}"
 
-# 1. Cài đặt các binary và thư viện qua CMake install để tự động cập nhật INSTALL_RPATH ($ORIGIN/../lib)
-echo "==> [Build DEB] Cài đặt binaries và libraries qua CMake install vào ${OPT_DIR}..."
-cmake --install "${BUILD_DIR}" --prefix "${OPT_DIR}"
-
-# Đảm bảo các thư mục tiêu chuẩn luôn hiện diện
-if [[ -d "${OPT_DIR}/lib64" && ! -d "${OPT_DIR}/lib" ]]; then
-    mv "${OPT_DIR}/lib64" "${OPT_DIR}/lib"
-fi
-
-# Fallback bổ sung nếu cmake install bỏ sót file do cấu hình tùy biến
-if [[ ! -f "${OPT_DIR}/bin/svm-cli" ]]; then
-    if [[ -f "${BUILD_DIR}/core/svm-cli" ]]; then
-        install -m 755 "${BUILD_DIR}/core/svm-cli" "${OPT_DIR}/bin/svm-cli"
-    elif [[ -f "${ROOT_DIR}/core/target/${BUILD_MODE}/svm-cli" ]]; then
-        install -m 755 "${ROOT_DIR}/core/target/${BUILD_MODE}/svm-cli" "${OPT_DIR}/bin/svm-cli"
-    fi
-fi
-
-if [[ ! -f "${OPT_DIR}/bin/svm-native-host" ]]; then
-    if [[ -f "${BUILD_DIR}/core/svm-native-host" ]]; then
-        install -m 755 "${BUILD_DIR}/core/svm-native-host" "${OPT_DIR}/bin/svm-native-host"
-    elif [[ -f "${ROOT_DIR}/core/target/${BUILD_MODE}/svm-native-host" ]]; then
-        install -m 755 "${ROOT_DIR}/core/target/${BUILD_MODE}/svm-native-host" "${OPT_DIR}/bin/svm-native-host"
-    fi
-fi
-
-if [[ ! -f "${OPT_DIR}/lib/libsvm_core.so" ]]; then
-    mkdir -p "${OPT_DIR}/lib"
-    if [[ -f "${BUILD_DIR}/core/libsvm_core.so" ]]; then
-        install -m 755 "${BUILD_DIR}/core/libsvm_core.so" "${OPT_DIR}/lib/libsvm_core.so"
-    elif [[ -f "${ROOT_DIR}/core/target/${BUILD_MODE}/libsvm_core.so" ]]; then
-        install -m 755 "${ROOT_DIR}/core/target/${BUILD_MODE}/libsvm_core.so" "${OPT_DIR}/lib/libsvm_core.so"
-    fi
-fi
+# 1. Cài đặt các binary
+echo "==> [Build DEB] Cài đặt binaries vào ${OPT_DIR}/bin..."
+install -m 755 "${SVM_BIN_DIR}/svm" "${SVM_BIN_DIR}/svm-cli" "${SVM_BIN_DIR}/svm-native-host" "${OPT_DIR}/bin/"
 
 # 2. Tối ưu hóa kích thước (Strip Symbols) nếu là bản RELEASE
 if [[ "${BUILD_MODE}" == "release" ]]; then
@@ -138,13 +101,9 @@ if [[ "${BUILD_MODE}" == "release" ]]; then
     strip --strip-unneeded "${OPT_DIR}/bin/svm" 2>/dev/null || true
     strip --strip-unneeded "${OPT_DIR}/bin/svm-cli" 2>/dev/null || true
     strip --strip-unneeded "${OPT_DIR}/bin/svm-native-host" 2>/dev/null || true
-    strip --strip-unneeded "${OPT_DIR}/lib/libsvm_core.so" 2>/dev/null || true
 else
     echo "==> [Build DEB] Chế độ DEBUG: Giữ nguyên debug symbols cho gdb/valgrind."
 fi
-
-# 3. Cài đặt Launcher Wrapper để hỗ trợ chạy mượt mà trên các môi trường Wayland/X11
-cp -p "${ROOT_DIR}/packaging/linux/svm" "${OPT_DIR}/bin/svm.sh" 2>/dev/null || true
 
 # 4. Tạo symlinks trong /usr/bin/ trỏ vào /opt/secure-vault-manager/bin/
 echo "==> [Build DEB] Tạo symlinks trong /usr/bin/..."
@@ -211,7 +170,8 @@ if [[ "${BUILD_MODE}" == "debug" ]]; then
     PROVIDES_LINE="Provides: secure-vault-manager"
 fi
 
-DEPENDS_LIST="libc6 (>= 2.31), libqt6core6 (>= 6.2.0) | libqt6core6t64, libqt6gui6 (>= 6.2.0) | libqt6gui6t64, libqt6widgets6 (>= 6.2.0) | libqt6widgets6t64, libqt6network6 (>= 6.2.0) | libqt6network6t64, libqt6dbus6 (>= 6.2.0) | libqt6dbus6t64"
+# svm links libxcb / libxkbcommon and loads Vulkan (or EGL) and Wayland at runtime.
+DEPENDS_LIST="libc6 (>= 2.31), libxcb1, libxkbcommon0, libxkbcommon-x11-0, libvulkan1 | libegl1"
 
 cat << EOF > "${STAGING_DIR}/DEBIAN/control"
 Package: ${PKG_NAME}
@@ -222,7 +182,7 @@ Architecture: ${PKG_ARCH}
 Installed-Size: ${INSTALLED_SIZE}
 Maintainer: Hai Pham Ngoc <ngochai285nd@gmail.com>
 Depends: ${DEPENDS_LIST}
-Recommends: pinentry-curses | pinentry-gnome3 | pinentry-qt
+Recommends: libwayland-client0, libwayland-egl1, mesa-vulkan-drivers, libglib2.0-bin
 Homepage: https://github.com/hephaestus-developers/secure-vault-manager
 Description: Enterprise-grade zero-knowledge local password and credential manager${PKG_DESC_SUFFIX}
  Secure Vault Manager (SVM) is a high-performance offline password and secret
@@ -242,7 +202,6 @@ fi
 echo "==> [Build DEB] Đang đóng gói .deb bằng dpkg-deb..."
 find "${STAGING_DIR}" -type d -exec chmod 755 {} +
 find "${STAGING_DIR}/opt/secure-vault-manager/bin" -type f -exec chmod 755 {} +
-find "${STAGING_DIR}/opt/secure-vault-manager/lib" -type f -name "*.so*" -exec chmod 755 {} +
 find "${STAGING_DIR}/usr/share" -type f -exec chmod 644 {} +
 find "${STAGING_DIR}/etc" -type f -exec chmod 644 {} +
 chmod 755 "${STAGING_DIR}/DEBIAN"
@@ -251,12 +210,10 @@ chmod 644 "${STAGING_DIR}/DEBIAN/control"
 dpkg-deb --build --root-owner-group "${STAGING_DIR}" "${OUTPUT_DIR}/${DEB_NAME}"
 
 DEB_SIZE=$(ls -lh "${OUTPUT_DIR}/${DEB_NAME}" | awk '{print $5}')
-LIB_SIZE=$(ls -lh "${OPT_DIR}/lib/libsvm_core.so" | awk '{print $5}')
 UI_SIZE=$(ls -lh "${OPT_DIR}/bin/svm" | awk '{print $5}')
 
 echo "======================================================================"
 echo "  ✓ Gói Debian đã được tạo thành công:"
 echo "    - File: ${OUTPUT_DIR}/${DEB_NAME} (Dung lượng: ${DEB_SIZE})"
-echo "    - Thư viện libsvm_core.so: ${LIB_SIZE}"
 echo "    - Giao diện svm (UI): ${UI_SIZE}"
 echo "======================================================================"

@@ -38,6 +38,9 @@ Versions use calendar numbering: `YEAR.MONTH.PATCH`.
 
 ### Changed
 
+- The desktop app is rewritten in Rust with GPUI Kit instead of Qt 6. It keeps the same
+  layout, themes, icons, and translations, and no longer needs Qt libraries to run. On Linux it
+  needs a Vulkan or EGL graphics driver.
 - Redesigned light and dark themes: softer dark mode, a teal accent, a flat item list, and fewer
   outlines. Both themes now share one style template.
 - Sites that require user verification now show a system prompt each time you use a passkey.

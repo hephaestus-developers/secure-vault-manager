@@ -21,13 +21,4 @@ cargo test --workspace --all-targets "$@"
 echo "==> [Doc Test] Kiểm tra tính hợp lệ của tài liệu Rustdoc..."
 cargo test --workspace --doc "$@"
 
-# Chạy CTest nếu thư mục build CMake đã được cấu hình
-if [[ -d "build/debug" ]] && command -v ctest >/dev/null 2>&1; then
-    echo "==> [CTest] Thực thi kiểm thử C++ / CTest..."
-    ctest --test-dir build/debug --output-on-failure
-elif [[ -d "build/release" ]] && command -v ctest >/dev/null 2>&1; then
-    echo "==> [CTest] Thực thi kiểm thử C++ / CTest..."
-    ctest --test-dir build/release --output-on-failure
-fi
-
 echo "==> [SVM Test] Toàn bộ bài kiểm thử đã hoàn thành thành công!"

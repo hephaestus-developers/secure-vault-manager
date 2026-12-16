@@ -3,13 +3,12 @@ Secure Vault Manager - Third-Party Software Notices & Licenses
 
 This software incorporates components from the following third-party projects:
 
-1. Qt Toolkit (Qt6)
-   - License: GNU Lesser General Public License version 3 (LGPLv3)
-   - Copyright (C) The Qt Company Ltd and other contributors.
-   - Website: https://www.qt.io
-   - Source Code: https://code.qt.io/cgit/qt/qtbase.git/
-   - This application links dynamically with Qt libraries. You may replace or relink
-     these libraries with compatible versions in compliance with LGPLv3.
+1. GPUI, GPUI Component and GPUI Kit (user interface)
+   - License: Apache License 2.0
+   - Copyright (C) Zed Industries, Inc. and Longbridge, and their contributors.
+   - Website: https://gpui.rs, https://gpui-kit.com
+   - Source Code: https://github.com/zed-industries/zed, https://github.com/longbridge/gpui-kit
+   - These components are statically linked into the application.
 
 2. Rust Cryptographic Libraries
    - ChaCha20-Poly1305, Argon2, PBKDF2, Zeroize, SHA-2
@@ -26,3 +25,7 @@ This software incorporates components from the following third-party projects:
    - License: MIT License
    - Copyright (C) Tokio Contributors
    - Website: https://tokio.rs
+
+5. resvg (tray icon rendering) and ksni (Linux tray icon)
+   - License: Apache License 2.0 OR MIT (resvg); The Unlicense (ksni)
+   - Website: https://github.com/linebender/resvg, https://github.com/iovxw/ksni

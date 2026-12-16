@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="src/resources/icons/brand/app_logo.svg" alt="Logo Secure Vault Manager" width="112" height="112" />
+<img src="crates/svm-desktop/resources/icons/brand/app_logo.svg" alt="Logo Secure Vault Manager" width="112" height="112" />
 
 # Secure Vault Manager
 
@@ -35,7 +35,7 @@ Không cần tài khoản. Không đồng bộ đám mây. Không theo dõi.
 
 Dự án **chưa phát hành bộ cài trên GitHub**. Hiện tại bạn cần tự dựng ứng dụng từ mã nguồn.
 
-1. Cài các công cụ trong [DEVELOPMENT.md](DEVELOPMENT.md): Rust, CMake 3.22 trở lên, Qt 6 và trình biên dịch C++20.
+1. Cài các công cụ trong [DEVELOPMENT.md](DEVELOPMENT.md): Rust stable và (trên Linux) các thư viện X11/Wayland mà giao diện GPUI cần.
 2. Chạy các lệnh sau trên Linux hoặc macOS:
 
 ```bash
@@ -100,14 +100,13 @@ Mật khẩu của trang HTTPS **không được điền vào trang HTTP**, vì 
 
 | Thư mục | Nội dung |
 | :--- | :--- |
-| `crates/` | Phần lõi viết bằng Rust: mã hóa, kho, passkey, SSH |
-| `src/` | Ứng dụng máy tính viết bằng C++20 và Qt 6 |
+| `crates/` | Toàn bộ mã Rust: lõi mã hóa, kho, passkey, SSH và ứng dụng máy tính (`svm-desktop`, giao diện GPUI) |
 | `extension/` | Tiện ích trình duyệt viết bằng TypeScript |
 | `docs/` | Tài liệu thiết kế |
 | `packaging/` | Công cụ tạo bộ cài |
 
 ```bash
-./scripts/test.sh             # Kiểm thử Rust, và C++ nếu đã dựng
+./scripts/test.sh             # Kiểm thử toàn bộ workspace Rust
 ./scripts/lint.sh             # Kiểm tra mã nguồn
 ./scripts/build-extension.sh  # Dựng tiện ích
 

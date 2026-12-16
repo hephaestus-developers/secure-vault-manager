@@ -19,7 +19,7 @@ usage() {
 Sử dụng: ./scripts/run.sh [TÙY CHỌN] [-- CÁC THAM SỐ TRUYỀN VÀO APP]
 
 Tùy chọn:
-  --app              Khởi chạy ứng dụng Desktop Qt6 UI (Mặc định)
+  --app              Khởi chạy ứng dụng Desktop (Mặc định)
   --cli              Khởi chạy công cụ dòng lệnh svm-cli
   --host             Khởi chạy tiến trình svm-native-host
   -r, --release      Chạy phiên bản Release
@@ -73,32 +73,17 @@ while [[ $# -gt 0 ]]; do
 done
 
 cd "${ROOT_DIR}"
-BUILD_DIR="build/${BUILD_MODE}"
 
-if [[ ! -d "${BUILD_DIR}" ]]; then
-    echo "==> Chưa có build directory. Biên dịch dự án trước..."
-    "${SCRIPT_DIR}/build.sh" "--${BUILD_MODE}"
+CARGO_FLAGS=()
+if [[ "${BUILD_MODE}" == "release" ]]; then
+    CARGO_FLAGS+=(--release)
 fi
 
-if [[ "${TARGET}" == "cli" ]]; then
-    BIN_PATH="${BUILD_DIR}/svm-cli"
-    if [[ ! -f "${BIN_PATH}" ]]; then
-        cmake --build "${BUILD_DIR}" --target svm-cli
-    fi
-    echo "==> [SVM Run] Thực thi: ${BIN_PATH} ${EXTRA_ARGS[*]:-}"
-    exec "${BIN_PATH}" ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}
-elif [[ "${TARGET}" == "host" ]]; then
-    BIN_PATH="${BUILD_DIR}/svm-native-host"
-    if [[ ! -f "${BIN_PATH}" ]]; then
-        cmake --build "${BUILD_DIR}" --target svm-native-host
-    fi
-    echo "==> [SVM Run] Thực thi: ${BIN_PATH} ${EXTRA_ARGS[*]:-}"
-    exec "${BIN_PATH}" ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}
-elif [[ "${TARGET}" == "app" ]]; then
-    APP_PATH="${BUILD_DIR}/svm"
-    if [[ ! -f "${APP_PATH}" ]]; then
-        cmake --build "${BUILD_DIR}" --target svm
-    fi
-    echo "==> [SVM Run] Khởi chạy Desktop UI: ${APP_PATH}"
-    exec "${APP_PATH}" ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}
-fi
+case "${TARGET}" in
+    cli) PACKAGE="svm-cli"; BIN="svm-cli" ;;
+    host) PACKAGE="svm-native-host"; BIN="svm-native-host" ;;
+    *) PACKAGE="svm-desktop"; BIN="svm" ;;
+esac
+
+echo "==> [SVM Run] Thực thi: ${BIN} ${EXTRA_ARGS[*]:-}"
+exec cargo run -p "${PACKAGE}" --bin "${BIN}" ${CARGO_FLAGS[@]+"${CARGO_FLAGS[@]}"} -- ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}

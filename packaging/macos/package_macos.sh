@@ -3,7 +3,7 @@
 # @file packaging/macos/package_macos.sh
 # @brief Comprehensive macOS Packaging Script for Secure Vault Manager
 # Generates:
-#   1. Standalone Application Bundle (Secure Vault Manager.app) with bundled Qt 6
+#   1. Standalone Application Bundle (Secure Vault Manager.app)
 #   2. Apple Disk Image (.dmg) with drag-to-Applications shortcut
 #   3. macOS Installer Package (.pkg) for system/enterprise deployment
 #   4. Portable ZIP Archive (.zip)
@@ -98,7 +98,6 @@ if [[ "${FORMAT_ALL}" == true ]]; then
     BUILD_ZIP=true
 fi
 
-CPU_CORES=$(sysctl -n hw.ncpu 2>/dev/null || nproc 2>/dev/null || echo 4)
 APP_BUNDLE="$DIST_DIR/$APP_DIR_NAME"
 DMG_FILE="$DIST_DIR/${PKG_BASE_NAME}-${VERSION}.dmg"
 PKG_FILE="$DIST_DIR/${PKG_BASE_NAME}-${VERSION}.pkg"
@@ -111,19 +110,12 @@ echo "  Targets: DMG=$BUILD_DMG, PKG=$BUILD_PKG, ZIP=$BUILD_ZIP"
 echo "===================================================="
 
 # -----------------------------------------------------------------------------
-# 1. Build application via CMake Presets
+# 1. Build binaries via Cargo
 # -----------------------------------------------------------------------------
 echo "-> [1/5] Building application (${BUILD_MODE} mode)..."
-cmake --preset "${BUILD_MODE}"
-cmake --build --preset "build-${BUILD_MODE}" -j"$CPU_CORES"
-
-RELEASE_BIN="$PROJECT_ROOT/build/${BUILD_MODE}/svm"
-RELEASE_LIB="$PROJECT_ROOT/build/${BUILD_MODE}/libsvm_core.dylib"
-if [[ ! -f "$RELEASE_LIB" ]]; then
-    RELEASE_LIB="$PROJECT_ROOT/build/${BUILD_MODE}/libsvm_core.so"
-fi
-CLI_BIN="$PROJECT_ROOT/build/${BUILD_MODE}/svm-cli"
-HOST_BIN="$PROJECT_ROOT/build/${BUILD_MODE}/svm-native-host"
+# shellcheck source=../cargo-build.sh
+source "$PROJECT_ROOT/packaging/cargo-build.sh"
+svm_cargo_build "${BUILD_MODE}"
 
 mkdir -p "$DIST_DIR"
 
@@ -133,17 +125,9 @@ mkdir -p "$DIST_DIR"
 echo "-> [2/5] Assembling macOS Application Bundle: $APP_BUNDLE"
 rm -rf "$APP_BUNDLE"
 mkdir -p "$APP_BUNDLE/Contents/MacOS"
-mkdir -p "$APP_BUNDLE/Contents/Frameworks"
 mkdir -p "$APP_BUNDLE/Contents/Resources/native-messaging"
 
-cp -p "$RELEASE_BIN" "$APP_BUNDLE/Contents/MacOS/svm"
-if [[ -f "$CLI_BIN" ]]; then cp -p "$CLI_BIN" "$APP_BUNDLE/Contents/MacOS/"; fi
-if [[ -f "$HOST_BIN" ]]; then cp -p "$HOST_BIN" "$APP_BUNDLE/Contents/MacOS/"; fi
-
-if [[ -f "$RELEASE_LIB" ]]; then
-    cp -p "$RELEASE_LIB" "$APP_BUNDLE/Contents/Frameworks/libsvm_core.dylib" 2>/dev/null || \
-    cp -p "$RELEASE_LIB" "$APP_BUNDLE/Contents/Frameworks/"
-fi
+install -m 755 "$SVM_BIN_DIR/svm" "$SVM_BIN_DIR/svm-cli" "$SVM_BIN_DIR/svm-native-host" "$APP_BUNDLE/Contents/MacOS/"
 
 # Plist & Icons
 if [[ -f "$SCRIPT_DIR/Info.plist" ]]; then
@@ -160,30 +144,8 @@ if [[ -f "$PROJECT_ROOT/packaging/native-messaging/chrome.json.in" ]]; then
         > "$APP_BUNDLE/Contents/Resources/native-messaging/io.hephaestus.secure_vault_manager.json"
 fi
 
-# Fix RPATH for macOS dynamic loading
-if command -v install_name_tool &>/dev/null; then
-    for dylib in "$APP_BUNDLE/Contents/Frameworks"/*; do
-        if [[ -f "$dylib" ]]; then
-            dylib_name=$(basename "$dylib")
-            install_name_tool -id "@rpath/$dylib_name" "$dylib" 2>/dev/null || true
-        fi
-    done
-    install_name_tool -add_rpath "@executable_path/../Frameworks" "$APP_BUNDLE/Contents/MacOS/svm" 2>/dev/null || true
-fi
-
 # -----------------------------------------------------------------------------
-# 3. Deploy Qt Dependencies via macdeployqt
-# -----------------------------------------------------------------------------
-echo "-> [3/5] Bundling Qt dependencies with macdeployqt..."
-if command -v macdeployqt &>/dev/null; then
-    macdeployqt "$APP_BUNDLE" -always-overwrite
-    echo "       ✓ Qt frameworks successfully bundled into $APP_BUNDLE"
-else
-    echo "   [!] macdeployqt not found in PATH (sử dụng Qt hệ thống hoặc chạy trên macOS host)."
-fi
-
-# -----------------------------------------------------------------------------
-# 4. Build Apple Disk Image (.dmg)
+# 3. Build Apple Disk Image (.dmg)
 # -----------------------------------------------------------------------------
 if [[ "${BUILD_DMG}" == true ]]; then
     echo "-> [4/5] Building Apple Disk Image (.dmg)..."
@@ -213,7 +175,7 @@ if [[ "${BUILD_DMG}" == true ]]; then
 fi
 
 # -----------------------------------------------------------------------------
-# 5. Build macOS Installer Package (.pkg)
+# 4. Build macOS Installer Package (.pkg)
 # -----------------------------------------------------------------------------
 if [[ "${BUILD_PKG}" == true ]]; then
     echo "-> [5/5] Building macOS Installer Package (.pkg)..."
@@ -246,7 +208,7 @@ if [[ "${BUILD_PKG}" == true ]]; then
 fi
 
 # -----------------------------------------------------------------------------
-# 6. Build Portable ZIP Archive (.zip)
+# 5. Build Portable ZIP Archive (.zip)
 # -----------------------------------------------------------------------------
 if [[ "${BUILD_ZIP}" == true ]]; then
     if command -v ditto &>/dev/null; then

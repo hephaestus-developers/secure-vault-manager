@@ -8,7 +8,7 @@
   <description>
     <p>
       Secure Vault Manager is a high-performance, private, and secure credential vault.
-      Powered by Qt 6 and a zero-knowledge Rust Core cryptographic engine (ChaCha20-Poly1305, Argon2id, PBKDF2),
+      Built entirely in Rust, with a native GPUI interface and a zero-knowledge cryptographic core (ChaCha20-Poly1305, Argon2id, PBKDF2),
       it keeps your passwords, passkeys, SSH keys, cards, and sensitive notes safely encrypted on your local device.
     </p>
     <ul>

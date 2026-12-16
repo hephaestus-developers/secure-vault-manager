@@ -1,4 +1,5 @@
-//! CXX FFI Bridge implementation exposing SVM Core capabilities to C++20.
+//! The core API used by the desktop front-end: a vault context ([`FfiContext`])
+//! with typed result payloads.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
@@ -20,9 +21,9 @@ use crate::context::{
     EVENT_VAULT_UNLOCKED,
 };
 
-#[cxx::bridge(namespace = "svm::ffi")]
+/// Result payloads returned by [`FfiContext`] methods.
 pub mod ffi {
-    /// String result payload returned across FFI boundary.
+    /// String result payload.
     #[derive(Debug, Clone)]
     pub struct FfiStringResult {
         pub success: bool,
@@ -30,7 +31,7 @@ pub mod ffi {
         pub error_message: String,
     }
 
-    /// Boolean result payload returned across FFI boundary.
+    /// Boolean result payload.
     #[derive(Debug, Clone)]
     pub struct FfiBoolResult {
         pub success: bool,
@@ -53,108 +54,6 @@ pub mod ffi {
         pub success: bool,
         pub data: Vec<u8>,
         pub error_message: String,
-    }
-
-    extern "Rust" {
-        type FfiContext;
-
-        fn create_context(data_dir: &str) -> Box<FfiContext>;
-        fn core_version() -> String;
-        fn abi_version() -> u32;
-        fn harden_process() -> bool;
-        fn is_biometric_available() -> bool;
-
-        fn parse_otpauth(uri: &str) -> FfiStringResult;
-        fn decode_qr_rgba(width: u32, height: u32, rgba_bytes: &[u8]) -> FfiStringResult;
-        fn generate_password(options_json: &str) -> String;
-        fn password_strength(password: &str) -> FfiStringResult;
-
-        fn set_event_callback(self: &mut FfiContext, callback_ptr: usize, user_data_ptr: usize);
-
-        fn is_unlocked(self: &FfiContext) -> bool;
-
-        // Vault management
-        fn list_vaults(self: &FfiContext) -> FfiStringResult;
-        fn create_vault(self: &mut FfiContext, name: &str, password: &str) -> FfiStringResult;
-        fn unlock_vault(self: &mut FfiContext, vault_id: &str, password: &str) -> FfiBoolResult;
-        fn unlock_biometric(self: &mut FfiContext) -> FfiBoolResult;
-        fn lock_vault(self: &mut FfiContext) -> FfiBoolResult;
-        fn get_recovery_key(self: &FfiContext) -> FfiStringResult;
-        fn change_password(self: &mut FfiContext, old_pass: &str, new_pass: &str) -> FfiBoolResult;
-        fn rotate_recovery_key(self: &mut FfiContext, password: &str) -> FfiStringResult;
-        fn delete_vault(self: &mut FfiContext, vault_id: &str, password: &str) -> FfiBoolResult;
-        fn rename_vault(self: &mut FfiContext, vault_id: &str, new_name: &str) -> FfiBoolResult;
-        fn set_default_vault(self: &mut FfiContext, vault_id: &str) -> FfiBoolResult;
-        fn enable_biometric(self: &mut FfiContext, password: &str) -> FfiBoolResult;
-        fn disable_biometric(self: &mut FfiContext) -> FfiBoolResult;
-        fn report_idle(self: &mut FfiContext, idle_ms: u64);
-        fn reset_vault(self: &mut FfiContext) -> FfiBoolResult;
-
-        // Item management
-        fn list_items(self: &FfiContext, filter_json: &str) -> FfiStringResult;
-        fn get_item(self: &FfiContext, item_id: &str) -> FfiStringResult;
-        fn upsert_item(self: &mut FfiContext, item_json: &str) -> FfiStringResult;
-        fn trash_item(self: &mut FfiContext, item_id: &str) -> FfiBoolResult;
-        fn restore_item(self: &mut FfiContext, item_id: &str) -> FfiBoolResult;
-        fn purge_item(self: &mut FfiContext, item_id: &str) -> FfiBoolResult;
-        fn reveal_field(self: &FfiContext, item_id: &str, field_id: &str) -> FfiStringResult;
-
-        // Revision history
-        fn list_history(self: &FfiContext, item_id: &str) -> FfiStringResult;
-        fn restore_history(self: &mut FfiContext, item_id: &str, revision: i32) -> FfiBoolResult;
-
-        // Attachments
-        fn list_attachments(self: &FfiContext, item_id: &str) -> FfiStringResult;
-        fn add_attachment(self: &mut FfiContext, item_id: &str, src_path: &str) -> FfiStringResult;
-        fn export_attachment(
-            self: &FfiContext,
-            attachment_id: &str,
-            dst_path: &str,
-        ) -> FfiBoolResult;
-        fn delete_attachment(self: &mut FfiContext, attachment_id: &str) -> FfiBoolResult;
-
-        // TOTP
-        fn generate_totp(self: &FfiContext, item_id_or_secret: &str, unix_ts: u64)
-            -> FfiTotpResult;
-
-        // Import & Export
-        fn import_preview(
-            self: &FfiContext,
-            format: i32,
-            file_path: &str,
-            password: &str,
-        ) -> FfiStringResult;
-        fn import_execute(self: &mut FfiContext, preview_id: &str) -> FfiStringResult;
-        fn export_vault(
-            self: &FfiContext,
-            format: i32,
-            file_path: &str,
-            password: &str,
-        ) -> FfiBoolResult;
-
-        // SSH Agent
-        fn start_ssh_agent(self: &mut FfiContext) -> FfiBoolResult;
-        fn stop_ssh_agent(self: &mut FfiContext) -> FfiBoolResult;
-        fn ssh_agent_status(self: &FfiContext) -> FfiStringResult;
-        fn generate_ssh_key(
-            self: &mut FfiContext,
-            vault_id: &str,
-            title: &str,
-            comment: &str,
-        ) -> FfiStringResult;
-
-        // Browser Extension Bridge
-        fn start_bridge(self: &mut FfiContext) -> FfiBoolResult;
-        fn stop_bridge(self: &mut FfiContext) -> FfiBoolResult;
-        fn bridge_clients_list(self: &FfiContext) -> FfiStringResult;
-        fn native_host_install(self: &FfiContext) -> FfiBoolResult;
-
-        // Settings & Prompts
-        fn get_settings(self: &FfiContext) -> FfiStringResult;
-        fn save_settings(self: &mut FfiContext, settings_json: &str) -> FfiBoolResult;
-        fn fetch_favicon(self: &FfiContext, domain: &str) -> FfiFaviconResult;
-        fn prompt_respond(self: &mut FfiContext, request_id: &str, approved: bool)
-            -> FfiBoolResult;
     }
 }
 

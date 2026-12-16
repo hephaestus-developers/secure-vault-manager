@@ -15,6 +15,7 @@ members = [
     "crates/svm-core",
     "crates/svm-native-host",
     "crates/svm-cli",
+    "crates/svm-desktop",
 ]
 
 [workspace.package]

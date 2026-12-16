@@ -15,10 +15,8 @@ HOST_NAME="io.hephaestus.secure_vault_manager"
 HOST_BIN=""
 
 CANDIDATES=(
-    "${ROOT_DIR}/build/debug/core/svm-native-host"
-    "${ROOT_DIR}/build/release/core/svm-native-host"
-    "${ROOT_DIR}/core/target/debug/svm-native-host"
-    "${ROOT_DIR}/core/target/release/svm-native-host"
+    "${ROOT_DIR}/target/release/svm-native-host"
+    "${ROOT_DIR}/target/debug/svm-native-host"
 )
 
 for c in "${CANDIDATES[@]}"; do
