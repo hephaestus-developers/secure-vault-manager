@@ -5,7 +5,7 @@
 
 .DESCRIPTION
     1. Builds svm.exe, svm-cli.exe and svm-native-host.exe with Cargo (Release or Debug).
-    2. Gathers binaries, assets, and native messaging manifests into dist/secure-vault-manager-2026.11.0-windows-x64.
+    2. Gathers binaries, assets, and native messaging manifests into dist/secure-vault-manager-2026.12.0-windows-x64.
     3. Compiles Setup Executable (.exe) using Inno Setup.
     4. Compiles Windows Installer (.msi) using WiX Toolset.
     5. Compiles Portable ZIP archive.
@@ -30,7 +30,7 @@ $ErrorActionPreference = "Stop"
 
 $AppName = "secure-vault-manager"
 $PkgBaseName = "SecureVaultManager"
-$Version = "2026.11.0"
+$Version = "2026.12.0"
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $ProjectRoot = (Resolve-Path "$ScriptDir\..\..").Path
 $DistDir = Join-Path $ProjectRoot "dist"

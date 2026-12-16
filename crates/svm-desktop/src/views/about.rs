@@ -37,7 +37,7 @@ fn version_info() -> String {
     )
 }
 
-/// The release year, from the calendar version (`2026.11.0` → `2026`).
+/// The release year, from the calendar version (`2026.12.0` → `2026`).
 fn release_year() -> &'static str {
     env!("CARGO_PKG_VERSION")
         .split('.')

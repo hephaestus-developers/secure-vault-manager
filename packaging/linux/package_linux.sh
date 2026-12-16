@@ -13,7 +13,7 @@ PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 cd "$PROJECT_ROOT"
 
 APP_NAME="secure-vault-manager"
-VERSION="2026.11.0"
+VERSION="2026.12.0"
 ARCH="x86_64"
 DIST_DIR="$PROJECT_ROOT/dist"
 BUILD_MODE="release"
