@@ -41,6 +41,37 @@ mod tests {
     }
 
     #[test]
+    fn test_csv_passkey_export_and_import_roundtrip() {
+        let item = VaultItem {
+            id: "pk-1".to_string(),
+            title: "Google Passkey".to_string(),
+            category: Category::Passkey,
+            username: "alice@gmail.com".to_string(),
+            password: "pkcs8-private-key-base64".to_string(),
+            website_url: "https://accounts.google.com".to_string(),
+            has_passkey: true,
+            passkey_credential_id: "cred-id-b64url".to_string(),
+            passkey_rp_id: "google.com".to_string(),
+            passkey_algorithm: -7,
+            passkey_user_handle: "user-handle-b64url".to_string(),
+            passkey_sign_count: 12,
+            ..Default::default()
+        };
+
+        let bytes = export_items_to_bytes(TransferFormat::Csv, &[item], "").expect("export csv");
+        let imported = parse_import_bytes(TransferFormat::Csv, &bytes, "").expect("import csv");
+        assert_eq!(imported.len(), 1);
+        assert_eq!(imported[0].category, Category::Passkey);
+        assert!(imported[0].has_passkey);
+        assert_eq!(imported[0].passkey_rp_id, "google.com");
+        assert_eq!(imported[0].passkey_credential_id, "cred-id-b64url");
+        assert_eq!(imported[0].passkey_user_handle, "user-handle-b64url");
+        assert_eq!(imported[0].passkey_algorithm, -7);
+        assert_eq!(imported[0].passkey_sign_count, 12);
+        assert_eq!(imported[0].password, "pkcs8-private-key-base64");
+    }
+
+    #[test]
     fn test_encrypted_svm_backup_roundtrip() {
         let item = VaultItem {
             id: "test-2".to_string(),

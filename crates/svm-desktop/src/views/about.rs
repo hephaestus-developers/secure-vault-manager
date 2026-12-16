@@ -1,6 +1,5 @@
 //! About and Keyboard Shortcuts dialogs.
 
-use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{h_flex, v_flex, WindowExt as _};
 use gpui_kit::prelude::*;
 use gpui_kit::{div, px, App, FontWeight, SharedString, Window};
@@ -146,9 +145,7 @@ pub fn open_about(window: &mut Window, cx: &mut App) {
                                     )
                                     .child(
                                         div().flex_1().min_w_0().child(
-                                            Button::new("about-repo")
-                                                .link()
-                                                .label(REPOSITORY)
+                                            widgets::link_button("about-repo", REPOSITORY)
                                                 .on_click(|_, _, cx| cx.open_url(REPOSITORY)),
                                         ),
                                     ),
@@ -156,10 +153,7 @@ pub fn open_about(window: &mut Window, cx: &mut App) {
                     )
                     .child(
                         h_flex().justify_end().child(
-                            Button::new("about-close")
-                                .primary()
-                                .min_w(px(84.))
-                                .label(tr("Close"))
+                            widgets::primary_button("about-close", tr("Close"))
                                 .on_click(|_, window, cx| window.close_dialog(cx)),
                         ),
                     ),
@@ -213,9 +207,7 @@ pub fn open_shortcuts(window: &mut Window, cx: &mut App) {
                 }))
                 .child(
                     h_flex().justify_end().pt_3().child(
-                        Button::new("shortcuts-close")
-                            .primary()
-                            .label(tr("Close"))
+                        widgets::primary_button("shortcuts-close", tr("Close"))
                             .on_click(|_, window, cx| window.close_dialog(cx)),
                     ),
                 ),

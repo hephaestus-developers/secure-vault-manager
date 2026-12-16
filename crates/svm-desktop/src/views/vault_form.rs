@@ -1,6 +1,5 @@
 //! Create or edit a vault: name, description and icon (Qt NewVaultDialog).
 
-use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{h_flex, v_flex, WindowExt as _};
 use gpui_kit::prelude::*;
@@ -179,20 +178,19 @@ impl Render for VaultForm {
                     .justify_end()
                     .gap_2()
                     .child(
-                        Button::new("vault-cancel")
-                            .ghost()
-                            .label(tr("Cancel"))
+                        widgets::secondary_button("vault-cancel", tr("Cancel"))
                             .on_click(|_, window, cx| window.close_dialog(cx)),
                     )
                     .child(
-                        Button::new("vault-save")
-                            .primary()
-                            .label(if self.existing.is_some() {
+                        widgets::primary_button(
+                            "vault-save",
+                            if self.existing.is_some() {
                                 tr("Save Changes")
                             } else {
                                 tr("Create Vault")
-                            })
-                            .on_click(cx.listener(|this, _, window, cx| this.save(window, cx))),
+                            },
+                        )
+                        .on_click(cx.listener(|this, _, window, cx| this.save(window, cx))),
                     ),
             )
     }

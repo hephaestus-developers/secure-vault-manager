@@ -8,7 +8,6 @@ use futures::channel::mpsc::{unbounded, UnboundedReceiver, UnboundedSender};
 pub enum TrayCommand {
     Open,
     ToggleLock,
-    ToggleTheme,
     Quit,
 }
 
@@ -19,7 +18,6 @@ pub struct TrayLabels {
     pub open: String,
     pub lock: String,
     pub unlock: String,
-    pub toggle_theme: String,
     pub quit: String,
     pub locked: String,
     pub unlocked: String,
@@ -165,7 +163,6 @@ mod imp {
                     },
                     TrayCommand::ToggleLock,
                 ),
-                item(&self.labels.toggle_theme, TrayCommand::ToggleTheme),
                 ksni::MenuItem::Separator,
                 item(&self.labels.quit, TrayCommand::Quit),
             ]

@@ -454,8 +454,17 @@ impl Core {
         Ok(summary.get_i64_or("imported", 0).max(0) as usize)
     }
 
-    pub fn export(&self, format: ExchangeFormat, path: &str, password: &str) -> CoreResult<()> {
-        bool_result(self.lock().export_vault(format as i32, path, password))
+    pub fn export(
+        &self,
+        format: ExchangeFormat,
+        path: &str,
+        password: &str,
+        vault_ids: &[String],
+    ) -> CoreResult<()> {
+        bool_result(
+            self.lock()
+                .export_vault_filtered(format as i32, path, password, vault_ids),
+        )
     }
 
     // ── Background services ────────────────────────────────────────────

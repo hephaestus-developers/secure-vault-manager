@@ -1,12 +1,14 @@
 //! Settings & Preferences: General, Security, Vaults, Browser, SSH and Data
 //! pages, shown as a modal over the main window (like the Qt dialog).
 
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use std::rc::Rc;
+
+use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::switch::Switch;
-use gpui_kit::component::{h_flex, v_flex, Disableable as _, Sizable as _, WindowExt as _};
+use gpui_kit::component::{h_flex, v_flex, Disableable as _, WindowExt as _};
 use gpui_kit::prelude::*;
 use gpui_kit::{div, px, AnyElement, App, Context, Entity, SharedString, Subscription, Window};
-use svm_domain::JsonValue;
+use svm_domain::{JsonValue, VaultProfile};
 
 use crate::{
     core::{Core, ExchangeFormat},
@@ -61,17 +63,9 @@ const CLIPBOARD_CHOICES: [(i64, &str); 5] = [
     (0, "Never"),
 ];
 
-const IMPORT_FORMATS: [(ExchangeFormat, &str); 4] = [
-    (ExchangeFormat::BitwardenJson, "Bitwarden (JSON)"),
-    (ExchangeFormat::OnePassword, "1Password (1PUX)"),
-    (ExchangeFormat::KeePassXml, "KeePass (XML)"),
-    (ExchangeFormat::Csv, "CSV Spreadsheet"),
-];
-
 pub struct SettingsView {
     state: Entity<AppState>,
     tab: SettingsTab,
-    import_format: ExchangeFormat,
     socket_copied: bool,
     _subscriptions: Vec<Subscription>,
 }
@@ -83,7 +77,7 @@ impl SettingsView {
         window.open_dialog(cx, move |dialog, _, _| {
             dialog
                 .title(tr("Settings & Preferences"))
-                .w(px(820.))
+                .w(px(920.))
                 .child(view.clone())
         });
     }
@@ -107,7 +101,6 @@ impl SettingsView {
         Self {
             state,
             tab,
-            import_format: ExchangeFormat::BitwardenJson,
             socket_copied: false,
             _subscriptions: subscriptions,
         }
@@ -120,7 +113,7 @@ impl SettingsView {
     fn render_nav(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let p = *Palette::get(cx);
         v_flex()
-            .w(px(210.))
+            .w(px(230.))
             .flex_none()
             .gap_0p5()
             .pr_3()
@@ -173,8 +166,9 @@ impl SettingsView {
 
         let theme_choice = {
             let (a, b) = (state.clone(), state.clone());
-            choice(
+            widgets::choice_w(
                 "theme-choice",
+                px(215.),
                 vec![
                     ChoiceOption::new(tr("Dark Theme"), dark, move |_, cx| {
                         a.update(cx, |s, cx| s.set_dark_theme(true, cx))
@@ -200,7 +194,7 @@ impl SettingsView {
                 })
             })
             .collect();
-            choice("density-choice", options)
+            widgets::choice_w("density-choice", px(215.), options)
         };
         let language_choice = {
             let options = [
@@ -386,20 +380,16 @@ impl SettingsView {
                     .child(setting_row(
                         tr("Master Password"),
                         tr("Change the password that encrypts your vaults."),
-                        Button::new("change-password")
-                            .outline()
-                            .small()
-                            .label(tr("Change Master Password..."))
+                        widgets::input_action_button("change-password", tr("Change Master Password..."))
+                            .w(px(215.))
                             .on_click(move |_, window, cx| change_password(core.clone(), window, cx)),
                         cx,
                     ))
                     .child(setting_row(
                         tr("Emergency Recovery Key"),
                         tr("Generate a new recovery key; the old one stops working."),
-                        Button::new("rotate-key")
-                            .outline()
-                            .small()
-                            .label(tr("Regenerate Key..."))
+                        widgets::input_action_button("rotate-key", tr("Regenerate Key..."))
+                            .w(px(215.))
                             .on_click(move |_, window, cx| rotate_recovery_key(core2.clone(), window, cx)),
                         cx,
                     )),
@@ -455,47 +445,47 @@ impl SettingsView {
                             .child(tr("Default"))
                             .into_any_element()
                     } else {
-                        Button::new(SharedString::from(format!("default-{id}")))
-                            .ghost()
-                            .xsmall()
-                            .label(tr("Set Default"))
-                            .on_click(move |_, window, cx| {
-                                let id = id.clone();
-                                let result = state.update(cx, |s, cx| {
-                                    s.update_vaults(|core| core.set_default_vault(&id), cx)
-                                });
-                                if let Err(err) = result {
-                                    window.push_notification(err, cx);
-                                }
-                            })
-                            .into_any_element()
+                        widgets::input_action_button(
+                            SharedString::from(format!("default-{id}")),
+                            tr("Set Default"),
+                        )
+                        .on_click(move |_, window, cx| {
+                            let id = id.clone();
+                            let result = state.update(cx, |s, cx| {
+                                s.update_vaults(|core| core.set_default_vault(&id), cx)
+                            });
+                            if let Err(err) = result {
+                                window.push_notification(err, cx);
+                            }
+                        })
+                        .into_any_element()
                     })
                     .child(
-                        Button::new(SharedString::from(format!("edit-{}", vault.id)))
-                            .ghost()
-                            .xsmall()
-                            .label(tr("Edit"))
-                            .on_click(move |_, window, cx| {
-                                vault_form::open(
-                                    edit_state.clone(),
-                                    Some(edit_vault.clone()),
-                                    window,
-                                    cx,
-                                )
-                            }),
+                        widgets::input_action_button(
+                            SharedString::from(format!("edit-{}", vault.id)),
+                            tr("Edit"),
+                        )
+                        .on_click(move |_, window, cx| {
+                            vault_form::open(
+                                edit_state.clone(),
+                                Some(edit_vault.clone()),
+                                window,
+                                cx,
+                            )
+                        }),
                     )
                     .when(!vault.is_default || only_vault, |el| {
                         el.child(
-                            Button::new(SharedString::from(format!("delete-{}", vault.id)))
-                                .ghost()
-                                .xsmall()
-                                .icon(widgets::button_icon("trash"))
-                                .tooltip(if only_vault {
+                            widgets::outlined_icon_button(
+                                SharedString::from(format!("delete-{}", vault.id)),
+                                "trash",
+                                if only_vault {
                                     tr("Delete this vault and reset application to setup wizard")
                                 } else {
                                     tr("Permanently delete selected vault")
-                                })
-                                .on_click(move |_, window, cx| {
+                                },
+                            )
+                            .on_click(move |_, window, cx| {
                                     delete_vault_dialog(
                                         delete_state.clone(),
                                         delete_vault.clone(),
@@ -516,22 +506,23 @@ impl SettingsView {
                 widgets::section_card(tr("Active Vaults"), cx)
                     .child(
                         h_flex()
+                            .items_center()
                             .gap_3()
                             .child(
                                 div()
                                     .flex_1()
+                                    .min_w_0()
                                     .text_sm()
                                     .text_color(p.muted_foreground)
                                     .child(tr("Manage your isolated cryptographic vaults and default locations.")),
                             )
                             .child(
-                                Button::new("new-vault")
-                                    .primary()
-                                    .small()
-                                    .label(tr("New Vault..."))
-                                    .on_click(move |_, window, cx| {
-                                        vault_form::open(new_state.clone(), None, window, cx)
-                                    }),
+                                div().flex_none().child(
+                                    widgets::primary_button("new-vault", tr("New Vault..."))
+                                        .on_click(move |_, window, cx| {
+                                            vault_form::open(new_state.clone(), None, window, cx)
+                                        }),
+                                ),
                             ),
                     )
                     .child(list),
@@ -622,11 +613,11 @@ impl SettingsView {
                     .child(div().text_xs().text_color(badge_color).child(badge))
                     .when(browser.supported && !connected && !store.is_empty(), |el| {
                         el.child(
-                            Button::new(SharedString::from(format!("install-{}", browser.id)))
-                                .outline()
-                                .xsmall()
-                                .label(tr("Install Extension"))
-                                .on_click(move |_, _, cx| cx.open_url(store)),
+                            widgets::input_action_button(
+                                SharedString::from(format!("install-{}", browser.id)),
+                                tr("Install Extension"),
+                            )
+                            .on_click(move |_, _, cx| cx.open_url(store)),
                         )
                     }),
             );
@@ -711,11 +702,11 @@ impl SettingsView {
                     .child(setting_row(
                         tr("SSH Auth Socket"),
                         socket.clone(),
-                        Button::new("copy-socket")
-                            .outline()
-                            .small()
-                            .label(if self.socket_copied { tr("Copied!") } else { tr("Copy Path") })
-                            .on_click(cx.listener(move |this, _, _, cx| {
+                        widgets::input_action_button(
+                            "copy-socket",
+                            if self.socket_copied { tr("Copied!") } else { tr("Copy Path") },
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
                                 cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(
                                     copy_socket.to_string(),
                                 ));
@@ -767,24 +758,9 @@ impl SettingsView {
 
     fn render_data(&self, cx: &mut Context<Self>) -> AnyElement {
         let auto_purge = self.state.read(cx).setting_bool("auto_empty_trash", true);
-        let format_choice = {
-            let options = IMPORT_FORMATS
-                .iter()
-                .map(|(format, label)| {
-                    let format = *format;
-                    let view = cx.entity().downgrade();
-                    ChoiceOption::new(*label, format == self.import_format, move |_, cx| {
-                        let _ = view.update(cx, |this, cx| {
-                            this.import_format = format;
-                            cx.notify();
-                        });
-                    })
-                })
-                .collect();
-            choice("import-format", options)
-        };
-        let import_format = self.import_format;
         let (core1, core2, core3) = (self.core(cx), self.core(cx), self.core(cx));
+        let export_enc_state = self.state.clone();
+        let export_plain_state = self.state.clone();
         let trash_state = self.state.clone();
         let reset_state = self.state.clone();
 
@@ -792,19 +768,12 @@ impl SettingsView {
             .gap_4()
             .child(widgets::section_card(tr("Import Data"), cx).child(setting_row(
                 tr("Import from Password Managers"),
-                tr("Import logins, secure notes, credit cards, and SSH keys from other applications."),
-                h_flex()
-                    .gap_2()
-                    .child(format_choice)
-                    .child(
-                        Button::new("import")
-                            .primary()
-                            .small()
-                            .label(tr("Select File & Import..."))
-                            .on_click(move |_, window, cx| {
-                                import_file(core1.clone(), import_format, window, cx)
-                            }),
-                    ),
+                tr("Import logins, secure notes, credit cards, and SSH keys from other applications (.svm, .json, .1pux, .xml, .csv)."),
+                widgets::primary_button("import", tr("Select File & Import..."))
+                    .w(px(215.))
+                    .on_click(move |_, window, cx| {
+                        import_file(core1.clone(), window, cx)
+                    }),
                 cx,
             )))
             .child(
@@ -812,21 +781,27 @@ impl SettingsView {
                     .child(setting_row(
                         tr("Encrypted Backup (Recommended)"),
                         tr("Export your vault encrypted with your master key. Safe to store on external drives or cloud backups."),
-                        Button::new("export-encrypted")
-                            .outline()
-                            .small()
-                            .label(tr("Export Encrypted Backup..."))
-                            .on_click(move |_, window, cx| export_encrypted(core2.clone(), window, cx)),
+                        widgets::input_action_button("export-encrypted", tr("Export Encrypted Backup..."))
+                            .w(px(215.))
+                            .on_click(move |_, window, cx| {
+                                let core = core2.clone();
+                                select_export_vaults(&export_enc_state, window, cx, move |ids, window, cx| {
+                                    export_encrypted(core.clone(), ids, window, cx);
+                                });
+                            }),
                         cx,
                     ))
                     .child(setting_row(
                         tr("Unencrypted Export"),
                         tr("Export plaintext CSV/JSON. Warning: Anyone who gains access to this file can read your secrets."),
-                        Button::new("export-plain")
-                            .outline()
-                            .small()
-                            .label(tr("Export Plaintext..."))
-                            .on_click(move |_, window, cx| export_plain(core3.clone(), window, cx)),
+                        widgets::input_action_button("export-plain", tr("Export Plaintext..."))
+                            .w(px(215.))
+                            .on_click(move |_, window, cx| {
+                                let core = core3.clone();
+                                select_export_vaults(&export_plain_state, window, cx, move |ids, window, cx| {
+                                    export_plain(core.clone(), ids, window, cx);
+                                });
+                            }),
                         cx,
                     )),
             )
@@ -841,10 +816,7 @@ impl SettingsView {
                     .child(setting_row(
                         tr("Manual Trash Clean"),
                         tr("Immediately empty all discarded credentials across your vaults."),
-                        Button::new("empty-trash")
-                            .outline()
-                            .small()
-                            .label(tr("Empty Trash Now"))
+                        widgets::input_action_button("empty-trash", tr("Empty Trash Now"))
                             .on_click(move |_, window, cx| {
                                 empty_trash(trash_state.clone(), window, cx)
                             }),
@@ -854,10 +826,7 @@ impl SettingsView {
             .child(widgets::section_card(tr("Danger Zone"), cx).child(setting_row(
                 tr("Reset All Data & Return to Setup"),
                 tr("Permanently erase all vaults, secrets, and master passwords. Restores the application to its initial onboarding state."),
-                Button::new("factory-reset")
-                    .danger()
-                    .small()
-                    .label(tr("Factory Reset..."))
+                widgets::danger_button("factory-reset", tr("Factory Reset..."))
                     .on_click(move |_, window, cx| factory_reset(reset_state.clone(), window, cx)),
                 cx,
             )))
@@ -876,7 +845,7 @@ impl Render for SettingsView {
             SettingsTab::Data => self.render_data(cx),
         };
         h_flex()
-            .h(px(480.))
+            .h(px(520.))
             .items_start()
             .gap_4()
             .child(self.render_nav(cx))
@@ -888,7 +857,7 @@ impl Render for SettingsView {
                     .h_full()
                     .overflow_y_scroll()
                     .pr_2()
-                    .child(page),
+                    .child(div().w_full().min_w_0().child(page)),
             )
     }
 }
@@ -1052,7 +1021,7 @@ fn documents_dir() -> std::path::PathBuf {
     }
 }
 
-fn import_file(core: Core, format: ExchangeFormat, window: &mut Window, cx: &mut App) {
+fn import_file(core: Core, window: &mut Window, cx: &mut App) {
     let paths = cx.prompt_for_paths(gpui_kit::PathPromptOptions {
         files: true,
         directories: false,
@@ -1069,7 +1038,15 @@ fn import_file(core: Core, format: ExchangeFormat, window: &mut Window, cx: &mut
             };
             let path_str = path.to_string_lossy().to_string();
             let lower = path_str.to_lowercase();
-            let format = if lower.ends_with(".svm") {
+            let is_svm_magic = std::fs::File::open(&path)
+                .and_then(|mut f| {
+                    use std::io::Read as _;
+                    let mut buf = [0u8; 4];
+                    f.read_exact(&mut buf)?;
+                    Ok(&buf == b"SVMB" || &buf == b"SVB2")
+                })
+                .unwrap_or(false);
+            let format = if is_svm_magic || lower.ends_with(".svm") {
                 ExchangeFormat::Svm
             } else if lower.ends_with(".1pux") {
                 ExchangeFormat::OnePassword
@@ -1078,7 +1055,7 @@ fn import_file(core: Core, format: ExchangeFormat, window: &mut Window, cx: &mut
             } else if lower.ends_with(".csv") {
                 ExchangeFormat::Csv
             } else {
-                format
+                ExchangeFormat::BitwardenJson
             };
             let _ = cx.update(move |window, cx| {
                 let done = |count: String, window: &mut Window, cx: &mut App| {
@@ -1130,7 +1107,127 @@ fn import_file(core: Core, format: ExchangeFormat, window: &mut Window, cx: &mut
         .detach();
 }
 
-fn export_encrypted(core: Core, window: &mut Window, cx: &mut App) {
+type OnVaultsSelected = Rc<dyn Fn(Vec<String>, &mut Window, &mut App)>;
+
+struct ExportVaultPicker {
+    vaults: Vec<VaultProfile>,
+    selected: Vec<bool>,
+    on_confirm: OnVaultsSelected,
+}
+
+impl Render for ExportVaultPicker {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = *Palette::get(cx);
+        let all_selected = self.selected.iter().all(|&v| v);
+        let any_selected = self.selected.iter().any(|&v| v);
+
+        v_flex()
+            .gap_3()
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(p.muted_foreground)
+                    .child(tr("Choose which vaults to include in the exported file:")),
+            )
+            .child(
+                Checkbox::new("export-select-all")
+                    .checked(all_selected)
+                    .label(tr("Select All Vaults"))
+                    .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                        this.selected.fill(*checked);
+                        cx.notify();
+                    })),
+            )
+            .child(
+                div()
+                    .id("export-vault-list")
+                    .max_h(px(240.))
+                    .overflow_y_scroll()
+                    .child(v_flex().gap_2().children(self.vaults.iter().enumerate().map(
+                        |(ix, vault)| {
+                            let checked = self.selected.get(ix).copied().unwrap_or(false);
+                            h_flex()
+                                .gap_2()
+                                .items_center()
+                                .p_2()
+                                .rounded(px(6.))
+                                .border_1()
+                                .border_color(p.border)
+                                .bg(p.field)
+                                .child(
+                                    Checkbox::new(("export-vault", ix))
+                                        .checked(checked)
+                                        .label(vault.name.clone())
+                                        .on_click(cx.listener(
+                                            move |this, next: &bool, _, cx| {
+                                                if let Some(slot) = this.selected.get_mut(ix) {
+                                                    *slot = *next;
+                                                }
+                                                cx.notify();
+                                            },
+                                        )),
+                                )
+                        },
+                    ))),
+            )
+            .child(
+                h_flex()
+                    .justify_end()
+                    .gap_2()
+                    .pt_1()
+                    .child(
+                        widgets::secondary_button("export-vaults-cancel", tr("Cancel"))
+                            .on_click(|_, window, cx| window.close_dialog(cx)),
+                    )
+                    .child(
+                        widgets::primary_button("export-vaults-next", tr("Continue"))
+                            .disabled(!any_selected)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                let ids: Vec<String> = this
+                                    .vaults
+                                    .iter()
+                                    .zip(this.selected.iter())
+                                    .filter(|&(_, &on)| on)
+                                    .map(|(v, _)| v.id.clone())
+                                    .collect();
+                                window.close_dialog(cx);
+                                (this.on_confirm)(ids, window, cx);
+                            })),
+                    ),
+            )
+    }
+}
+
+fn select_export_vaults(
+    state: &Entity<AppState>,
+    window: &mut Window,
+    cx: &mut App,
+    on_confirm: impl Fn(Vec<String>, &mut Window, &mut App) + 'static,
+) {
+    let vaults = state.read(cx).vaults.clone();
+    if vaults.len() <= 1 {
+        on_confirm(Vec::new(), window, cx);
+        return;
+    }
+    let picker = cx.new(|_| ExportVaultPicker {
+        selected: vec![true; vaults.len()],
+        vaults,
+        on_confirm: Rc::new(on_confirm),
+    });
+    window.open_dialog(cx, move |dialog, _, _| {
+        dialog
+            .title(tr("Select Vaults to Export"))
+            .w(px(440.))
+            .child(picker.clone())
+    });
+}
+
+fn export_encrypted(
+    core: Core,
+    vault_ids: Vec<String>,
+    window: &mut Window,
+    cx: &mut App,
+) {
     let target = cx.prompt_for_new_path(&documents_dir(), Some("svm_backup.svm"));
     window
         .spawn(cx, async move |cx| {
@@ -1153,7 +1250,7 @@ fn export_encrypted(core: Core, window: &mut Window, cx: &mut App) {
                         }
                     })
                     .job(move |v| {
-                        core.export(ExchangeFormat::Svm, &path, &v[0])
+                        core.export(ExchangeFormat::Svm, &path, &v[0], &vault_ids)
                             .map(|_| String::new())
                     })
                     .on_done(|_, window, cx| {
@@ -1168,13 +1265,14 @@ fn export_encrypted(core: Core, window: &mut Window, cx: &mut App) {
         .detach();
 }
 
-fn export_plain(core: Core, window: &mut Window, cx: &mut App) {
+fn export_plain(core: Core, vault_ids: Vec<String>, window: &mut Window, cx: &mut App) {
     dialogs::ask(window, cx, dialogs::Question { title: tr("Security Risk Warning"), message: tr("You are about to export your entire password vault in PLAINTEXT format.\nAnyone who accesses this file will be able to read your passwords, cards, and keys.\n\nAre you sure you want to proceed?"), ok: tr("Export Anyway"), cancel: tr("Cancel"), danger: true }, move |yes, window, cx| {
             if !yes {
                 return;
             }
             let target = cx.prompt_for_new_path(&documents_dir(), Some("svm_export.csv"));
             let core = core.clone();
+            let vault_ids = vault_ids.clone();
             window.spawn(cx, async move |cx| {
                 let Ok(Ok(Some(path))) = target.await else {
                     return;
@@ -1186,7 +1284,7 @@ fn export_plain(core: Core, window: &mut Window, cx: &mut App) {
                     ExchangeFormat::Csv
                 };
                 let result = cx
-                    .background_spawn(async move { core.export(format, &path_str, "") })
+                    .background_spawn(async move { core.export(format, &path_str, "", &vault_ids) })
                     .await;
                 let _ = cx.update(move |window, cx| match result {
                     Ok(()) => window.push_notification(tr("Plaintext file exported successfully."), cx),

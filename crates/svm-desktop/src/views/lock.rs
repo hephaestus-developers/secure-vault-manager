@@ -1,7 +1,6 @@
 //! Lock screen: unlock with the master password or biometrics, or recover
 //! access with the emergency recovery key and a new master password.
 
-use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::Disableable as _;
 use gpui_kit::prelude::*;
@@ -304,42 +303,51 @@ impl Render for LockScreen {
                         div()
                             .flex()
                             .gap_2()
-                            .child(
-                                Button::new("unlock")
-                                    .primary()
-                                    .flex_1()
-                                    .label(if self.recovery_mode {
-                                        tr("Restore & Unlock Vault")
-                                    } else {
-                                        tr("Unlock Vault")
-                                    })
-                                    .loading(self.busy)
-                                    .on_click(
-                                        cx.listener(|this, _, window, cx| this.submit(window, cx)),
-                                    ),
-                            )
                             .when(biometric && !self.recovery_mode, |el| {
                                 el.child(
-                                    Button::new("unlock-biometric")
-                                        .outline()
+                                    div().flex_1().min_w_0().child(
+                                        widgets::secondary_button(
+                                            "unlock-biometric",
+                                            tr("Biometrics"),
+                                        )
+                                        .w_full()
                                         .icon(widgets::button_icon("shield_check"))
                                         .tooltip(tr("Unlock with Biometrics (Touch / Face ID)"))
                                         .disabled(self.busy)
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.unlock_biometric(window, cx)
                                         })),
+                                    ),
                                 )
-                            }),
+                            })
+                            .child(
+                                div().flex_1().min_w_0().child(
+                                    widgets::primary_button(
+                                        "unlock",
+                                        if self.recovery_mode {
+                                            tr("Restore & Unlock Vault")
+                                        } else {
+                                            tr("Unlock Vault")
+                                        },
+                                    )
+                                    .w_full()
+                                    .loading(self.busy)
+                                    .on_click(
+                                        cx.listener(|this, _, window, cx| this.submit(window, cx)),
+                                    ),
+                                ),
+                            ),
                     )
                     .child(
                         div().flex().justify_center().child(
-                            Button::new("toggle-recovery")
-                                .link()
-                                .label(if self.recovery_mode {
+                            widgets::link_button(
+                                "toggle-recovery",
+                                if self.recovery_mode {
                                     tr("Back")
                                 } else {
                                     tr("Forgot password? Use Recovery Key")
-                                })
+                                },
+                            )
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.toggle_recovery(window, cx)
                                 })),

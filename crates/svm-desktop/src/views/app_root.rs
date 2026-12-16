@@ -4,9 +4,8 @@
 //! Screens are built when entered and dropped when left, so locking discards
 //! the workspace and every decrypted value its views held.
 
-use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::DropdownMenu as _;
-use gpui_kit::component::{h_flex, Sizable as _, TitleBar};
+use gpui_kit::component::{h_flex, TitleBar};
 use gpui_kit::prelude::*;
 use gpui_kit::{div, px, AnyView, App, Context, Entity, SharedString, Window};
 
@@ -22,7 +21,7 @@ use crate::{
     i18n::{language, tr, tr_args, Language},
     state::{AppState, Screen},
     theme::Palette,
-    widgets, LockVault, NewItem, OpenSettings, Quit, ShowShortcuts, ToggleTheme,
+    widgets, LockVault, NewItem, OpenSettings, Quit, ShowShortcuts, ToggleSidebar, ToggleTheme,
 };
 
 pub struct AppRoot {
@@ -103,10 +102,7 @@ impl AppRoot {
 
         let vault_menu = {
             let state = state.clone();
-            Button::new("menu-vault")
-                .ghost()
-                .small()
-                .label(tr("Vault"))
+            widgets::menu_button("menu-vault", tr("Vault"))
                 .dropdown_menu(move |menu, _, _| {
                     menu.min_w(px(230.))
                         .item(
@@ -153,10 +149,7 @@ impl AppRoot {
 
         let item_menu = {
             let state = state.clone();
-            Button::new("menu-item")
-                .ghost()
-                .small()
-                .label(tr("Item"))
+            widgets::menu_button("menu-item", tr("Item"))
                 .dropdown_menu(move |menu, _, _| {
                     let s = state.clone();
                     menu.min_w(px(240.))
@@ -182,15 +175,24 @@ impl AppRoot {
 
         let view_menu = {
             let state = state.clone();
-            Button::new("menu-view")
-                .ghost()
-                .small()
-                .label(tr("View"))
+            widgets::menu_button("menu-view", tr("View"))
                 .dropdown_menu(move |menu, _, _| {
                     let s_theme = state.clone();
                     let s_lang = state.clone();
-                    menu.min_w(px(230.))
-                        .item(
+                    let mut menu = menu.min_w(px(230.));
+                    if unlocked {
+                        menu = menu
+                            .item(
+                                widgets::menu_item(tr("Toggle Sidebar"))
+                                    .icon(widgets::button_icon("sidebar_collapse"))
+                                    .action(Box::new(ToggleSidebar))
+                                    .on_click(|_, window, cx| {
+                                        window.dispatch_action(Box::new(ToggleSidebar), cx);
+                                    }),
+                            )
+                            .separator();
+                    }
+                    menu.item(
                             widgets::menu_item(if dark {
                                 tr("Switch to Light Theme")
                             } else {
@@ -219,10 +221,7 @@ impl AppRoot {
                 })
         };
 
-        let help_menu = Button::new("menu-help")
-            .ghost()
-            .small()
-            .label(tr("Help"))
+        let help_menu = widgets::menu_button("menu-help", tr("Help"))
             .dropdown_menu(|menu, _, _| {
                 menu.min_w(px(230.))
                     .item(
@@ -273,6 +272,11 @@ impl AppRoot {
         let dark = p.dark;
         let screen = self.state.read(cx).screen();
         let unlocked = screen == Screen::Main;
+        let current_lang = language();
+        let next_language = match current_lang {
+            Language::English => Language::Vietnamese,
+            Language::Vietnamese => Language::English,
+        };
         let title: SharedString = match screen {
             Screen::Onboarding => tr("Setup - Secure Vault Manager"),
             Screen::Locked => tr("Locked - Secure Vault Manager"),
@@ -312,29 +316,47 @@ impl AppRoot {
                         .items_center()
                         .gap_1()
                         .child(
-                            Button::new("titlebar-theme")
-                                .ghost()
-                                .small()
-                                .icon(widgets::button_icon("theme_toggle"))
-                                .tooltip(if dark {
+                            widgets::menu_button(
+                                "titlebar-language",
+                                match current_lang {
+                                    Language::English => "EN",
+                                    Language::Vietnamese => "VI",
+                                },
+                            )
+                            .tooltip(if next_language == Language::Vietnamese {
+                                tr("Switch to Vietnamese")
+                            } else {
+                                tr("Switch to English")
+                            })
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.state
+                                    .update(cx, |s, cx| s.set_language(next_language, cx));
+                            })),
+                        )
+                        .child(
+                            widgets::icon_button(
+                                "titlebar-theme",
+                                "theme_toggle",
+                                if dark {
                                     tr("Switch to Light theme (Ctrl+T)")
                                 } else {
                                     tr("Switch to Dark theme (Ctrl+T)")
-                                })
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.state.update(cx, |s, cx| s.set_dark_theme(!dark, cx));
-                                })),
+                                },
+                            )
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.state.update(cx, |s, cx| s.set_dark_theme(!dark, cx));
+                            })),
                         )
                         .when(unlocked, |el| {
                             el.child(
-                                Button::new("titlebar-settings")
-                                    .ghost()
-                                    .small()
-                                    .icon(widgets::button_icon("category_settings"))
-                                    .tooltip(tr("Settings (Ctrl+,)"))
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.open_settings(SettingsTab::General, window, cx)
-                                    })),
+                                widgets::icon_button(
+                                    "titlebar-settings",
+                                    "category_settings",
+                                    tr("Settings (Ctrl+,)"),
+                                )
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.open_settings(SettingsTab::General, window, cx)
+                                })),
                             )
                         }),
                 ),

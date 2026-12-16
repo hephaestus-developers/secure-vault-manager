@@ -6,10 +6,10 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
 use gpui_kit::component::menu::DropdownMenu as _;
-use gpui_kit::component::{h_flex, v_flex, Side, Sizable as _, WindowExt as _};
+use gpui_kit::component::{h_flex, v_flex, Side, WindowExt as _};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     div, px, relative, AnyElement, App, Context, Entity, EventEmitter, FontWeight, Hsla,
@@ -751,15 +751,11 @@ impl ItemDetail {
                 )
                 .when(spec.concealed, |el| {
                     el.child(
-                        Button::new(SharedString::from(format!("reveal-{row_id}")))
-                            .ghost()
-                            .xsmall()
-                            .icon(widgets::button_icon(if revealed {
-                                "eye_off"
-                            } else {
-                                "eye"
-                            }))
-                            .tooltip(if revealed { tr("Hide") } else { tr("Reveal") })
+                        widgets::row_icon_button(
+                            SharedString::from(format!("reveal-{row_id}")),
+                            if revealed { "eye_off" } else { "eye" },
+                            if revealed { tr("Hide") } else { tr("Reveal") },
+                        )
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 if !this.revealed.remove(&field) {
                                     this.revealed.insert(field);
@@ -772,22 +768,22 @@ impl ItemDetail {
                 .when(is_url, |el| {
                     let url = value.clone();
                     el.child(
-                        Button::new(SharedString::from(format!("open-{row_id}")))
-                            .ghost()
-                            .xsmall()
-                            .icon(widgets::button_icon("external_link"))
-                            .tooltip(tr("Open Website"))
+                        widgets::row_icon_button(
+                            SharedString::from(format!("open-{row_id}")),
+                            "external_link",
+                            tr("Open Website"),
+                        )
                             .on_click(move |_, _, cx| cx.open_url(&url)),
                     )
                 })
                 .when(!spec.read_only || spec.mono, |el| {
                     let sensitive = spec.concealed;
                     el.child(
-                        Button::new(SharedString::from(format!("copy-{row_id}")))
-                            .ghost()
-                            .xsmall()
-                            .icon(widgets::button_icon("copy"))
-                            .tooltip(tr("Copy"))
+                        widgets::row_icon_button(
+                            SharedString::from(format!("copy-{row_id}")),
+                            "copy",
+                            tr("Copy"),
+                        )
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.copy(value.clone(), sensitive, window, cx)
                             })),
@@ -840,11 +836,7 @@ impl ItemDetail {
                                     .child(format!("{remaining}s")),
                             )
                             .child(
-                                Button::new("copy-totp")
-                                    .ghost()
-                                    .xsmall()
-                                    .icon(widgets::button_icon("copy"))
-                                    .tooltip(tr("Copy 2FA Code"))
+                                widgets::row_icon_button("copy-totp", "copy", tr("Copy 2FA Code"))
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         this.copy(code.clone(), true, window, cx)
                                     })),
@@ -877,6 +869,34 @@ impl ItemDetail {
             .into_any_element()
     }
 
+    fn render_logo(
+        &self,
+        category: Category,
+        website_url: &str,
+        tone: gpui_kit::Hsla,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let favicon = self.state.read(cx).favicon(website_url);
+        if favicon.is_none() && !website_url.trim().is_empty() {
+            let state = self.state.clone();
+            let url = website_url.to_string();
+            cx.defer(move |cx| state.update(cx, |s, cx| s.request_favicons(vec![url], cx)));
+        }
+        div()
+            .size(px(56.))
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(12.))
+            .bg(tone.opacity(0.14))
+            .child(match favicon {
+                Some(image) => gpui_kit::img(image).size(px(30.)).into_any_element(),
+                None => widgets::icon(fields::category_icon(category), px(28.), tone)
+                    .into_any_element(),
+            })
+    }
+
     fn render_view(&self, item: &VaultItem, cx: &mut Context<Self>) -> AnyElement {
         let p = *Palette::get(cx);
         let tone = p.categories[fields::category_tone(item.category)];
@@ -887,123 +907,102 @@ impl ItemDetail {
             .items_start()
             .gap_3()
             .child(
-                div()
-                    .size(px(44.))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(10.))
-                    .bg(tone.opacity(0.14))
-                    .child(widgets::icon(
-                        fields::category_icon(item.category),
-                        px(22.),
-                        tone,
-                    )),
-            )
-            .child(
-                v_flex()
+                h_flex()
                     .flex_1()
-                    .min_w(px(180.))
-                    .gap_1()
+                    .min_w(px(220.))
+                    .items_center()
+                    .gap_3()
+                    .child(self.render_logo(item.category, &item.website_url, tone, cx))
                     .child(
-                        div()
-                            .text_xl()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .truncate()
-                            .child(item.title.clone()),
-                    )
-                    .child(
-                        h_flex()
-                            .flex_wrap()
-                            .gap_2()
-                            .items_center()
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap_1()
                             .child(
                                 div()
-                                    .px_2()
-                                    .py_0p5()
-                                    .rounded(px(4.))
-                                    .bg(p.info_bg)
-                                    .text_color(p.info)
-                                    .text_xs()
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .child(tr(fields::category_label(item.category))),
+                                    .text_xl()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .truncate()
+                                    .child(item.title.clone()),
                             )
-                            .when(!updated.is_empty(), |el| {
-                                el.child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(p.muted_foreground)
-                                        .child(tr_args("Last modified: %1", &[&updated])),
-                                )
-                            }),
+                            .child(
+                                h_flex()
+                                    .flex_wrap()
+                                    .gap_2()
+                                    .items_center()
+                                    .child(
+                                        div()
+                                            .px_2()
+                                            .py_0p5()
+                                            .rounded(px(4.))
+                                            .bg(p.info_bg)
+                                            .text_color(p.info)
+                                            .text_xs()
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .child(tr(fields::category_label(item.category))),
+                                    )
+                                    .when(!updated.is_empty(), |el| {
+                                        el.child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(p.muted_foreground)
+                                                .child(tr_args("Last modified: %1", &[&updated])),
+                                        )
+                                    }),
+                            ),
                     ),
             )
             .child(if item.trashed {
                 h_flex()
-                    .gap_1()
+                    .gap_2()
                     .child(
-                        Button::new("restore")
-                            .outline()
-                            .small()
-                            .label(tr("Restore"))
+                        widgets::secondary_button("restore", tr("Restore"))
                             .on_click(cx.listener(|this, _, _, cx| this.trash(cx))),
                     )
                     .child(
-                        Button::new("purge")
-                            .danger()
-                            .small()
-                            .label(if self.confirm_purge {
+                        widgets::danger_button(
+                            "purge",
+                            if self.confirm_purge {
                                 tr("Confirm Delete")
                             } else {
                                 tr("Delete Permanently")
-                            })
-                            .on_click(cx.listener(|this, _, _, cx| this.purge(cx))),
+                            },
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| this.purge(cx))),
                     )
                     .into_any_element()
             } else {
                 h_flex()
-                    .gap_1()
+                    .gap_2()
                     .child(
-                        Button::new("favorite")
-                            .ghost()
-                            .small()
-                            .icon(widgets::button_icon(if item.favorite {
-                                "star_filled"
-                            } else {
-                                "star"
-                            }))
-                            .tooltip(if item.favorite {
+                        widgets::outlined_icon_button(
+                            "favorite",
+                            if item.favorite { "star_filled" } else { "star" },
+                            if item.favorite {
                                 tr("Remove from Favorites")
                             } else {
                                 tr("Add to Favorites")
-                            })
-                            .on_click(cx.listener(|this, _, _, cx| this.toggle_favorite(cx))),
+                            },
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| this.toggle_favorite(cx))),
                     )
                     .child(
-                        Button::new("history")
-                            .ghost()
-                            .small()
-                            .icon(widgets::button_icon("sort_time"))
-                            .tooltip(tr("Revision History..."))
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.open_history(window, cx)),
-                            ),
+                        widgets::outlined_icon_button(
+                            "history",
+                            "sort_time",
+                            tr("Revision History..."),
+                        )
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.open_history(window, cx)),
+                        ),
                     )
                     .child(
-                        Button::new("edit")
-                            .outline()
-                            .small()
+                        widgets::primary_button("edit", tr("Edit"))
                             .icon(widgets::button_icon("edit"))
-                            .label(tr("Edit"))
                             .on_click(cx.listener(|this, _, window, cx| this.edit(window, cx))),
                     )
                     .child(
-                        Button::new("trash")
-                            .ghost()
-                            .small()
-                            .icon(widgets::button_icon("trash"))
-                            .tooltip(tr("Move to Trash"))
+                        widgets::outlined_icon_button("trash", "trash", tr("Move to Trash"))
                             .on_click(cx.listener(|this, _, _, cx| this.trash(cx))),
                     )
                     .into_any_element()
@@ -1065,11 +1064,7 @@ impl ItemDetail {
                         }))
                         .when(!notes_empty, |el| {
                             el.child(
-                                Button::new("copy-notes")
-                                    .ghost()
-                                    .xsmall()
-                                    .icon(widgets::button_icon("copy"))
-                                    .tooltip(tr("Copy Notes"))
+                                widgets::row_icon_button("copy-notes", "copy", tr("Copy Notes"))
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         this.copy(notes_text.clone(), false, window, cx)
                                     })),
@@ -1096,11 +1091,7 @@ impl ItemDetail {
                     .child(widgets::caption(tr("ATTACHMENTS"), cx))
                     .when(!trashed, |el| {
                         el.child(
-                            Button::new("attach")
-                                .outline()
-                                .small()
-                                .icon(widgets::button_icon("plus"))
-                                .label(tr("Attach File..."))
+                            widgets::toolbar_icon_button("attach", "plus", tr("Attach File..."))
                                 .on_click(
                                     cx.listener(|this, _, window, cx| this.attach_file(window, cx)),
                                 ),
@@ -1140,22 +1131,18 @@ impl ItemDetail {
                             .child(format_size(attachment.size_bytes)),
                     )
                     .child(
-                        Button::new(("export-att", ix))
-                            .ghost()
-                            .xsmall()
-                            .icon(widgets::button_icon("external_link"))
-                            .tooltip(tr("Export Attachment"))
+                        widgets::row_icon_button(
+                            ("export-att", ix),
+                            "external_link",
+                            tr("Export Attachment"),
+                        )
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.export_attachment(export.clone(), window, cx)
                             })),
                     )
                     .when(!trashed, |el| {
                         el.child(
-                            Button::new(("delete-att", ix))
-                                .ghost()
-                                .xsmall()
-                                .icon(widgets::button_icon("trash"))
-                                .tooltip(tr("Delete"))
+                            widgets::row_icon_button(("delete-att", ix), "trash", tr("Delete"))
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     this.delete_attachment(delete.clone(), window, cx)
                                 })),
@@ -1205,14 +1192,11 @@ impl ItemDetail {
             .when(concealed, |el| {
                 let id = id.clone();
                 el.child(
-                    Button::new(SharedString::from(format!("reveal-cf-{id}")))
-                        .ghost()
-                        .xsmall()
-                        .icon(widgets::button_icon(if revealed {
-                            "eye_off"
-                        } else {
-                            "eye"
-                        }))
+                    widgets::row_icon_button(
+                        SharedString::from(format!("reveal-cf-{id}")),
+                        if revealed { "eye_off" } else { "eye" },
+                        if revealed { tr("Hide") } else { tr("Reveal") },
+                    )
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if !this.revealed_custom.remove(&id) {
                                 this.revealed_custom.insert(id.clone());
@@ -1223,10 +1207,11 @@ impl ItemDetail {
                 )
             })
             .child(
-                Button::new(SharedString::from(format!("copy-cf-{id}")))
-                    .ghost()
-                    .xsmall()
-                    .icon(widgets::button_icon("copy"))
+                widgets::row_icon_button(
+                    SharedString::from(format!("copy-cf-{id}")),
+                    "copy",
+                    tr("Copy"),
+                )
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.copy(value.clone(), concealed, window, cx)
                     })),
@@ -1296,49 +1281,42 @@ impl ItemDetail {
                 .into_any_element()
         };
 
+        let edit_url = editor
+            .inputs
+            .iter()
+            .find(|(spec, _)| spec.field == Field::Website)
+            .map(|(_, input)| input.read(cx).value().to_string())
+            .unwrap_or_default();
         let editor_header = h_flex()
             .flex_wrap()
             .items_start()
             .gap_3()
             .child(
-                div()
-                    .size(px(44.))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(10.))
-                    .bg(tone.opacity(0.14))
-                    .child(widgets::icon(
-                        fields::category_icon(editor.category),
-                        px(22.),
-                        tone,
-                    )),
-            )
-            .child(
-                v_flex()
+                h_flex()
                     .flex_1()
-                    .min_w(px(200.))
-                    .gap_2()
-                    .child(Input::new(&editor.title))
-                    .child(h_flex().child(category_control)),
+                    .min_w(px(240.))
+                    .items_center()
+                    .gap_3()
+                    .child(self.render_logo(editor.category, &edit_url, tone, cx))
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap_2()
+                            .child(Input::new(&editor.title))
+                            .child(h_flex().child(category_control)),
+                    ),
             )
             .child(
                 h_flex()
                     .flex_none()
                     .gap_2()
                     .child(
-                        Button::new("cancel-edit")
-                            .outline()
-                            .min_w(px(84.))
-                            .label(tr("Cancel"))
+                        widgets::secondary_button("cancel-edit", tr("Cancel"))
                             .on_click(cx.listener(|this, _, window, cx| this.cancel(window, cx))),
                     )
                     .child(
-                        Button::new("save-edit")
-                            .primary()
-                            .min_w(px(84.))
-                            .label(tr("Save"))
+                        widgets::primary_button("save-edit", tr("Save"))
                             .on_click(cx.listener(|this, _, window, cx| this.save(window, cx))),
                     ),
             );
@@ -1360,9 +1338,7 @@ impl ItemDetail {
                             ))
                             .when(scan, |el| {
                             el.child(
-                                Button::new(("scan-qr", ix))
-                                    .outline()
-                                    .label(tr("Scan QR"))
+                                widgets::input_action_button(("scan-qr", ix), tr("Scan QR"))
                                     .tooltip(tr("Read the 2FA secret from a QR code image (clipboard or file)"))
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         this.scan_qr(ix, window, cx)
@@ -1371,9 +1347,7 @@ impl ItemDetail {
                         })
                         .when(generate, |el| {
                                 el.child(
-                                    Button::new(("generate", ix))
-                                        .outline()
-                                        .label(tr("Generate"))
+                                    widgets::input_action_button(("generate", ix), tr("Generate"))
                                         .tooltip(tr("Generate strong random password"))
                                         .on_click(cx.listener(move |this, _, window, cx| {
                                             this.generate_password(ix, window, cx)
@@ -1386,10 +1360,8 @@ impl ItemDetail {
                 })
                 .collect();
         let ssh_generator = (editor.category == Category::SshKey).then(|| {
-            Button::new("generate-ssh")
-                .outline()
+            widgets::input_action_button("generate-ssh", tr("Generate Ed25519 SSH Keypair"))
                 .icon(widgets::button_icon("category_ssh"))
-                .label(tr("Generate Ed25519 SSH Keypair"))
                 .on_click(cx.listener(|this, _, window, cx| this.generate_ssh_key(window, cx)))
         });
 
@@ -1408,10 +1380,7 @@ impl ItemDetail {
                         ),
                     )
                     .child(
-                        Button::new(("remove-cf", i))
-                            .ghost()
-                            .icon(widgets::button_icon("trash"))
-                            .tooltip(tr("Delete"))
+                        widgets::icon_button(("remove-cf", i), "trash", tr("Delete"))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 if let Some(editor) = &mut this.editor {
                                     if i < editor.custom.len() {
@@ -1454,21 +1423,17 @@ impl ItemDetail {
                         h_flex()
                             .gap_2()
                             .child(
-                                Button::new("add-text-field")
-                                    .outline()
-                                    .small()
-                                    .icon(widgets::button_icon("plus"))
-                                    .label(tr("Text Field"))
+                                widgets::toolbar_icon_button("add-text-field", "plus", tr("Text Field"))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.add_custom_field(FieldKind::Text, window, cx)
                                     })),
                             )
                             .child(
-                                Button::new("add-secret-field")
-                                    .outline()
-                                    .small()
-                                    .icon(widgets::button_icon("plus"))
-                                    .label(tr("Hidden Field"))
+                                widgets::toolbar_icon_button(
+                                    "add-secret-field",
+                                    "plus",
+                                    tr("Hidden Field"),
+                                )
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.add_custom_field(FieldKind::Concealed, window, cx)
                                     })),

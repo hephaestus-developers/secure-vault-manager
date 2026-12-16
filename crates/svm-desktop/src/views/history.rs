@@ -3,7 +3,6 @@
 
 use std::rc::Rc;
 
-use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{h_flex, v_flex, Disableable as _, WindowExt as _};
 use gpui_kit::prelude::*;
 use gpui_kit::{div, px, App, Context, Entity, SharedString, Window};
@@ -140,15 +139,11 @@ impl Render for HistoryView {
             .justify_end()
             .gap_2()
             .child(
-                Button::new("history-close")
-                    .ghost()
-                    .label(tr("Close"))
+                widgets::secondary_button("history-close", tr("Close"))
                     .on_click(|_, window, cx| window.close_dialog(cx)),
             )
             .child(
-                Button::new("history-restore")
-                    .primary()
-                    .label(tr("Restore Selected"))
+                widgets::primary_button("history-restore", tr("Restore Selected"))
                     .disabled(self.revisions.is_empty())
                     .on_click(cx.listener(|this, _, window, cx| this.restore(window, cx))),
             );

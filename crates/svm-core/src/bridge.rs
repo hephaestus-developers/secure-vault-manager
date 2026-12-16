@@ -620,6 +620,17 @@ impl FfiContext {
     }
 
     pub fn export_vault(&self, format: i32, file_path: &str, password: &str) -> ffi::FfiBoolResult {
+        self.export_vault_filtered(format, file_path, password, &[])
+    }
+
+    /// Exports items from the unlocked vaults matching `vault_ids` (or all vaults if empty).
+    pub fn export_vault_filtered(
+        &self,
+        format: i32,
+        file_path: &str,
+        password: &str,
+        vault_ids: &[String],
+    ) -> ffi::FfiBoolResult {
         let Ok(rt) = self.inner.runtime.lock() else {
             return ffi_bool_err("Runtime mutex poisoned");
         };
@@ -628,7 +639,17 @@ impl FfiContext {
             return ffi_bool_err("Vault is locked");
         }
         let tf = TransferFormat::from_code(format);
-        match export_items_to_file(tf, rt.vault_service.items(), file_path, password) {
+        let items: Vec<VaultItem> = if vault_ids.is_empty() {
+            rt.vault_service.items().to_vec()
+        } else {
+            rt.vault_service
+                .items()
+                .iter()
+                .filter(|it| vault_ids.iter().any(|vid| vid == &it.vault_id))
+                .cloned()
+                .collect()
+        };
+        match export_items_to_file(tf, &items, file_path, password) {
             Ok(()) => ffi_bool_ok(true),
             Err(e) => ffi_bool_err(e.message()),
         }

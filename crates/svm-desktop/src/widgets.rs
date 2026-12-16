@@ -2,7 +2,7 @@
 
 use std::rc::Rc;
 
-use gpui_kit::component::button::Button;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::{h_flex, v_flex, Icon, Side, Sizable as _};
 use gpui_kit::prelude::*;
@@ -24,6 +24,87 @@ pub fn icon(name: &str, size: Pixels, color: Hsla) -> impl IntoElement {
 /// An application icon usable as a GPUI Component button icon.
 pub fn button_icon(name: &str) -> Icon {
     Icon::empty().path(assets::icon_path(name)).small()
+}
+
+/// Primary action button (Save, Submit, Continue, Unlock).
+pub fn primary_button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Button {
+    Button::new(id).primary().min_w(px(84.)).label(label)
+}
+
+/// Secondary action button paired with a primary action (Cancel, Back, Close).
+pub fn secondary_button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Button {
+    Button::new(id).outline().min_w(px(84.)).label(label)
+}
+
+/// Destructive action button (Delete Permanently, Factory Reset).
+pub fn danger_button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Button {
+    Button::new(id).danger().min_w(px(84.)).label(label)
+}
+
+/// Compact outlined button with a leading icon for toolbars and card headers.
+pub fn toolbar_icon_button(
+    id: impl Into<ElementId>,
+    icon_name: &str,
+    label: impl Into<SharedString>,
+) -> Button {
+    Button::new(id)
+        .outline()
+        .small()
+        .icon(button_icon(icon_name))
+        .label(label)
+}
+
+/// Outlined button sized to align next to a text `Input` (Generate, Scan QR).
+pub fn input_action_button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Button {
+    Button::new(id).outline().label(label)
+}
+
+/// Default-sized outlined icon-only button matching `primary_button` / `secondary_button` height.
+pub fn outlined_icon_button(
+    id: impl Into<ElementId>,
+    icon_name: &str,
+    tooltip: impl Into<SharedString>,
+) -> Button {
+    Button::new(id)
+        .outline()
+        .icon(button_icon(icon_name))
+        .tooltip(tooltip)
+}
+
+/// Ghost icon-only button for toolbars and titlebar actions.
+pub fn icon_button(
+    id: impl Into<ElementId>,
+    icon_name: &str,
+    tooltip: impl Into<SharedString>,
+) -> Button {
+    Button::new(id)
+        .ghost()
+        .small()
+        .icon(button_icon(icon_name))
+        .tooltip(tooltip)
+}
+
+/// Extra-small ghost icon-only button for dense list/field rows.
+pub fn row_icon_button(
+    id: impl Into<ElementId>,
+    icon_name: &str,
+    tooltip: impl Into<SharedString>,
+) -> Button {
+    Button::new(id)
+        .ghost()
+        .xsmall()
+        .icon(button_icon(icon_name))
+        .tooltip(tooltip)
+}
+
+/// Compact ghost text button for menu-bar triggers.
+pub fn menu_button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Button {
+    Button::new(id).ghost().small().label(label)
+}
+
+/// Inline hyperlink-styled button.
+pub fn link_button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Button {
+    Button::new(id).link().label(label)
 }
 
 /// The theme's monospace family (keys, fingerprints, one-time codes).
@@ -177,28 +258,44 @@ impl ChoiceOption {
 
 /// A drop-down picker showing the selected option (a combo box).
 pub fn choice(id: impl Into<ElementId>, options: Vec<ChoiceOption>) -> AnyElement {
+    choice_inner(id, None, options)
+}
+
+/// A drop-down picker with a fixed width so stacked choices align cleanly.
+pub fn choice_w(id: impl Into<ElementId>, width: Pixels, options: Vec<ChoiceOption>) -> AnyElement {
+    choice_inner(id, Some(width), options)
+}
+
+fn choice_inner(
+    id: impl Into<ElementId>,
+    width: Option<Pixels>,
+    options: Vec<ChoiceOption>,
+) -> AnyElement {
     let current = options
         .iter()
         .find(|o| o.selected)
         .map(|o| o.label.clone())
         .unwrap_or_default();
-    Button::new(id)
+    let mut btn = Button::new(id)
         .outline()
         .label(current)
-        .dropdown_caret(true)
-        .dropdown_menu(move |mut menu, _, _| {
-            menu = menu.min_w(px(180.)).check_side(Side::Right);
-            for option in &options {
-                let on_select = option.on_select.clone();
-                menu = menu.item(
-                    menu_item(option.label.clone())
-                        .checked(option.selected)
-                        .on_click(move |_, window, cx| on_select(window, cx)),
-                );
-            }
-            menu
-        })
-        .into_any_element()
+        .dropdown_caret(true);
+    if let Some(w) = width {
+        btn = btn.w(w);
+    }
+    btn.dropdown_menu(move |mut menu, _, _| {
+        menu = menu.min_w(px(180.)).check_side(Side::Right);
+        for option in &options {
+            let on_select = option.on_select.clone();
+            menu = menu.item(
+                menu_item(option.label.clone())
+                    .checked(option.selected)
+                    .on_click(move |_, window, cx| on_select(window, cx)),
+            );
+        }
+        menu
+    })
+    .into_any_element()
 }
 
 /// A comfortably spaced menu item (`~32px` tall) supporting icons, checkmarks,

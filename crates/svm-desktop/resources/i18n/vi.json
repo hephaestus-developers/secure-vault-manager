@@ -236,7 +236,6 @@
   "Please enter your master password.": "Vui lòng nhập mật khẩu chính của bạn.",
   "Repeat master password...": "Nhập lại mật khẩu chính...",
   "Repeat new master password...": "Nhập lại mật khẩu chính mới...",
-  "Restore & Unlock Vault": "Khôi phục & Mở khóa",
   "Save Emergency Recovery Key": "Lưu Khóa khôi phục khẩn cấp",
   "Save Your Emergency Recovery Key": "Lưu trữ Khóa khôi phục khẩn cấp của bạn",
   "Save to File...": "Lưu vào tệp...",
@@ -314,7 +313,6 @@
   "Automatically wipe copied passwords and secrets from your system clipboard.": "Tự động xóa sạch mật khẩu và bí mật đã chép khỏi bộ nhớ tạm hệ thống.",
   "Clear on Vault Lock": "Xóa khi kho bị khóa",
   "Immediately clear sensitive data from clipboard when vault is locked.": "Xóa ngay dữ liệu nhạy cảm khỏi bộ nhớ tạm khi kho bị khóa.",
-  "Biometrics": "Sinh trắc học",
   "Biometric Unlock": "Mở khóa bằng Sinh trắc học",
   "Use Touch ID, Windows Hello, or Linux PAM to quickly unlock your vault.": "Sử dụng Touch ID, Windows Hello hoặc Linux PAM để mở khóa kho nhanh chóng.",
   "Master Password & Emergency Key": "Mật khẩu chính & Khóa khẩn cấp",
@@ -383,7 +381,7 @@
   "Import Data": "Nhập Dữ liệu",
   "Select File & Import...": "Chọn tệp nhập...",
   "Import from Password Managers": "Nhập từ Ứng dụng Quản lý Mật khẩu khác",
-  "Import logins, secure notes, credit cards, and SSH keys from other applications.": "Nhập thông tin đăng nhập, ghi chú bảo mật, thẻ tín dụng và khóa SSH từ các ứng dụng khác.",
+  "Import logins, secure notes, credit cards, and SSH keys from other applications (.svm, .json, .1pux, .xml, .csv).": "Nhập thông tin đăng nhập, ghi chú bảo mật, thẻ tín dụng và khóa SSH từ tệp sao lưu hoặc ứng dụng khác (.svm, .json, .1pux, .xml, .csv).",
   "Export & Backup": "Xuất Dữ liệu & Sao lưu",
   "Export Encrypted Backup...": "Xuất bản sao lưu...",
   "Encrypted Backup (Recommended)": "Bản sao lưu Mã hóa (Khuyến nghị)",
@@ -727,5 +725,9 @@
   "Your current recovery key will stop working. Enter your Master Password to confirm:": "Khóa khôi phục hiện tại sẽ ngừng hoạt động. Nhập mật khẩu chính để xác nhận:",
   "Zero-Knowledge Encryption": "Mã hóa Zero-Knowledge",
   "Zero-Knowledge Password & Secret Manager": "Trình quản lý mật khẩu & bí mật Zero-Knowledge",
-  "e.g. Work, Family, Finance": "ví dụ: Công việc, Gia đình, Tài chính"
+  "e.g. Work, Family, Finance": "ví dụ: Công việc, Gia đình, Tài chính",
+  "Select Vaults to Export": "Chọn kho dữ liệu để xuất",
+  "Choose which vaults to include in the exported file:": "Chọn các kho dữ liệu muốn đưa vào tệp xuất:",
+  "Select All Vaults": "Chọn tất cả kho dữ liệu",
+  "Biometrics": "Sinh trắc học"
 }

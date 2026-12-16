@@ -53,11 +53,27 @@ pub fn export_items_to_bytes(
             Ok(out)
         }
         TransferFormat::Csv => {
-            let mut csv = String::from("title,category,username,password,url,totp,notes\n");
+            let mut csv = String::from(
+                "title,category,username,password,url,totp,notes,passkey_rp_id,passkey_credential_id,passkey_user_handle,passkey_algorithm,passkey_sign_count\n",
+            );
             for it in items {
                 if it.trashed {
                     continue;
                 }
+                let is_passkey = it.has_passkey
+                    || it.category == svm_domain::Category::Passkey
+                    || !it.passkey_credential_id.is_empty()
+                    || !it.passkey_rp_id.is_empty();
+                let algo = if is_passkey {
+                    it.passkey_algorithm.to_string()
+                } else {
+                    String::new()
+                };
+                let sign_count = if is_passkey {
+                    it.passkey_sign_count.to_string()
+                } else {
+                    String::new()
+                };
                 csv.push_str(&escape_csv_cell(&it.title));
                 csv.push(',');
                 csv.push_str(&escape_csv_cell(it.category.as_str()));
@@ -71,6 +87,16 @@ pub fn export_items_to_bytes(
                 csv.push_str(&escape_csv_cell(&it.totp_secret));
                 csv.push(',');
                 csv.push_str(&escape_csv_cell(&it.notes));
+                csv.push(',');
+                csv.push_str(&escape_csv_cell(&it.passkey_rp_id));
+                csv.push(',');
+                csv.push_str(&escape_csv_cell(&it.passkey_credential_id));
+                csv.push(',');
+                csv.push_str(&escape_csv_cell(&it.passkey_user_handle));
+                csv.push(',');
+                csv.push_str(&escape_csv_cell(&algo));
+                csv.push(',');
+                csv.push_str(&escape_csv_cell(&sign_count));
                 csv.push('\n');
             }
             Ok(csv.into_bytes())

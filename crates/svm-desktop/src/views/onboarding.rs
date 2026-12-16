@@ -1,7 +1,6 @@
 //! First-run setup wizard: welcome, master password, emergency recovery key,
 //! vault name and biometric preference.
 
-use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::switch::Switch;
@@ -359,6 +358,8 @@ impl Onboarding {
             .child(widgets::icon(icon, px(20.), p.info))
             .child(
                 div()
+                    .flex_1()
+                    .min_w_0()
                     .flex()
                     .flex_col()
                     .gap_1()
@@ -464,17 +465,16 @@ impl Onboarding {
                             .flex()
                             .gap_2()
                             .child(
-                                Button::new("copy-key")
-                                    .outline()
-                                    .icon(widgets::button_icon("copy"))
-                                    .label(if self.key_copied { tr("Copied!") } else { tr("Copy Key") })
-                                    .on_click(cx.listener(|this, _, _, cx| this.copy_key(cx))),
+                                widgets::input_action_button(
+                                    "copy-key",
+                                    if self.key_copied { tr("Copied!") } else { tr("Copy Key") },
+                                )
+                                .icon(widgets::button_icon("copy"))
+                                .on_click(cx.listener(|this, _, _, cx| this.copy_key(cx))),
                             )
                             .child(
-                                Button::new("save-key")
-                                    .outline()
+                                widgets::input_action_button("save-key", tr("Save to File..."))
                                     .icon(widgets::button_icon("folder_open"))
-                                    .label(tr("Save to File..."))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.save_key(window, cx)
                                     })),
@@ -524,6 +524,8 @@ impl Onboarding {
                                 .border_color(p.border)
                                 .child(
                                     div()
+                                        .flex_1()
+                                        .min_w_0()
                                         .flex()
                                         .flex_col()
                                         .gap_1()
@@ -540,12 +542,14 @@ impl Onboarding {
                                         ),
                                 )
                                 .child(
-                                    Switch::new("enable-biometric")
-                                        .checked(self.enable_biometric)
-                                        .on_click(cx.listener(|this, checked: &bool, _, cx| {
-                                            this.enable_biometric = *checked;
-                                            cx.notify();
-                                        })),
+                                    div().flex_none().child(
+                                        Switch::new("enable-biometric")
+                                            .checked(self.enable_biometric)
+                                            .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                                                this.enable_biometric = *checked;
+                                                cx.notify();
+                                            })),
+                                    ),
                                 ),
                         )
                     })
@@ -620,8 +624,8 @@ impl Render for Onboarding {
             .p_5()
             .child(
                 div()
-                    .w(px(840.))
-                    .h(px(520.))
+                    .w(px(860.))
+                    .h(px(550.))
                     .flex()
                     .rounded(px(10.))
                     .overflow_hidden()
@@ -642,8 +646,11 @@ impl Render for Onboarding {
                                 div()
                                     .id("onboarding-step")
                                     .flex_1()
+                                    .min_w_0()
+                                    .w_full()
                                     .overflow_y_scroll()
-                                    .child(step),
+                                    .pr_1()
+                                    .child(div().w_full().min_w_0().child(step)),
                             )
                             .when_some(self.error.clone(), |el, err| {
                                 el.child(div().pt_3().child(widgets::banner(Tone::Danger, err, cx)))
@@ -654,25 +661,24 @@ impl Render for Onboarding {
                                     .flex()
                                     .justify_between()
                                     .child(
-                                        Button::new("back")
-                                            .ghost()
-                                            .label(tr("Back"))
+                                        widgets::secondary_button("back", tr("Back"))
                                             .disabled(self.step == 0 || self.busy)
                                             .on_click(cx.listener(|this, _, _, cx| this.back(cx))),
                                     )
                                     .child(
-                                        Button::new("next")
-                                            .primary()
-                                            .label(if last {
+                                        widgets::primary_button(
+                                            "next",
+                                            if last {
                                                 tr("Complete Setup & Open Vault")
                                             } else {
                                                 tr("Continue")
-                                            })
-                                            .loading(self.busy)
-                                            .disabled(!can_continue || self.busy)
-                                            .on_click(cx.listener(|this, _, window, cx| {
-                                                this.next(window, cx)
-                                            })),
+                                            },
+                                        )
+                                        .loading(self.busy)
+                                        .disabled(!can_continue || self.busy)
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.next(window, cx)
+                                        })),
                                     ),
                             ),
                     ),

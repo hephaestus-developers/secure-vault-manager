@@ -7,7 +7,8 @@
 
 use std::rc::Rc;
 
-use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
+use gpui_kit::component::button::ButtonVariant;
+
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{h_flex, v_flex, Disableable as _, WindowExt as _};
 use gpui_kit::prelude::*;
@@ -289,23 +290,19 @@ impl Render for FormDialog {
                 .gap_2()
                 .pt_1()
                 .child(
-                    Button::new("form-cancel")
-                        .ghost()
-                        .label(tr("Cancel"))
+                    widgets::secondary_button("form-cancel", tr("Cancel"))
                         .disabled(self.busy)
                         .on_click(|_, window, cx| window.close_dialog(cx)),
                 )
                 .child(
-                    Button::new("form-submit")
-                        .with_variant(if self.spec.danger {
-                            ButtonVariant::Danger
-                        } else {
-                            ButtonVariant::Primary
-                        })
-                        .label(self.spec.submit_label.clone())
-                        .loading(self.busy)
-                        .disabled(!can_submit)
-                        .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
+                    if self.spec.danger {
+                        widgets::danger_button("form-submit", self.spec.submit_label.clone())
+                    } else {
+                        widgets::primary_button("form-submit", self.spec.submit_label.clone())
+                    }
+                    .loading(self.busy)
+                    .disabled(!can_submit)
+                    .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
                 ),
         )
     }
@@ -407,9 +404,7 @@ pub fn show_recovery_key(key: String, window: &mut Window, cx: &mut App) {
                             .justify_end()
                             .gap_2()
                             .child(
-                                Button::new("copy-recovery")
-                                    .outline()
-                                    .label(tr("Copy to Clipboard"))
+                                widgets::secondary_button("copy-recovery", tr("Copy to Clipboard"))
                                     .on_click(move |_, window, cx| {
                                         cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(
                                             copy_key.to_string(),
@@ -418,9 +413,7 @@ pub fn show_recovery_key(key: String, window: &mut Window, cx: &mut App) {
                                     }),
                             )
                             .child(
-                                Button::new("saved-recovery")
-                                    .primary()
-                                    .label(tr("I Have Saved My Key"))
+                                widgets::primary_button("saved-recovery", tr("I Have Saved My Key"))
                                     .on_click(|_, window, cx| window.close_dialog(cx)),
                             ),
                     ),

@@ -448,7 +448,12 @@ fn parse_csv_items(csv_text: &str) -> Vec<VaultItem> {
 
     let find_col = |names: &[&str]| -> Option<usize> {
         for &n in names {
-            if let Some(idx) = headers.iter().position(|h| h == n || h.contains(n)) {
+            if let Some(idx) = headers.iter().position(|h| h == n) {
+                return Some(idx);
+            }
+        }
+        for &n in names {
+            if let Some(idx) = headers.iter().position(|h| h.contains(n)) {
                 return Some(idx);
             }
         }
@@ -462,6 +467,26 @@ fn parse_csv_items(csv_text: &str) -> Vec<VaultItem> {
     let idx_notes = find_col(&["notes", "note", "extra", "comments"]);
     let idx_totp = find_col(&["totp", "otp", "login_totp"]);
     let idx_cat = find_col(&["category", "type"]);
+    let idx_pk_rp_id = find_col(&["passkey_rp_id", "passkeyrpid", "rp_id", "rpid"]);
+    let idx_pk_cred_id = find_col(&[
+        "passkey_credential_id",
+        "passkeycredentialid",
+        "credential_id",
+        "credentialid",
+    ]);
+    let idx_pk_user_handle = find_col(&[
+        "passkey_user_handle",
+        "passkeyuserhandle",
+        "user_handle",
+        "userhandle",
+    ]);
+    let idx_pk_algo = find_col(&["passkey_algorithm", "passkeyalgorithm"]);
+    let idx_pk_sign_count = find_col(&[
+        "passkey_sign_count",
+        "passkeysigncount",
+        "sign_count",
+        "signcount",
+    ]);
 
     let now = now_ms();
     let mut items = Vec::new();
@@ -497,6 +522,15 @@ fn parse_csv_items(csv_text: &str) -> Vec<VaultItem> {
             evaluate_password_strength(&password).percent
         };
 
+        let passkey_rp_id = get_cell(idx_pk_rp_id);
+        let passkey_credential_id = get_cell(idx_pk_cred_id);
+        let passkey_user_handle = get_cell(idx_pk_user_handle);
+        let passkey_algorithm = get_cell(idx_pk_algo).parse::<i32>().unwrap_or(-7);
+        let passkey_sign_count = get_cell(idx_pk_sign_count).parse::<u32>().unwrap_or(0);
+        let has_passkey = category == Category::Passkey
+            || !passkey_credential_id.is_empty()
+            || !passkey_rp_id.is_empty();
+
         items.push(VaultItem {
             id: generate_uuid_v4(),
             vault_id: String::new(),
@@ -508,6 +542,12 @@ fn parse_csv_items(csv_text: &str) -> Vec<VaultItem> {
             notes: get_cell(idx_notes),
             has_totp: !totp_secret.is_empty(),
             totp_secret,
+            has_passkey,
+            passkey_credential_id,
+            passkey_rp_id,
+            passkey_algorithm,
+            passkey_user_handle,
+            passkey_sign_count,
             created_at: now,
             updated_at: now,
             password_strength_score: score,

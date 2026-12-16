@@ -629,21 +629,6 @@ impl Workspace {
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.state.update(cx, |s, cx| s.lock(cx))
                             })),
-                    )
-                    .child(
-                        Button::new("sidebar-collapse")
-                            .ghost()
-                            .icon(widgets::button_icon(if collapsed {
-                                "sidebar_expand"
-                            } else {
-                                "sidebar_collapse"
-                            }))
-                            .tooltip(if collapsed {
-                                tr("Expand Sidebar (Ctrl+B)")
-                            } else {
-                                tr("Collapse Sidebar (Ctrl+B)")
-                            })
-                            .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx))),
                     ),
             )
     }
@@ -658,6 +643,11 @@ impl Workspace {
         let p = *Palette::get(cx);
         let state = self.state.read(cx);
         let row_height = row_height(state);
+        let compact = row_height < 60.;
+        let logo_size = if compact { 34. } else { 40. };
+        let img_size = if compact { 18. } else { 22. };
+        let icon_size = if compact { 17. } else { 20. };
+        let logo_radius = if compact { 8. } else { 10. };
         let vaults: Vec<(String, String, String)> = state
             .vaults
             .iter()
@@ -699,20 +689,20 @@ impl Workspace {
                             .when(!selected, |el| el.hover(|s| s.bg(p.hover1)))
                             .child(
                                 div()
-                                    .size(px(32.))
+                                    .size(px(logo_size))
                                     .flex_none()
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .rounded(px(8.))
+                                    .rounded(px(logo_radius))
                                     .bg(tone.opacity(0.14))
                                     .child(match favicon {
-                                        Some(image) => {
-                                            gpui_kit::img(image).size(px(18.)).into_any_element()
-                                        }
+                                        Some(image) => gpui_kit::img(image)
+                                            .size(px(img_size))
+                                            .into_any_element(),
                                         None => widgets::icon(
                                             fields::category_icon(item.category),
-                                            px(16.),
+                                            px(icon_size),
                                             tone,
                                         )
                                         .into_any_element(),

@@ -128,7 +128,6 @@ fn tray_labels() -> TrayLabels {
         open: tr("Open Secure Vault Manager").to_string(),
         lock: tr("Lock Vault").to_string(),
         unlock: tr("Unlock Vault").to_string(),
-        toggle_theme: tr("Toggle Theme").to_string(),
         quit: tr("Quit Application").to_string(),
         locked: tr("Locked").to_string(),
         unlocked: tr("Unlocked").to_string(),
@@ -145,7 +144,7 @@ fn show_main_window(state: &Entity<AppState>, cx: &mut App) {
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         window_min_size: Some(size(px(960.), px(620.))),
-        app_id: Some("secure-vault-manager".into()),
+        app_id: Some("io.github.hephaestus.svm".into()),
         ..TitleBar::window_options()
     };
     let state = state.clone();
@@ -167,10 +166,6 @@ fn handle_tray_command(command: TrayCommand, state: &Entity<AppState>, cx: &mut 
                 show_main_window(state, cx);
             }
         }
-        TrayCommand::ToggleTheme => state.update(cx, |s, cx| {
-            let dark = s.dark_theme();
-            s.set_dark_theme(!dark, cx);
-        }),
         TrayCommand::Quit => cx.quit(),
     }
 }
