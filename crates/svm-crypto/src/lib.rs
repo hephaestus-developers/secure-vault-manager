@@ -3,8 +3,9 @@
 //! Mô-đun mật mã học thuần túy của hệ sinh thái Secure Vault Manager (SVM).
 //!
 //! Đảm nhiệm các thuật toán băm mật mã (SHA-256, SHA-1), mã xác thực thông điệp
-//! (HMAC-SHA256, HMAC-SHA1), dẫn xuất khóa KDF (PBKDF2-HMAC-SHA256 / Memory-Hard KDF),
+//! (HMAC-SHA256, HMAC-SHA1), dẫn xuất khóa KDF (Argon2id / PBKDF2-HMAC-SHA256, kèm ID thuật toán),
 //! mã hóa đối xứng xác thực AEAD (ChaCha20-Poly1305 theo chuẩn RFC 8439),
+//! KEM lai hậu lượng tử X25519 + ML-KEM-768 (FIPS 203) để mã hóa cho người nhận,
 //! sinh số ngẫu nhiên CSPRNG, mã hóa Base64/Base32/Hex, sinh mật khẩu, đánh giá
 //! độ mạnh mật khẩu (Entropy/zxcvbn) và tự động xóa bộ nhớ (`zeroize`).
 
@@ -14,18 +15,25 @@ pub mod hash;
 pub mod kdf;
 pub mod mem;
 pub mod password;
+pub mod pq;
 
-pub use aead::{chacha20_poly1305_decrypt, chacha20_poly1305_encrypt};
+pub use aead::{chacha20_poly1305_decrypt, chacha20_poly1305_encrypt, AEAD_ID_CHACHA20_POLY1305};
 pub use encoding::{base32_decode, base64_decode, base64_encode, hex_decode, hex_encode};
 pub use hash::{hmac_sha1, hmac_sha256, sha1, sha256};
 pub use kdf::{
-    derive_kek, is_valid_kdf_iterations, pbkdf2_hmac_sha256, KDF_ITERATIONS, LEGACY_KDF_ITERATIONS,
+    derive_kek, derive_key, is_valid_kdf_iterations, pbkdf2_hmac_sha256, KdfParams, KDF_ITERATIONS,
+    KDF_PARAMS_LEN, LEGACY_KDF_ITERATIONS,
 };
 pub use mem::{
     generate_recovery_key, generate_uuid_v4, mem_lock, mem_unlock, normalize_recovery_key,
     random_bytes, seed_entropy, zeroize_slice, zeroize_string,
 };
 pub use password::{evaluate_password_strength, generate_password, PasswordStrength};
+pub use pq::{
+    format_fingerprint, hybrid_open, hybrid_seal, HybridPublicKey, HybridSecretKey,
+    HYBRID_CIPHERTEXT_LEN, HYBRID_FINGERPRINT_LEN, HYBRID_KEM_ID_X25519_MLKEM768,
+    HYBRID_PUBLIC_KEY_LEN,
+};
 
 #[cfg(test)]
 mod tests {

@@ -34,6 +34,25 @@ codegen-units = 16
 [profile.dev.package.svm-crypto]
 opt-level = 3
 
+# Argon2id/ML-KEM chạy rất chậm khi không tối ưu: giữ thời gian mở khóa và test ở mức chấp nhận được.
+[profile.dev.package.argon2]
+opt-level = 3
+
+[profile.dev.package.blake2]
+opt-level = 3
+
+[profile.dev.package.ml-kem]
+opt-level = 3
+
+[profile.dev.package.module-lattice]
+opt-level = 3
+
+[profile.dev.package.sha3]
+opt-level = 3
+
+[profile.dev.package.keccak]
+opt-level = 3
+
 [profile.release]
 opt-level = 3
 lto = "fat"

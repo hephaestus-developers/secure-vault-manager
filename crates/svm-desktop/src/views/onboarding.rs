@@ -15,7 +15,7 @@ use crate::{
     core::{generate_recovery_key, Core},
     i18n::{language, tr, Language},
     state::AppState,
-    theme::Palette,
+    theme::{metrics, Palette},
     widgets::{self, Tone},
 };
 
@@ -251,7 +251,7 @@ impl Onboarding {
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .child(tr("Secure Vault")),
                             )
-                            .child(widgets::caption(tr("PRIVATE & SECURE VAULT"), cx)),
+                            .child(widgets::overline(tr("PRIVATE & SECURE VAULT"), cx)),
                     ),
             )
             .child(div().h(px(1.)).bg(p.border))
@@ -264,8 +264,8 @@ impl Onboarding {
                     .gap_3()
                     .px_2()
                     .py(px(6.))
-                    .rounded(px(6.))
-                    .when(active, |el| el.bg(p.selection))
+                    .rounded(metrics::RADIUS_MD)
+                    .when(active, |el| el.bg(p.hover2))
                     .child(
                         div()
                             .size(px(22.))
@@ -331,7 +331,7 @@ impl Onboarding {
             .flex()
             .flex_col()
             .gap_2()
-            .child(widgets::caption(tr(step_caption), cx))
+            .child(widgets::overline(tr(step_caption), cx))
             .child(
                 div()
                     .text_xl()
@@ -421,10 +421,10 @@ impl Onboarding {
                         "This master password protects your vault. Choose a strong, memorable passphrase.\nFor your privacy, forgotten passwords cannot be reset without your emergency key.",
                         cx,
                     ))
-                    .child(widgets::caption(tr("Master Password"), cx))
+                    .child(widgets::field_label(tr("Master Password"), cx))
                     .child(Input::new(&self.password).mask_toggle())
                     .child(strength_meter(&pwd, cx))
-                    .child(widgets::caption(tr("Confirm Master Password"), cx))
+                    .child(widgets::field_label(tr("Confirm Master Password"), cx))
                     .child(Input::new(&self.confirm).mask_toggle())
                     .into_any_element()
             }
@@ -450,7 +450,7 @@ impl Onboarding {
                             .flex()
                             .flex_col()
                             .gap_2()
-                            .child(widgets::caption(tr("Emergency Recovery Key"), cx))
+                            .child(widgets::field_label(tr("Emergency Recovery Key"), cx))
                             .child(
                                 div()
                                     .font_family(widgets::mono_font(cx))
@@ -508,7 +508,7 @@ impl Onboarding {
                         "Vaults help organize passwords, keys, and cards. You can create more vaults (e.g. Work, Family) anytime from the sidebar.",
                         cx,
                     ))
-                    .child(widgets::caption(tr("Vault Name"), cx))
+                    .child(widgets::field_label(tr("Vault Name"), cx))
                     .child(Input::new(&self.vault_name))
                     .when(Core::is_biometric_available(), |el| {
                         el.child(
@@ -622,12 +622,13 @@ impl Render for Onboarding {
             .items_center()
             .justify_center()
             .p_5()
+            .bg(p.chrome)
             .child(
                 div()
                     .w(px(860.))
                     .h(px(550.))
                     .flex()
-                    .rounded(px(10.))
+                    .rounded(metrics::RADIUS_XL)
                     .overflow_hidden()
                     .border_1()
                     .border_color(p.border)
@@ -676,9 +677,11 @@ impl Render for Onboarding {
                                         )
                                         .loading(self.busy)
                                         .disabled(!can_continue || self.busy)
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.next(window, cx)
-                                        })),
+                                        .on_click(
+                                            cx.listener(|this, _, window, cx| {
+                                                this.next(window, cx)
+                                            }),
+                                        ),
                                     ),
                             ),
                     ),

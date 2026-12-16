@@ -2,7 +2,7 @@
 
 use svm_domain::JsonValue;
 
-use crate::mem::random_bytes;
+use crate::mem::{random_bytes, zeroize_slice};
 
 /// Sinh mật khẩu ngẫu nhiên mật mã học theo tùy chọn JSON.
 pub fn generate_password(options_json: &str) -> String {
@@ -30,14 +30,34 @@ pub fn generate_password(options_json: &str) -> String {
         charset.extend_from_slice(b"abcdefghijkmnopqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789");
     }
 
-    let mut rnd = vec![0u8; length];
-    random_bytes(&mut rnd);
     let mut out = String::with_capacity(length);
-    for b in rnd {
-        let idx = (b as usize) % charset.len();
-        out.push(charset[idx] as char);
+    let mut buf = [0u8; 64];
+    while out.len() < length {
+        random_bytes(&mut buf);
+        push_uniform_chars(&buf, &charset, length, &mut out);
     }
+    zeroize_slice(&mut buf);
     out
+}
+
+/// Maps random bytes to characters of `charset` with equal probability, until
+/// `out` holds `length` characters.
+///
+/// A plain `byte % charset.len()` favours the first `256 % len` characters
+/// (with 76 characters, 28 of them would come up a third more often). Bytes at
+/// or above the largest multiple of `len` that fits in a byte are skipped
+/// instead, so every character is equally likely.
+fn push_uniform_chars(bytes: &[u8], charset: &[u8], length: usize, out: &mut String) {
+    let n = charset.len();
+    let limit = 256 - (256 % n);
+    for &b in bytes {
+        if out.len() >= length {
+            break;
+        }
+        if (b as usize) < limit {
+            out.push(charset[b as usize % n] as char);
+        }
+    }
 }
 
 /// Kết quả đánh giá độ mạnh mật khẩu.
@@ -147,5 +167,61 @@ pub fn evaluate_password_strength(password: &str) -> PasswordStrength {
         percent,
         guesses,
         feedback,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn uniform_mapping_skips_biased_bytes() {
+        // 76 characters: 256 % 76 == 28, so bytes 228..=255 must be rejected.
+        let charset: Vec<u8> = (0..76u8).map(|i| b'!' + i).collect();
+        let mut out = String::new();
+        push_uniform_chars(&[227, 228, 255, 0, 75, 76], &charset, 10, &mut out);
+        let expected: String = [227 % 76, 0, 75, 0]
+            .iter()
+            .map(|&i| charset[i] as char)
+            .collect();
+        assert_eq!(out, expected);
+    }
+
+    #[test]
+    fn uniform_mapping_stops_at_length() {
+        let mut out = String::new();
+        push_uniform_chars(&[0, 1, 2, 3], b"ab", 3, &mut out);
+        assert_eq!(out, "aba");
+    }
+
+    #[test]
+    fn generated_password_has_requested_length_and_charset() {
+        let pwd = generate_password(r#"{"length":40,"symbols":false,"uppercase":false}"#);
+        assert_eq!(pwd.len(), 40);
+        assert!(pwd
+            .bytes()
+            .all(|c| c.is_ascii_lowercase() || (b'2'..=b'9').contains(&c)));
+    }
+
+    #[test]
+    fn every_character_is_equally_likely() {
+        // 76 characters; with modulo bias 28 of them would appear ~4/3 as often.
+        let mut counts = [0u32; 256];
+        for _ in 0..3000 {
+            for c in generate_password(r#"{"length":128}"#).bytes() {
+                counts[c as usize] += 1;
+            }
+        }
+        let seen: Vec<u32> = counts.iter().copied().filter(|&c| c > 0).collect();
+        assert_eq!(seen.len(), 76);
+        let mean = seen.iter().sum::<u32>() as f64 / seen.len() as f64;
+        // ~5050 per character (σ ≈ 71). With modulo bias, 28 characters sit
+        // ~19% above the mean and the rest ~11% below, far outside 7% (≈5σ).
+        for &c in &seen {
+            assert!(
+                (c as f64 - mean).abs() < mean * 0.07,
+                "count {c} vs mean {mean}"
+            );
+        }
     }
 }

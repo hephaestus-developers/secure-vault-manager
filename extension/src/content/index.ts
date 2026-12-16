@@ -14,7 +14,13 @@ import {
   PasskeyModalParams,
   promptPasskeyConsent,
 } from "./ui/passkey-modal";
+import { loadPrefs, onPrefsChanged } from "../services/prefs";
 import { getChromeApi } from "../services/protocol";
+
+// The in-page UI follows the desktop app's language and theme; both are read
+// before any of it can appear (it only shows after user interaction).
+void loadPrefs();
+onPrefsChanged(() => {});
 
 setupInlineAutofillOverlay();
 attachFormSubmitCapture();

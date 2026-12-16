@@ -5,6 +5,10 @@ ignore = [
     "RUSTSEC-2026-0370",
     "RUSTSEC-2026-0371",
     "RUSTSEC-2026-0372",
+    # Unmaintained, not vulnerable. Pulled in only by `gpui-kit` (svm-desktop UI); no
+    # maintained release exists upstream. Revisit when gpui-kit switches away.
+    { id = "RUSTSEC-2024-0436", reason = "paste: proc-macro used at build time by gpui-kit; unmaintained, no known vulnerability" },
+    { id = "RUSTSEC-2026-0192", reason = "ttf-parser: font parsing inside gpui-kit text stack; unmaintained, no known vulnerability" },
 ]
 
 [licenses]
@@ -12,10 +16,25 @@ allow = [
     "MIT",
     "Apache-2.0",
     "ISC",
+    "BSD-2-Clause",
     "BSD-3-Clause",
+    "0BSD",
     "Zlib",
+    "BSL-1.0",
+    "CC0-1.0",
+    "Unlicense",
     "Unicode-3.0",
     "CDLA-Permissive-2.0",
+]
+# MPL-2.0 is file-level copyleft: fine to link unmodified, but allowed only for crates
+# reviewed here rather than workspace-wide. All come from `gpui-kit` (svm-desktop UI).
+exceptions = [
+    # Build-time code generator for gpui's Apple platform crates; not shipped in binaries.
+    { crate = "cbindgen", allow = ["MPL-2.0"] },
+    # DirectWrite font bindings (Windows only).
+    { crate = "dwrote", allow = ["MPL-2.0"] },
+    # Tiny helper used by the `dirs`/`directories` crates.
+    { crate = "option-ext", allow = ["MPL-2.0"] },
 ]
 
 [bans]

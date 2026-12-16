@@ -44,31 +44,6 @@ pub fn candidate_bridge_socket_paths() -> Vec<PathBuf> {
     paths
 }
 
-/// Xác định đường dẫn Unix Domain Socket hoặc Named Pipe của tiến trình Desktop chính.
-pub fn resolve_bridge_socket_path() -> PathBuf {
-    let candidates = candidate_bridge_socket_paths();
-    for p in &candidates {
-        if p.exists() {
-            return p.clone();
-        }
-    }
-    candidates.into_iter().next().unwrap_or_else(|| {
-        #[cfg(unix)]
-        {
-            let user_suffix = env::var("USER")
-                .or_else(|_| env::var("LOGNAME"))
-                .unwrap_or_else(|_| "user".to_string());
-            PathBuf::from(format!(
-                "/tmp/hephaestus-svm-data-{user_suffix}/bridge.sock"
-            ))
-        }
-        #[cfg(not(unix))]
-        {
-            PathBuf::from("/tmp/hephaestus-svm-data/bridge.sock")
-        }
-    })
-}
-
 /// Thử chuyển tiếp nguyên vẹn khung bản tin JSON sang tiến trình Desktop qua Unix Socket hoặc Named Pipe.
 pub fn try_forward_to_desktop_socket(request_json: &str) -> Option<String> {
     let frame = IpcEndpoint::encode_frame(request_json.as_bytes()).ok()?;
@@ -237,6 +212,31 @@ pub fn launch_desktop_app() -> bool {
 }
 
 /// Bộ điều phối yêu cầu từ Browser Extension theo đặc tả `docs/06. Extension Bridge Protocol.md`.
+/// Why a content-script request may not read `item_url`'s secrets, if so.
+/// Mirrors svm-core's check: the popup may read anything; a page must name its
+/// site (`callerDomain`), and a missing one is refused (fail closed).
+fn caller_refusal(payload: &JsonValue, item_url: &str) -> Option<(&'static str, &'static str)> {
+    if payload.get_bool_or("fromPopup", false) {
+        return None;
+    }
+    let caller_domain = payload.get_str_or("callerDomain", "").trim();
+    if caller_domain.is_empty() {
+        return Some((
+            "MISSING_CALLER",
+            "Request from a web page has no caller domain",
+        ));
+    }
+    if !item_url.trim().is_empty()
+        && !svm_webauthn::is_matching_login_domain(item_url, caller_domain)
+    {
+        return Some((
+            "DOMAIN_MISMATCH",
+            "Credential does not match the current website domain",
+        ));
+    }
+    None
+}
+
 pub struct NativeHostRouter {
     vault: VaultService,
     allow_desktop_forward: bool,
@@ -295,9 +295,17 @@ impl NativeHostRouter {
                 data.insert("unlocked", JsonValue::Bool(false));
                 data.insert("desktopRunning", JsonValue::Bool(false));
                 data.insert("configured", JsonValue::Bool(self.vault.is_configured()));
-                data.insert("version", JsonValue::String("2026.11.0".to_string()));
+                data.insert(
+                    "version",
+                    JsonValue::String(env!("CARGO_PKG_VERSION").to_string()),
+                );
                 data.insert("bridgeListening", JsonValue::Bool(false));
                 data.insert("biometricAvailable", JsonValue::Bool(false));
+                // Read from the settings file, so the extension matches the
+                // app even while the app is not running.
+                let (language, theme) = self.vault.storage().ui_preferences();
+                data.insert("language", JsonValue::String(language));
+                data.insert("theme", JsonValue::String(theme));
                 Self::ok_envelope(request_id, "vault_status", data)
             }
             "unlock_vault" | "unlock_vault_biometric" => {
@@ -403,8 +411,6 @@ impl NativeHostRouter {
                     "itemId",
                     payload.get_str_or("item_id", payload.get_str_or("id", "")),
                 );
-                let caller_domain = payload.get_str_or("callerDomain", "");
-                let from_popup = payload.get_bool_or("fromPopup", false);
                 let Some(item) = self
                     .vault
                     .items()
@@ -413,16 +419,8 @@ impl NativeHostRouter {
                 else {
                     return Self::error_envelope(request_id, "NOT_FOUND", "Credential not found");
                 };
-                if !from_popup
-                    && !caller_domain.is_empty()
-                    && !item.website_url.trim().is_empty()
-                    && !svm_webauthn::is_matching_login_domain(&item.website_url, caller_domain)
-                {
-                    return Self::error_envelope(
-                        request_id,
-                        "DOMAIN_MISMATCH",
-                        "Credential does not match the current website domain",
-                    );
+                if let Some((code, message)) = caller_refusal(&payload, &item.website_url) {
+                    return Self::error_envelope(request_id, code, message);
                 }
                 let mut data = JsonValue::new_object();
                 data.insert("id", JsonValue::String(item.id.clone()));
@@ -524,8 +522,6 @@ impl NativeHostRouter {
                     );
                 }
                 let item_id = payload.get_str_or("itemId", "");
-                let caller_domain = payload.get_str_or("callerDomain", "");
-                let from_popup = payload.get_bool_or("fromPopup", false);
                 let secret = if !item_id.is_empty() {
                     let found = self
                         .vault
@@ -533,19 +529,8 @@ impl NativeHostRouter {
                         .iter()
                         .find(|it| !it.trashed && it.id == item_id);
                     if let Some(it) = found {
-                        if !from_popup
-                            && !caller_domain.is_empty()
-                            && !it.website_url.trim().is_empty()
-                            && !svm_webauthn::is_matching_login_domain(
-                                &it.website_url,
-                                caller_domain,
-                            )
-                        {
-                            return Self::error_envelope(
-                                request_id,
-                                "DOMAIN_MISMATCH",
-                                "TOTP item does not match the current website domain",
-                            );
+                        if let Some((code, message)) = caller_refusal(&payload, &it.website_url) {
+                            return Self::error_envelope(request_id, code, message);
                         }
                         it.totp_secret.clone()
                     } else {
@@ -807,6 +792,24 @@ impl NativeHostRouter {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn caller_check_fails_closed_without_caller_domain() {
+        let parse = |s: &str| JsonValue::parse(s).unwrap();
+        let url = "https://github.com";
+        assert_eq!(
+            caller_refusal(&parse("{}"), url).unwrap().0,
+            "MISSING_CALLER"
+        );
+        assert_eq!(
+            caller_refusal(&parse(r#"{"callerDomain":"evil.example"}"#), url)
+                .unwrap()
+                .0,
+            "DOMAIN_MISMATCH"
+        );
+        assert!(caller_refusal(&parse(r#"{"callerDomain":"github.com"}"#), url).is_none());
+        assert!(caller_refusal(&parse(r#"{"fromPopup":true}"#), url).is_none());
+    }
 
     #[test]
     fn test_native_host_router_actions() {

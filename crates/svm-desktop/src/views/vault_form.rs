@@ -1,4 +1,4 @@
-//! Create or edit a vault: name, description and icon (Qt NewVaultDialog).
+//! Create or edit a vault: name, description and icon.
 
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{h_flex, v_flex, WindowExt as _};
@@ -139,11 +139,11 @@ impl Render for VaultForm {
         let p = *Palette::get(cx);
         v_flex()
             .gap_3()
-            .child(widgets::caption(tr("Vault Name"), cx))
+            .child(widgets::field_label(tr("Vault Name"), cx))
             .child(Input::new(&self.name))
-            .child(widgets::caption(tr("Description"), cx))
+            .child(widgets::field_label(tr("Description"), cx))
             .child(Input::new(&self.description))
-            .child(widgets::caption(tr("Icon"), cx))
+            .child(widgets::field_label(tr("Icon"), cx))
             .child(
                 h_flex()
                     .gap_2()

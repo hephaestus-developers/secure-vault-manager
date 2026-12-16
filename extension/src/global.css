@@ -1,6 +1,6 @@
 /**
  * @file extension/src/global.css
- * @brief Bảng màu Enterprise Design Tokens (Light / Dark) và biến thiết kế toàn cục cho Extension Popup.
+ * @brief Bảng màu (Light / Dark) đồng bộ với ứng dụng desktop (`crates/svm-desktop/src/theme.rs`) và biến thiết kế toàn cục cho Extension Popup.
  */
 
 :root,
@@ -8,77 +8,67 @@
   color-scheme: light;
 
   /* 1. Nền, Bề mặt & Chữ */
-  --background: #f4f4f6;
+  --background: #eef1f4;
   --surface: #ffffff;
   --surface-overlay: #ffffff;
-  --foreground: #2c2c2c;
-  --muted-foreground: #666666;
+  --foreground: #17212b;
+  --muted-foreground: #526070;
 
   /* 2. Viền */
-  --border: #e4e4e7;
-  --border-strong: #d4d4d8;
-  --border-input: #8a8a93;
+  --border: #e1e6eb;
+  --border-strong: #c9d1d9;
+  --border-input: #7a8896;
   --border-focus: var(--info);
-  --tab-rail: color-mix(in srgb, var(--foreground) 10%, transparent);
 
   /* 3. Màu nhấn & CTA */
-  --primary: #181818;
-  --primary-hover: #2e2e2e;
+  --primary: #0d7480;
+  --primary-hover: #0b646e;
   --primary-foreground: #ffffff;
-  --primary-light: #1818180d;
+  --primary-light: #0d74801a;
   --link: var(--info);
-  --selection: #2563eb33;
+  --selection: #0d74801f;
 
   /* 4. Tương tác */
-  --hover-1: #0000000a;
-  --hover-2: #00000012;
-  --hover-3: #0000001c;
-  --ring-focus: #1d4ed83f;
+  --hover-1: #17212b0d;
+  --hover-2: #17212b17;
+  --hover-3: #17212b24;
+  --ring-focus: #0d748040;
   --disabled-bg: #0000000f;
-  --disabled-foreground: #2c2c2c73;
+  --disabled-foreground: #17212b73;
   --scrim: #00000066;
 
   /* 5. Semantic */
-  --danger: #c70036;
-  --danger-bg: #fff1f2;
-  --danger-border: #fecdd3;
+  --danger: #b42335;
+  --danger-bg: #fdeeee;
+  --danger-border: #f2c4c8;
   --danger-foreground: #ffffff;
 
-  --success: #007a55;
-  --success-bg: #ecfdf5;
-  --success-border: #a4f4cf;
+  --success: #1b7a3d;
+  --success-bg: #eaf6ee;
+  --success-border: #b5dcc2;
 
-  --warning: #bb4d00;
-  --warning-bg: #fffbeb;
-  --warning-border: #fee685;
+  --warning: #8f5400;
+  --warning-bg: #fdf4e3;
+  --warning-border: #ecd3a0;
 
-  --info: #1d4ed8;
-  --info-hover: #1e40af;
-  --info-bg: #eff6ff;
-  --info-border: #bfdbfe;
+  --info: #0d7480;
+  --info-hover: #0b646e;
+  --info-bg: #e3f1f2;
+  --info-border: #a9d2d6;
 
-  --neutral: #52525c;
-  --neutral-bg: #f4f4f5;
-  --neutral-border: #e4e4e7;
+  --neutral: #526070;
+  --neutral-bg: #eef1f4;
+  --neutral-border: #d5dce3;
 
   /* 6. Đổ bóng */
   --shadow-sm: 0 1px 2px #0000000f;
   --shadow-md: 0 4px 12px #00000014;
   --shadow-lg: 0 12px 32px #0000001f;
 
-  /* 7. Category (Biểu đồ & Phân loại) */
-  --cat-1: #2563eb;
-  --cat-2: #0d9488;
-  --cat-3: #7c3aed;
-  --cat-4: #c026d3;
-  --cat-5: #d97706;
-  --cat-6: #e11d48;
-
-  /* Legacy aliases mapped to new tokens for seamless component compatibility */
-  --bg-crust: var(--background);
+  /* Short aliases used by the popup components (popup.module.css) */
   --bg-base: var(--background);
   --bg-mantle: var(--surface);
-  --bg-surface0: #ececef;
+  --bg-surface0: #f5f7f9;
   --bg-surface1: var(--hover-2);
   --text-primary: var(--foreground);
   --text-secondary: var(--muted-foreground);
@@ -94,162 +84,61 @@
   --card-shadow: var(--shadow-md);
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    color-scheme: dark;
-
-    /* 1. Nền, Bề mặt & Chữ */
-    --background: #05060f;
-    --surface: #0f111a;
-    --surface-overlay: #171a26;
-    --foreground: #e9edf5;
-    --muted-foreground: #8b93a7;
-
-    /* 2. Viền */
-    --border: #a0b4dc1f;
-    --border-strong: #a0b4dc29;
-    --border-input: #5f6779;
-    --border-focus: #60a5fab3;
-    --tab-rail: color-mix(in srgb, var(--foreground) 10%, transparent);
-
-    /* 3. Màu nhấn & CTA */
-    --primary: #e9edf5;
-    --primary-hover: #cfd5e0;
-    --primary-foreground: #05060f;
-    --primary-light: #e9edf51a;
-    --link: var(--info);
-    --selection: #60a5fa40;
-
-    /* 4. Tương tác */
-    --hover-1: #ffffff0d;
-    --hover-2: #ffffff14;
-    --hover-3: #ffffff21;
-    --ring-focus: #60a5fa40;
-    --disabled-bg: #ffffff0f;
-    --disabled-foreground: #e9edf56b;
-    --scrim: #000000a6;
-
-    /* 5. Semantic */
-    --danger: #ff637e;
-    --danger-bg: #ff20561a;
-    --danger-border: #ff20564d;
-    --danger-foreground: #05060f;
-
-    --success: #00d492;
-    --success-bg: #00bc7d26;
-    --success-border: #00bc7d4d;
-
-    --warning: #ff8904;
-    --warning-bg: #fe9a0026;
-    --warning-border: #fe9a004d;
-
-    --info: #60a5fa;
-    --info-hover: #93c5fd;
-    --info-bg: #3b82f626;
-    --info-border: #3b82f64d;
-
-    --neutral: #9f9fa9;
-    --neutral-bg: #71717b26;
-    --neutral-border: #71717b4d;
-
-    /* 6. Đổ bóng */
-    --shadow-sm: 0 1px 2px #00000066;
-    --shadow-md: 0 4px 12px #00000080;
-    --shadow-lg: 0 12px 32px #000000a6;
-
-    /* 7. Category (Biểu đồ & Phân loại) */
-    --cat-1: #60a5fa;
-    --cat-2: #2dd4bf;
-    --cat-3: #a78bfa;
-    --cat-4: #e879f9;
-    --cat-5: #fbbf24;
-    --cat-6: #fb7185;
-
-    /* Legacy aliases mapped to new tokens */
-    --bg-crust: var(--background);
-    --bg-base: var(--background);
-    --bg-mantle: var(--surface);
-    --bg-surface0: var(--surface-overlay);
-    --bg-surface1: var(--hover-2);
-    --text-primary: var(--foreground);
-    --text-secondary: var(--muted-foreground);
-    --text-muted: var(--muted-foreground);
-    --accent-primary: var(--info);
-    --accent-hover: var(--info-hover);
-    --btn-primary-fg: #05060f;
-    --status-success: var(--success);
-    --status-warning: var(--warning);
-    --status-danger: var(--danger);
-    --border-subtle: var(--border);
-    --border-hover: var(--border-strong);
-    --card-shadow: var(--shadow-md);
-  }
-}
-
 [data-theme="dark"] {
   color-scheme: dark;
 
-  --background: #05060f;
-  --surface: #0f111a;
-  --surface-overlay: #171a26;
-  --foreground: #e9edf5;
-  --muted-foreground: #8b93a7;
+  --background: #10151b;
+  --surface: #171e26;
+  --surface-overlay: #232d38;
+  --foreground: #e4eaf0;
+  --muted-foreground: #97a5b3;
 
-  --border: #a0b4dc1f;
-  --border-strong: #a0b4dc29;
-  --border-input: #5f6779;
-  --border-focus: #60a5fab3;
-  --tab-rail: color-mix(in srgb, var(--foreground) 10%, transparent);
+  --border: #29333e;
+  --border-strong: #374553;
+  --border-input: #6b7b8b;
+  --border-focus: #5ec4cc;
 
-  --primary: #e9edf5;
-  --primary-hover: #cfd5e0;
-  --primary-foreground: #05060f;
-  --primary-light: #e9edf51a;
+  --primary: #5ec4cc;
+  --primary-hover: #82d6dc;
+  --primary-foreground: #06181a;
+  --primary-light: #5ec4cc1a;
   --link: var(--info);
-  --selection: #60a5fa40;
+  --selection: #5ec4cc29;
 
   --hover-1: #ffffff0d;
-  --hover-2: #ffffff14;
-  --hover-3: #ffffff21;
-  --ring-focus: #60a5fa40;
+  --hover-2: #ffffff17;
+  --hover-3: #ffffff24;
+  --ring-focus: #5ec4cc40;
   --disabled-bg: #ffffff0f;
-  --disabled-foreground: #e9edf56b;
+  --disabled-foreground: #e4eaf06b;
   --scrim: #000000a6;
 
-  --danger: #ff637e;
-  --danger-bg: #ff20561a;
-  --danger-border: #ff20564d;
-  --danger-foreground: #05060f;
+  --danger: #ff8a8f;
+  --danger-bg: #ff8a8f1f;
+  --danger-border: #ff8a8f52;
+  --danger-foreground: #2a0608;
 
-  --success: #00d492;
-  --success-bg: #00bc7d26;
-  --success-border: #00bc7d4d;
+  --success: #6fcf8e;
+  --success-bg: #6fcf8e1f;
+  --success-border: #6fcf8e4d;
 
-  --warning: #ff8904;
-  --warning-bg: #fe9a0026;
-  --warning-border: #fe9a004d;
+  --warning: #f0b35a;
+  --warning-bg: #f0b35a1f;
+  --warning-border: #f0b35a4d;
 
-  --info: #60a5fa;
-  --info-hover: #93c5fd;
-  --info-bg: #3b82f626;
-  --info-border: #3b82f64d;
+  --info: #5ec4cc;
+  --info-hover: #82d6dc;
+  --info-bg: #5ec4cc1f;
+  --info-border: #5ec4cc52;
 
-  --neutral: #9f9fa9;
-  --neutral-bg: #71717b26;
-  --neutral-border: #71717b4d;
+  --neutral: #97a5b3;
+  --neutral-bg: #97a5b31f;
+  --neutral-border: #97a5b347;
 
   --shadow-sm: 0 1px 2px #00000066;
   --shadow-md: 0 4px 12px #00000080;
   --shadow-lg: 0 12px 32px #000000a6;
 
-  --cat-1: #60a5fa;
-  --cat-2: #2dd4bf;
-  --cat-3: #a78bfa;
-  --cat-4: #e879f9;
-  --cat-5: #fbbf24;
-  --cat-6: #fb7185;
-
-  --bg-crust: var(--background);
   --bg-base: var(--background);
   --bg-mantle: var(--surface);
   --bg-surface0: var(--surface-overlay);
@@ -259,7 +148,7 @@
   --text-muted: var(--muted-foreground);
   --accent-primary: var(--info);
   --accent-hover: var(--info-hover);
-  --btn-primary-fg: #05060f;
+  --btn-primary-fg: #06181a;
   --status-success: var(--success);
   --status-warning: var(--warning);
   --status-danger: var(--danger);
@@ -278,9 +167,21 @@
   padding: 0;
 }
 
+html,
 body {
+  /* The popup is a fixed 360 x 560 frame (Chrome allows up to 800 x 600):
+     only .contentArea scrolls, so a scrollbar can never push content sideways
+     and the popup does not change size between screens. */
   width: 360px;
-  min-height: 480px;
+  height: 560px;
+  overflow: hidden;
+}
+
+#svm-popup-root {
+  height: 100%;
+}
+
+body {
   background-color: var(--background);
   color: var(--foreground);
   font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;

@@ -128,9 +128,12 @@ impl VaultService {
         item.updated_at = now;
         item.has_totp = !item.totp_secret.trim().is_empty();
 
-        if !item.password.is_empty() {
-            item.password_strength_score = evaluate_password_strength(&item.password).percent;
-        }
+        // 0 means "no password", so a cleared password drops its old score.
+        item.password_strength_score = if item.password.is_empty() {
+            0
+        } else {
+            evaluate_password_strength(&item.password).percent
+        };
 
         let out_id = item.id.clone();
         let existing = self.items.iter().position(|it| it.id == out_id);
@@ -428,14 +431,6 @@ impl VaultService {
         }
         self.storage
             .export_attachment_file(&self.dek, attachment_id, Path::new(dst_path))
-    }
-
-    /// Đọc nội dung tệp đính kèm vào bộ nhớ.
-    pub fn read_attachment(&self, attachment_id: &str) -> Result<Vec<u8>, DomainError> {
-        if !self.unlocked {
-            return Err(DomainError::Locked);
-        }
-        self.storage.load_attachment(&self.dek, attachment_id)
     }
 
     /// Xóa một tệp đính kèm.

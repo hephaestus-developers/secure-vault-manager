@@ -35,6 +35,19 @@ pub enum AppEvent {
     /// Another launch asked for a new item (`--new-item`); see
     /// [`AppState::take_new_item_request`].
     NewItemRequested,
+    /// The menubar's Item menu asked for an action on the selected item.
+    ItemCommand(ItemCommand),
+    /// The sidebar was collapsed or expanded ([`AppState::sidebar_collapsed`]).
+    ToggleSidebar,
+}
+
+/// Actions the menubar's Item menu runs on the item selected in the list.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ItemCommand {
+    Edit,
+    ToggleFavorite,
+    MoveTo(String),
+    Trash,
 }
 
 pub struct AppState {
@@ -44,6 +57,12 @@ pub struct AppState {
     pub vaults: Vec<VaultProfile>,
     pub active_vault: String,
     pub items: Vec<VaultItem>,
+    /// Id of the item selected in the workspace list, for the menubar's
+    /// Item menu. Set by the workspace; cleared on lock.
+    pub selected_item: Option<String>,
+    /// Whether the workspace sidebar is collapsed to icons. Kept here so the
+    /// View menu can name its entry "Expand" or "Collapse Sidebar".
+    pub sidebar_collapsed: bool,
     settings: JsonValue,
     last_activity: Instant,
     /// SHA-256 of the secret this app last put on the clipboard, so it only
@@ -74,6 +93,8 @@ impl AppState {
             active_vault: primary_vault(&list.vaults),
             vaults: list.vaults,
             items: Vec::new(),
+            selected_item: None,
+            sidebar_collapsed: false,
             settings,
             core,
             last_activity: Instant::now(),
@@ -127,8 +148,7 @@ impl AppState {
 
     // ── Background services ────────────────────────────────────────────
 
-    /// Starts the browser bridge and SSH agent as configured (Qt did this
-    /// when its main window was created).
+    /// Starts the browser bridge and SSH agent as configured.
     fn start_services(&mut self) {
         if self.setting_bool("browser_bridge_enabled", true) {
             self.enable_bridge();
@@ -275,6 +295,9 @@ impl AppState {
             }
             CoreEvent::ServicesChanged => cx.notify(),
             CoreEvent::SettingsChanged => self.settings = self.core.settings(),
+            CoreEvent::ClipboardCopy(request) => {
+                self.copy_to_clipboard(request.value, request.sensitive, cx)
+            }
             _ => {}
         }
     }
@@ -300,6 +323,9 @@ impl AppState {
         }
         self.unlocked = false;
         self.items.clear();
+        self.selected_item = None;
+        // The next unlock opens a fresh workspace with the sidebar expanded.
+        self.sidebar_collapsed = false;
         self.favicons.clear();
         if self.settings.get_bool_or("clear_clipboard_on_lock", true) {
             self.wipe_own_clipboard(cx);
@@ -377,6 +403,23 @@ impl AppState {
     }
 
     /// Consumes a pending command-line new-item request.
+    /// Asks the workspace to run `command` on the selected item.
+    pub fn item_command(&mut self, command: ItemCommand, cx: &mut Context<Self>) {
+        if self.unlocked && self.selected_item.is_some() {
+            cx.emit(AppEvent::ItemCommand(command));
+        }
+    }
+
+    /// Asks the workspace to collapse or expand its sidebar (View menu).
+    /// Collapses or expands the workspace sidebar (View menu, Ctrl+B).
+    pub fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
+        if self.unlocked {
+            self.sidebar_collapsed = !self.sidebar_collapsed;
+            cx.emit(AppEvent::ToggleSidebar);
+            cx.notify();
+        }
+    }
+
     pub fn take_new_item_request(&mut self) -> bool {
         std::mem::take(&mut self.new_item_requested)
     }
@@ -428,7 +471,10 @@ impl AppState {
     }
 
     pub fn language(&self) -> Language {
-        Language::from_code(self.settings.get_str_or("language", "en"))
+        Language::from_code(
+            self.settings
+                .get_str_or("language", Language::DEFAULT.code()),
+        )
     }
 
     /// Seconds after which a copied secret is wiped from the clipboard

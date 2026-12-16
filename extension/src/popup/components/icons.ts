@@ -1,6 +1,6 @@
 /**
  * @file extension/src/popup/components/icons.ts
- * @brief Unified SVG icon catalog synchronized with Desktop App (ui/resources/icons).
+ * @brief Unified SVG icon catalog synchronized with the desktop app (crates/svm-desktop/resources/icons).
  */
 
 export function createSvgElement<T extends SVGElement>(
@@ -43,7 +43,7 @@ export function createSvgPathIcon(pathData: string, size = 14): SVGSVGElement {
 }
 
 /**
- * Search icon matching ui/resources/icons/actions/search.svg.
+ * Search icon matching crates/svm-desktop/resources/icons/actions/search.svg.
  */
 export function createSearchIcon(size = 14): SVGSVGElement {
   const svg = createBaseSvg("0 0 24 24", size, size, 2);
@@ -64,7 +64,7 @@ export function createSearchIcon(size = 14): SVGSVGElement {
 }
 
 /**
- * Copy icon matching ui/resources/icons/actions/copy.svg.
+ * Copy icon matching crates/svm-desktop/resources/icons/actions/copy.svg.
  */
 export function createCopyIcon(size = 14): SVGSVGElement {
   const svg = createBaseSvg("0 0 24 24", size, size, 2);
@@ -85,7 +85,7 @@ export function createCopyIcon(size = 14): SVGSVGElement {
 }
 
 /**
- * Lock icon matching ui/resources/icons/security/lock.svg.
+ * Lock icon matching crates/svm-desktop/resources/icons/security/lock.svg.
  */
 export function createLockIcon(size = 16): SVGSVGElement {
   const svg = createBaseSvg("0 0 24 24", size, size, 2);
@@ -106,7 +106,7 @@ export function createLockIcon(size = 16): SVGSVGElement {
 }
 
 /**
- * Unlock icon matching ui/resources/icons/security/unlock.svg.
+ * Unlock icon matching crates/svm-desktop/resources/icons/security/unlock.svg.
  */
 export function createUnlockIcon(size = 16): SVGSVGElement {
   const svg = createBaseSvg("0 0 24 24", size, size, 2);
@@ -127,7 +127,7 @@ export function createUnlockIcon(size = 16): SVGSVGElement {
 }
 
 /**
- * Eye icon matching ui/resources/icons/actions/eye.svg.
+ * Eye icon matching crates/svm-desktop/resources/icons/actions/eye.svg.
  */
 export function createEyeIcon(size = 16): SVGSVGElement {
   const svg = createBaseSvg("0 0 24 24", size, size, 2);
@@ -145,7 +145,7 @@ export function createEyeIcon(size = 16): SVGSVGElement {
 }
 
 /**
- * Eye-off icon matching ui/resources/icons/actions/eye_off.svg.
+ * Eye-off icon matching crates/svm-desktop/resources/icons/actions/eye_off.svg.
  */
 export function createEyeOffIcon(size = 16): SVGSVGElement {
   const svg = createBaseSvg("0 0 24 24", size, size, 2);
@@ -168,22 +168,6 @@ export function createEyeOffIcon(size = 16): SVGSVGElement {
   svg.appendChild(p2);
   svg.appendChild(p3);
   svg.appendChild(line);
-  return svg;
-}
-
-/**
- * Shield check icon matching ui/resources/icons/security/shield_check.svg.
- */
-export function createShieldCheckIcon(size = 18): SVGSVGElement {
-  const svg = createBaseSvg("0 0 24 24", size, size, 2);
-  const p1 = createSvgElement<SVGPathElement>("path", {
-    d: "M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z",
-  });
-  const p2 = createSvgElement<SVGPathElement>("path", {
-    d: "M9 12l2 2 4-4",
-  });
-  svg.appendChild(p1);
-  svg.appendChild(p2);
   return svg;
 }
 
@@ -214,7 +198,7 @@ export function createShieldAlertIcon(size = 28): SVGSVGElement {
 }
 
 /**
- * Key icon matching ui/resources/icons/categories/category_login.svg.
+ * Key icon matching crates/svm-desktop/resources/icons/categories/category_login.svg.
  */
 export function createKeyIcon(size = 16): SVGSVGElement {
   const svg = createBaseSvg("0 0 24 24", size, size, 2);
@@ -232,7 +216,7 @@ export function createKeyIcon(size = 16): SVGSVGElement {
 }
 
 /**
- * Passkey icon matching ui/resources/icons/categories/category_passkey.svg.
+ * Passkey icon matching crates/svm-desktop/resources/icons/categories/category_passkey.svg.
  */
 export function createPasskeyIcon(size = 16): SVGSVGElement {
   const svg = createBaseSvg("0 0 24 24", size, size, 2);
@@ -344,7 +328,7 @@ export function createSpinnerIcon(size = 14): SVGSVGElement {
 }
 
 /**
- * Checkmark icon matching ui/resources/icons/controls/checkbox_check.svg.
+ * Checkmark icon matching crates/svm-desktop/resources/icons/controls/checkbox_check.svg.
  */
 export function createCheckIcon(size = 16, strokeWidth = 2.5): SVGSVGElement {
   const svg = createBaseSvg("0 0 24 24", size, size, strokeWidth);
@@ -356,7 +340,7 @@ export function createCheckIcon(size = 16, strokeWidth = 2.5): SVGSVGElement {
 }
 
 /**
- * Close cross icon matching ui/resources/icons/controls/win_close.svg.
+ * Close cross icon matching crates/svm-desktop/resources/icons/controls/win_close.svg.
  */
 export function createCloseIcon(size = 14): SVGSVGElement {
   const svg = createBaseSvg("0 0 24 24", size, size, 2.2);
@@ -374,18 +358,6 @@ export function createCloseIcon(size = 14): SVGSVGElement {
   });
   svg.appendChild(l1);
   svg.appendChild(l2);
-  return svg;
-}
-
-/**
- * Chevron down icon matching ui/resources/icons/controls/chevron_down.svg.
- */
-export function createChevronDownIcon(size = 14): SVGSVGElement {
-  const svg = createBaseSvg("0 0 24 24", size, size, 2.2);
-  const polyline = createSvgElement<SVGPolylineElement>("polyline", {
-    points: "6 9 12 15 18 9",
-  });
-  svg.appendChild(polyline);
   return svg;
 }
 

@@ -143,34 +143,6 @@ pub fn encode_cose_key_p256(x_bytes: &[u8], y_bytes: &[u8]) -> Vec<u8> {
     out
 }
 
-/// Đóng gói COSE Key cho thuật toán EdDSA (Ed25519 / RFC 8152).
-/// - 1: 1 (kty: OKP)
-/// - 3: -8 (alg: EdDSA)
-/// - -1: 6 (crv: Ed25519)
-/// - -2: x-coordinate (32 bytes public key)
-pub fn encode_cose_key_ed25519(public_key: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(48);
-    encode_map_header(4, &mut out);
-
-    // 1 (kty) -> 1 (OKP)
-    encode_uint(1, &mut out);
-    encode_uint(1, &mut out);
-
-    // 3 (alg) -> -8 (EdDSA)
-    encode_uint(3, &mut out);
-    encode_neg_int(-8, &mut out);
-
-    // -1 (crv) -> 6 (Ed25519)
-    encode_neg_int(-1, &mut out);
-    encode_uint(6, &mut out);
-
-    // -2 (x) -> 32 bytes
-    encode_neg_int(-2, &mut out);
-    encode_bytes(public_key, &mut out);
-
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

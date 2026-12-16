@@ -1,5 +1,5 @@
 //! Revision history of an item: pick an earlier snapshot, preview it and
-//! restore it (Qt RevisionHistoryDialog).
+//! restore it.
 
 use std::rc::Rc;
 
@@ -99,7 +99,7 @@ impl HistoryView {
                 )
                 .child(div().flex_1().min_w_0().truncate().child(value))
         };
-        let mut card = widgets::section_card(tr("SNAPSHOT PREVIEW"), cx)
+        let mut card = widgets::section_card(tr("Snapshot Preview"), cx)
             .child(row(tr("Title"), snapshot.title.clone()))
             .child(row(
                 tr("Category"),

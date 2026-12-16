@@ -120,4 +120,57 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(dir);
     }
+
+    #[test]
+    fn test_cli_item_edit_move_and_masked_get() {
+        let dir = std::env::temp_dir().join("svm-cli-edit-move-test");
+        let dir = dir.to_str().expect("utf-8 temp dir").to_string();
+        let _ = std::fs::remove_dir_all(&dir);
+        let run = |extra: &[&str]| {
+            let mut args = vec!["svm-cli", "--data-dir", &dir, "--password", "Master!2026"];
+            args.extend_from_slice(extra);
+            execute_cli(&vec_args(&args))
+        };
+        run(&["init"]).expect("init");
+        run(&["vault", "create", "--name", "Work"]).expect("vault create");
+
+        // `--password` after `item add` is the item's password, not the master one.
+        let add = run(&[
+            "item",
+            "add",
+            "--title",
+            "Mail",
+            "--password",
+            "Item!pw",
+            "--vault",
+            "work",
+        ])
+        .expect("item add");
+        let id = add
+            .split(r#""id":""#)
+            .nth(1)
+            .and_then(|s| s.split('"').next());
+        let id = id.expect("item id").to_string();
+
+        let masked = run(&["item", "get", &id]).expect("item get");
+        assert!(!masked.contains("Item!pw"), "secret leaked: {masked}");
+        assert!(masked.contains(r#""password":"********""#));
+        assert!(run(&["item", "get", &id, "--reveal"])
+            .expect("reveal")
+            .contains("Item!pw"));
+
+        run(&["item", "edit", &id, "--password", "New!pw", "--favorite"]).expect("edit");
+        let revealed = run(&["item", "get", &id, "--reveal"]).expect("reveal");
+        assert!(revealed.contains("New!pw") && revealed.contains(r#""isFavorite":true"#));
+        assert!(run(&["item", "edit", &id]).is_err(), "edit with no change");
+
+        let moved = run(&["item", "move", &id, "personal"]).expect("move");
+        assert!(moved.contains(r#""moved":true"#));
+        assert!(run(&["item", "get", &id])
+            .expect("get")
+            .contains(r#""vaultId":"personal""#));
+        assert!(run(&["item", "move", &id, "missing"]).is_err());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

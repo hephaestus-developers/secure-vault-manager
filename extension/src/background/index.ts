@@ -8,12 +8,16 @@ import {
   BridgeRequest,
   createBridgeRequest,
   detectCurrentBrowserName,
+  extensionVersion,
   getChromeApi,
 } from "../services/protocol";
+import { loadPrefs } from "../services/prefs";
 import { PasskeyRouter } from "./passkey_router";
 import { clearCropSession, handleQrCropSelected, handleStartQrCrop } from "./qr_crop_handler";
 import { BridgeTransport } from "./transport";
 
+// Known preferences first, so the first status reply only writes on a change.
+void loadPrefs();
 const transport = new BridgeTransport();
 const passkeyRouter = new PasskeyRouter(transport);
 
@@ -86,6 +90,44 @@ async function clearPendingLoginForTab(tabId: number): Promise<void> {
 // Danh sách các itemId đã được truy vấn và cấp phép cho từng tab cụ thể
 // Ngăn chặn việc một trang web gọi fill_credential với itemId của trang web khác
 const authorizedTabItems = new Map<number, Set<string>>();
+const AUTHORIZED_ITEMS_KEY_PREFIX = "svm_authorized_items_";
+
+// The browser may stop this service worker between showing a page its logins
+// and the user picking one; each tab's set is mirrored to `storage.session`
+// (memory only, never written to disk, not readable by content scripts) under
+// its own key, so a legitimate fill is not refused after a restart and saving
+// one tab never touches another's.
+const authorizedItemsKey = (tabId: number) => `${AUTHORIZED_ITEMS_KEY_PREFIX}${tabId}`;
+
+async function saveAuthorizedItems(tabId: number, ids: Set<string>): Promise<void> {
+  try {
+    await chromeApi?.storage?.session?.set({ [authorizedItemsKey(tabId)]: [...ids] });
+  } catch {
+    // storage.session is unavailable: keep the in-memory map only.
+  }
+}
+
+async function authorizedItemsForTab(tabId: number): Promise<Set<string> | undefined> {
+  const mem = authorizedTabItems.get(tabId);
+  if (mem || !chromeApi?.storage?.session) return mem;
+  try {
+    const key = authorizedItemsKey(tabId);
+    const ids = (await chromeApi.storage.session.get(key))?.[key];
+    if (Array.isArray(ids)) {
+      const set = new Set<string>(ids.map(String));
+      authorizedTabItems.set(tabId, set);
+      return set;
+    }
+  } catch {
+    // ignore
+  }
+  return undefined;
+}
+
+function forgetAuthorizedItems(tabId: number): void {
+  authorizedTabItems.delete(tabId);
+  void chromeApi?.storage?.session?.remove?.(authorizedItemsKey(tabId))?.catch?.(() => {});
+}
 
 // Theo dõi điều hướng Tab để nhắc lưu mật khẩu khi tải trang mới và xóa cấp phép cũ
 if (chromeApi?.tabs?.onUpdated) {
@@ -93,7 +135,7 @@ if (chromeApi?.tabs?.onUpdated) {
     (tabId: number, changeInfo: { status?: string; url?: string }) => {
       if (changeInfo.url) {
         // Tab điều hướng sang URL mới -> xóa danh sách item cũ đã cấp phép
-        authorizedTabItems.delete(tabId);
+        forgetAuthorizedItems(tabId);
       }
       if (changeInfo.status === "complete") {
         void getPendingLoginForTab(tabId).then((entry) => {
@@ -114,7 +156,7 @@ if (chromeApi?.tabs?.onUpdated) {
 if (chromeApi?.tabs?.onRemoved) {
   chromeApi.tabs.onRemoved.addListener((tabId: number) => {
     void clearPendingLoginForTab(tabId);
-    authorizedTabItems.delete(tabId);
+    forgetAuthorizedItems(tabId);
   });
 }
 
@@ -241,7 +283,7 @@ if (chromeApi?.runtime?.onMessage) {
           const req = createBridgeRequest("unlock_vault", {
             password,
             browser: detectCurrentBrowserName(),
-            version: "2026.11.0",
+            version: extensionVersion(),
           });
           const resp = await transport.dispatch<any>(req);
           const unlocked = Boolean(resp.ok && resp.payload?.unlocked);
@@ -263,7 +305,7 @@ if (chromeApi?.runtime?.onMessage) {
         if (message.action === "unlock_vault_biometric") {
           const req = createBridgeRequest("unlock_vault_biometric", {
             browser: detectCurrentBrowserName(),
-            version: "2026.11.0",
+            version: extensionVersion(),
           });
           const resp = await transport.dispatch<any>(req);
           const unlocked = Boolean(resp.ok && resp.payload?.unlocked);
@@ -316,7 +358,7 @@ if (chromeApi?.runtime?.onMessage) {
             );
           }
           if (resp.ok && Array.isArray(resp.payload?.credentials) && senderTabId) {
-            let itemSet = authorizedTabItems.get(senderTabId);
+            let itemSet = await authorizedItemsForTab(senderTabId);
             if (!itemSet) {
               itemSet = new Set<string>();
               authorizedTabItems.set(senderTabId, itemSet);
@@ -324,6 +366,7 @@ if (chromeApi?.runtime?.onMessage) {
             for (const it of resp.payload.credentials) {
               if (it?.id) itemSet.add(it.id);
             }
+            await saveAuthorizedItems(senderTabId, itemSet);
           }
           sendResponse(resp);
           return;
@@ -332,7 +375,7 @@ if (chromeApi?.runtime?.onMessage) {
         if (message.action === "fill_credential" || message.action === "get_totp") {
           const reqItemId = String(message.payload?.itemId || message.payload?.id || "");
           if (message.action === "fill_credential" && isContentScript && senderTabId) {
-            const allowed = authorizedTabItems.get(senderTabId);
+            const allowed = await authorizedItemsForTab(senderTabId);
             if (!allowed || !allowed.has(reqItemId)) {
               sendResponse({
                 ok: false,
@@ -376,6 +419,23 @@ if (chromeApi?.runtime?.onMessage) {
               message.payload = { ...message.payload, websiteUrl: senderTabUrl };
             }
           }
+          const resp = await transport.dispatch(message);
+          sendResponse(resp);
+          return;
+        }
+
+        if (message.action === "copy_to_clipboard") {
+          // Popup only: a page's content script must never be able to put
+          // vault secrets on the clipboard. The desktop app re-checks this.
+          if (isContentScript) {
+            sendResponse({
+              ok: false,
+              type: "error",
+              error: { code: "FORBIDDEN", message: "Only the popup can copy to the clipboard" },
+            });
+            return;
+          }
+          message.payload = { ...message.payload, fromPopup: true };
           const resp = await transport.dispatch(message);
           sendResponse(resp);
           return;

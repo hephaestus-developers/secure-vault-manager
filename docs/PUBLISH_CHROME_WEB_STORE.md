@@ -151,12 +151,6 @@ Google sẽ liệt kê từng quyền khai báo trong `manifest.json`. Hãy sao 
   Used to detect login forms on the currently focused tab and safely autofill credentials or one-time verification codes when triggered by the user.
   ```
 
-- **`tabs`**:
-
-  ```text
-  Used to query the active tab's URL to match and display relevant saved credentials for the current domain in the popup, send autofill instructions to content scripts, and open item URLs in new tabs when requested by the user.
-  ```
-
 - **`scripting`**:
 
   ```text
@@ -172,7 +166,7 @@ Google sẽ liệt kê từng quyền khai báo trong `manifest.json`. Hãy sao 
 - **`clipboardWrite`**:
 
   ```text
-  Allows users to copy passwords, usernames, or 2FA verification codes to the system clipboard when clicking the copy button in the extension popup.
+  Allows users to copy usernames and the 2FA code shown in the in-page QR scanner to the system clipboard when they click a copy button. Passwords and 2FA codes copied from the popup are placed on the clipboard by the desktop application.
   ```
 
 - **Quyền truy cập máy chủ / Tất cả URL (`host_permissions: <all_urls>`)**:

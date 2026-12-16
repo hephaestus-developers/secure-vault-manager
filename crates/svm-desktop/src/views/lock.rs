@@ -10,7 +10,7 @@ use crate::{
     core::Core,
     i18n::{language, tr, Language},
     state::AppState,
-    theme::Palette,
+    theme::{metrics, Palette},
     widgets::{self, Tone},
 };
 
@@ -184,7 +184,7 @@ impl LockScreen {
     }
 }
 
-/// Normalises a typed recovery key exactly like the Qt front-end did: strips
+/// Normalises a typed recovery key: strips
 /// separators, accepts an optional `SVM` prefix, and regroups the 24-character
 /// key as `XXXX-…` (16-character legacy keys become `SVM-XXXX-…`). Anything
 /// else is passed through trimmed and upper-cased for the core to reject.
@@ -226,7 +226,11 @@ impl Render for LockScreen {
         }
 
         let p = *Palette::get(cx);
-        let biometric = Core::is_biometric_available();
+        // Offer biometrics only when the platform supports it *and* the user
+        // turned it on: availability alone showed the button after
+        // "Biometric Unlock" was switched off in Settings.
+        let biometric =
+            Core::is_biometric_available() && self.state.read(cx).core.is_biometric_enabled();
         let (title, subtitle) = if self.recovery_mode {
             (
                 tr("Emergency Recovery Key"),
@@ -245,6 +249,7 @@ impl Render for LockScreen {
             .items_center()
             .justify_center()
             .p_5()
+            .bg(p.chrome)
             .child(
                 div()
                     .w(px(440.))
@@ -253,7 +258,7 @@ impl Render for LockScreen {
                     .gap(px(14.))
                     .px(px(32.))
                     .py(px(28.))
-                    .rounded(px(10.))
+                    .rounded(metrics::RADIUS_XL)
                     .border_1()
                     .border_color(p.border)
                     .bg(p.surface)
@@ -284,7 +289,7 @@ impl Render for LockScreen {
                             .disabled(self.busy),
                     )
                     .when(self.recovery_mode, |el| {
-                        el.child(widgets::caption(tr("New Master Password"), cx))
+                        el.child(widgets::field_label(tr("New Master Password"), cx))
                             .child(
                                 Input::new(&self.new_password)
                                     .mask_toggle()
@@ -314,9 +319,11 @@ impl Render for LockScreen {
                                         .icon(widgets::button_icon("shield_check"))
                                         .tooltip(tr("Unlock with Biometrics (Touch / Face ID)"))
                                         .disabled(self.busy)
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.unlock_biometric(window, cx)
-                                        })),
+                                        .on_click(
+                                            cx.listener(|this, _, window, cx| {
+                                                this.unlock_biometric(window, cx)
+                                            }),
+                                        ),
                                     ),
                                 )
                             })
@@ -348,9 +355,9 @@ impl Render for LockScreen {
                                     tr("Forgot password? Use Recovery Key")
                                 },
                             )
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.toggle_recovery(window, cx)
-                                })),
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.toggle_recovery(window, cx)),
+                            ),
                         ),
                     ),
             )

@@ -8,13 +8,13 @@
 
 Không cần tài khoản. Không đồng bộ đám mây. Không theo dõi.
 
-[Tính năng](#tính-năng) · [Cài đặt](#cài-đặt) · [Bắt đầu](#bắt-đầu) · [Trình duyệt](#kết-nối-trình-duyệt) · [Bảo mật](#bảo-mật) · [Phát triển](#phát-triển)
+[Tính năng](#tính-năng) · [Cài đặt](#cài-đặt) · [Bắt đầu](#bắt-đầu) · [Trình duyệt](#dùng-với-trình-duyệt) · [Sao lưu](#sao-lưu-và-chuyển-dữ-liệu) · [Bảo mật](#bảo-mật-và-quyền-riêng-tư) · [Hỏi đáp](#câu-hỏi-thường-gặp)
 
 </div>
 
 > [!WARNING]
 > **Đang dùng bản cũ? Hãy sao lưu kho trước khi nâng cấp.**
-> Lần đầu mở khóa bằng Master Password, kho cũ được chuyển sang định dạng mới. Sau đó bản cũ không mở được kho nữa. Xem [CHANGELOG](CHANGELOG.md).
+> Lần mở khóa đầu tiên sau khi nâng cấp sẽ chuyển kho sang định dạng mới. Sau đó bản cũ không mở được kho này nữa. Xem [CHANGELOG](CHANGELOG.md).
 
 ## Tính năng
 
@@ -23,20 +23,40 @@ Không cần tài khoản. Không đồng bộ đám mây. Không theo dõi.
 | **Kho mã hóa** | Tạo nhiều kho, đính kèm tệp, xem lại tối đa 20 phiên bản cũ của mỗi mục |
 | **Tự động điền** | Điền và lưu mật khẩu trên Chrome, Edge, Brave và Firefox |
 | **Passkey** | Đăng nhập trang web mà không cần mật khẩu |
-| **Mã 2FA** | Tạo mã dùng một lần, quét mã QR ngay trên màn hình |
+| **Mã 2FA** | Tạo mã dùng một lần, quét mã QR ngay trên trang web |
 | **SSH Agent** | Dùng khóa Ed25519 và duyệt từng lần ký (Linux, macOS) |
-| **Mở khóa nhanh** | Dùng vân tay hoặc xác thực của hệ điều hành |
+| **Mở khóa nhanh** | Dùng vân tay, Touch ID, Windows Hello hoặc mật khẩu hệ điều hành |
 | **Nhập dữ liệu** | Từ Bitwarden (JSON không mã hóa), 1Password (`.1pux`), KeePass (XML) và CSV |
-| **Giao diện** | Tiếng Việt và tiếng Anh, nền sáng và tối |
+| **Chia sẻ bản sao lưu** | Gửi bản sao lưu cho kho của người khác mà không cần chia sẻ mật khẩu |
+| **Giao diện** | Tiếng Việt và tiếng Anh, nền sáng và tối. Tiện ích trình duyệt dùng theo ứng dụng |
 
-**Chín loại mục:** đăng nhập, passkey, thẻ, giấy tờ cá nhân, ghi chú, khóa SSH, cơ sở dữ liệu, máy chủ và Wi-Fi. Bạn có thể thêm trường riêng cho từng mục.
+**Chín loại mục:** đăng nhập, passkey, thẻ, giấy tờ cá nhân, ghi chú, khóa SSH, cơ sở dữ liệu, máy chủ và Wi-Fi. Bạn có thể thêm trường riêng cho từng mục: văn bản, văn bản ẩn, Có/Không hoặc ngày.
 
 ## Cài đặt
 
-Dự án **chưa phát hành bộ cài trên GitHub**. Hiện tại bạn cần tự dựng ứng dụng từ mã nguồn.
+Bản hiện tại: **2026.11.0**. Tải bộ cài trên trang [Releases](https://github.com/hephaestus-developers/secure-vault-manager/releases) của dự án, rồi kiểm tra tệp bằng `SHA256SUMS` đi kèm:
 
-1. Cài các công cụ trong [DEVELOPMENT.md](DEVELOPMENT.md): Rust stable và (trên Linux) các thư viện X11/Wayland mà giao diện GPUI cần.
-2. Chạy các lệnh sau trên Linux hoặc macOS:
+```bash
+sha256sum -c SHA256SUMS --ignore-missing
+```
+
+### Linux (x86_64)
+
+| Bản phân phối | Tệp | Cách cài |
+| :--- | :--- | :--- |
+| Debian, Ubuntu, Linux Mint | `.deb` | `sudo apt install ./secure-vault-manager_2026.11.0_amd64.deb` |
+| Fedora, RHEL | `.rpm` | `sudo dnf install ./secure-vault-manager-2026.11.0-1.x86_64.rpm` |
+| Mọi bản phân phối | `.AppImage` | `chmod +x secure-vault-manager-2026.11.0-x86_64.AppImage` rồi mở tệp đó |
+
+Bản `.deb` và `.rpm` thêm ứng dụng vào menu, kèm hai lệnh `svm` (ứng dụng) và `svm-cli` (dòng lệnh).
+
+### Windows và macOS
+
+Bộ cài cho Windows (`.msi`, `.exe`) và macOS (`.dmg`, `.pkg`) hiện phải tự tạo. Xem hướng dẫn cho [Windows](packaging/windows/README.md) và [macOS](packaging/macos/README.md).
+
+### Từ mã nguồn
+
+Cài các công cụ trong [DEVELOPMENT.md](DEVELOPMENT.md), rồi chạy:
 
 ```bash
 git clone https://github.com/hephaestus-developers/secure-vault-manager.git
@@ -45,79 +65,140 @@ cd secure-vault-manager
 ./scripts/run.sh --app -r
 ```
 
-Để tạo bộ cài, xem hướng dẫn cho [Linux](packaging/linux/README.md), [Windows](packaging/windows/README.md) hoặc [macOS](packaging/macos/README.md).
-
 ## Bắt đầu
 
-1. **Đặt Master Password.** Chọn mật khẩu dài và không dùng ở nơi khác.
-2. **Cất Khóa khôi phục.** Ghi lại mã 24 ký tự và giữ ở nơi an toàn, ngoài máy tính này.
+Lần đầu mở ứng dụng, bạn sẽ được hướng dẫn qua ba bước:
+
+1. **Đặt Master Password.** Chọn mật khẩu dài, dễ nhớ với bạn và không dùng ở nơi khác. Đây là mật khẩu duy nhất bạn cần nhớ.
+2. **Cất Khóa khôi phục.** Đây là mã 24 ký tự dạng `XXXX-XXXX-XXXX-XXXX-XXXX-XXXX`, và **chỉ hiện một lần**. Hãy ghi ra giấy hoặc lưu ở nơi an toàn ngoài máy tính này.
 3. **Thêm mục đầu tiên.** Nhấn `Ctrl+N`, nhập thông tin rồi nhấn `Ctrl+S`.
 
 > [!IMPORTANT]
-> Nếu mất cả Master Password lẫn Khóa khôi phục, **không ai lấy lại được dữ liệu cho bạn**, trừ khi bạn đã bật mở khóa nhanh và vẫn dùng được nó.
+> Không ai, kể cả nhóm phát triển, lấy lại được dữ liệu nếu bạn mất **cả** Master Password lẫn Khóa khôi phục. Có một ngoại lệ: bạn đã bật mở khóa nhanh và vẫn dùng được nó.
+
+### Phím tắt
 
 | Phím tắt | Việc cần làm |
 | :--- | :--- |
 | `Ctrl+N` | Tạo mục mới |
 | `Ctrl+F` | Tìm kiếm |
-| `Ctrl+E` | Sửa mục |
+| `Ctrl+E` | Sửa mục đang chọn |
 | `Ctrl+S` | Lưu |
+| `Esc` | Hủy sửa |
+| `↑` `↓` | Chọn mục trước hoặc sau |
 | `Ctrl+L` | Khóa kho |
+| `Ctrl+,` | Mở Cài đặt |
+| `Ctrl+B` | Thu gọn hoặc mở rộng thanh bên |
+| `Ctrl+T` | Đổi giao diện sáng hoặc tối |
+| `Ctrl+Q` | Thoát |
 | `F1` | Xem tất cả phím tắt |
 
 Trên macOS, dùng `Cmd` thay cho `Ctrl`.
 
-## Kết nối trình duyệt
+### Khóa và mở khóa
+
+- **Tự khóa.** Kho tự khóa sau 15 phút không thao tác. Bạn có thể đổi thành 1, 5, 30 phút, 1 giờ hoặc không bao giờ trong **Cài đặt › Bảo mật & Quyền riêng tư**. Trên Linux, kho cũng có thể khóa khi máy ngủ hoặc khóa màn hình.
+- **Mở khóa nhanh.** Bật trong **Cài đặt › Bảo mật & Quyền riêng tư**. Ứng dụng dùng vân tay hoặc hộp thoại xác thực của hệ thống trên Linux, Touch ID trên macOS và Windows Hello trên Windows. Nút này chỉ hiện ở màn khóa khi bạn đã bật và máy có hỗ trợ.
+- **Quên Master Password?** Ở màn khóa, chọn **Quên mật khẩu? Sử dụng Khóa khôi phục**, nhập khóa rồi đặt Master Password mới.
+
+## Dùng với trình duyệt
+
+### Cài đặt
 
 1. Cài tiện ích: [Chrome, Edge, Brave](https://chromewebstore.google.com/detail/secure-vault-manager/jfgmpgpijiloaglplchmjomeboglioec) hoặc [Firefox](https://addons.mozilla.org/en-US/firefox/addon/secure-vault-manager-extension/).
-2. Mở ứng dụng trên máy tính và bật **Tích hợp trình duyệt** trong phần Cài đặt.
-3. Mở trang đăng nhập và chọn tài khoản trong gợi ý ở ô nhập.
+2. Trong ứng dụng, mở **Cài đặt › Tích hợp Trình duyệt** và bật **Bật tích hợp trình duyệt**.
+3. Mở lại trình duyệt nếu tiện ích vẫn báo chưa kết nối được.
 
-Nhấn `Ctrl+Shift+L` (macOS: `Cmd+Shift+L`) để mở cửa sổ tiện ích.
+Tiện ích không lưu mật khẩu. Nó lấy dữ liệu từ ứng dụng trên máy bạn, nên ứng dụng cần được cài đặt.
 
-Mật khẩu của trang HTTPS **không được điền vào trang HTTP**, vì người khác trong mạng có thể đọc được. Trang trên chính máy bạn (`localhost`) vẫn dùng bình thường.
+### Sử dụng
 
-## Bảo mật
+- **Điền mật khẩu.** Nhấn vào ô tên đăng nhập trên trang, rồi chọn tài khoản trong danh sách gợi ý.
+- **Mở cửa sổ tiện ích.** Nhấn vào biểu tượng tiện ích, hoặc nhấn `Ctrl+Shift+L` (macOS: `Cmd+Shift+L`). Tại đây bạn có thể điền, sao chép tên đăng nhập, mật khẩu, mã 2FA, hoặc tạo mật khẩu mới.
+- **Lưu đăng nhập mới.** Sau khi bạn đăng nhập, tiện ích hỏi có lưu tài khoản không. Chọn **Không bao giờ với trang này** để tiện ích không hỏi lại ở trang đó.
+- **Passkey.** Khi trang web tạo hoặc dùng passkey, tiện ích hỏi bạn xác nhận. Passkey được lưu trong kho.
+- **Thêm mã 2FA.** Trong cửa sổ tiện ích, nhấn nút quét QR, rồi kéo khung quanh mã QR trên trang.
+
+Mật khẩu và mã 2FA được chép bằng ứng dụng, nên không hiện trong lịch sử bộ nhớ tạm và được tự xóa sau một lúc. Khi kho đang khóa, bạn mở khóa bằng sinh trắc học, trong cửa sổ tiện ích hoặc trong ứng dụng. Đừng nhập Master Password vào ô trên trang web.
+
+> [!NOTE]
+> Để bảo vệ bạn, tiện ích **không điền mật khẩu của trang HTTPS vào trang HTTP**, vì người khác trong mạng có thể đọc được. Trang trên chính máy bạn (`localhost`) vẫn dùng bình thường.
+
+## Sao lưu và chuyển dữ liệu
+
+Mở **Cài đặt › Dữ liệu & Sao lưu**, hoặc vào menu **Kho dữ liệu › Nhập dữ liệu…** hay **Xuất dữ liệu / Sao lưu…**.
+
+| Việc cần làm | Cách làm | Lưu ý |
+| :--- | :--- | :--- |
+| Chuyển từ trình quản lý khác | **Nhập dữ liệu** và chọn tệp Bitwarden, 1Password, KeePass hoặc CSV | Xóa tệp gốc sau khi nhập, vì tệp đó không được mã hóa |
+| Sao lưu kho | **Xuất bản sao lưu…** tạo tệp `.svm` đã mã hóa | Có thể cất tệp trên ổ ngoài hoặc dịch vụ đám mây |
+| Gửi dữ liệu cho người khác | Người nhận gửi bạn khóa công khai (**Sao chép khóa công khai**), bạn chọn **Xuất cho người nhận…** | Chỉ kho của người nhận mở được tệp, và không cần mật khẩu chung |
+| Xuất ra bảng tính | **Xuất văn bản thô…** tạo tệp CSV hoặc JSON | Tệp này **không được mã hóa**. Ai có tệp cũng đọc được mật khẩu, nên hãy xóa ngay khi dùng xong |
+
+### Dữ liệu nằm ở đâu
+
+Cách sao lưu đơn giản nhất là sao chép toàn bộ thư mục này khi ứng dụng đã đóng:
+
+| Hệ điều hành | Thư mục |
+| :--- | :--- |
+| Linux | `~/.local/share/hephaestus/secure-vault-manager` |
+| macOS | `~/Library/Application Support/Hephaestus/SecureVaultManager` |
+| Windows | `%APPDATA%\Hephaestus\SecureVaultManager` |
+
+### Dòng lệnh
+
+`svm-cli` làm được hầu hết các việc trên mà không cần giao diện, ví dụ:
+
+```bash
+svm-cli status                                   # Kho đã thiết lập và đang mở hay khóa
+svm-cli item list --search github                # Tìm mục
+svm-cli password generate --length 24            # Tạo mật khẩu
+svm-cli export --format svm --output backup.svm  # Sao lưu có mã hóa
+```
+
+Lệnh nào cần mở kho thì cần Master Password: đặt `--password` trước tên lệnh, hoặc dùng biến môi trường `SVM_MASTER_PASSWORD`. Chạy `svm-cli help` để xem tất cả lệnh.
+
+## Bảo mật và quyền riêng tư
 
 **Dữ liệu được bảo vệ thế nào**
 
 - Kho và tệp đính kèm được mã hóa bằng ChaCha20-Poly1305.
-- Khóa mở kho được tạo từ Master Password qua 600.000 vòng PBKDF2-HMAC-SHA256, giúp việc đoán mật khẩu chậm hơn nhiều.
+- Khóa mở kho được tạo từ Master Password bằng Argon2id. Mỗi lần thử tốn 64 MiB bộ nhớ, nên kẻ trộm tệp kho rất khó dò mật khẩu.
+- Bản sao lưu gửi cho người khác dùng mã hóa hậu lượng tử (X25519 + ML-KEM-768).
 - Khóa giải mã được xóa khỏi bộ nhớ khi kho khóa.
-- Kho tự khóa khi bạn không thao tác. Trên Linux, kho cũng có thể khóa khi máy ngủ.
-- Dữ liệu kho không được tải lên máy chủ. Tính năng tải biểu tượng trang web mặc định tắt. Nếu bật, ứng dụng sẽ kết nối tới trang đó.
+- Dữ liệu kho không bao giờ được tải lên máy chủ. Tính năng tải biểu tượng trang web mặc định tắt. Nếu bạn bật, ứng dụng sẽ kết nối tới trang web đó.
 
 **Giới hạn cần biết**
 
 - Ứng dụng không bảo vệ được máy đã nhiễm mã độc hoặc bị người khác chiếm quyền quản trị.
 - Khi kho đang mở, chương trình khác chạy bằng tài khoản của bạn có thể kết nối tới ứng dụng và lấy mật khẩu.
-- Tệp xuất ra CSV hoặc JSON **không được mã hóa**. Hãy xóa ngay khi dùng xong.
-- Dự án chưa có tài liệu nào về kiểm tra bảo mật độc lập.
+- Dự án chưa được kiểm tra bảo mật độc lập.
 
-Đọc thêm: [Mô hình đe dọa](docs/09.%20Threat%20Model.md) · [Định dạng kho](docs/05.%20Vault%20File%20Format.md) · [Quyền riêng tư](PRIVACY_POLICY.md)
+Đọc thêm: [Chính sách quyền riêng tư](PRIVACY_POLICY.md) · [Mô hình đe dọa](docs/09.%20Threat%20Model.md) · [Định dạng kho](docs/05.%20Vault%20File%20Format.md)
 
-## Phát triển
+## Câu hỏi thường gặp
 
-| Thư mục | Nội dung |
-| :--- | :--- |
-| `crates/` | Toàn bộ mã Rust: lõi mã hóa, kho, passkey, SSH và ứng dụng máy tính (`svm-desktop`, giao diện GPUI) |
-| `extension/` | Tiện ích trình duyệt viết bằng TypeScript |
-| `docs/` | Tài liệu thiết kế |
-| `packaging/` | Công cụ tạo bộ cài |
+**Tiện ích báo "Ứng dụng desktop chưa chạy".**
+Mở ứng dụng Secure Vault Manager, hoặc nhấn **Mở Secure Vault Manager** trong cửa sổ tiện ích. Nếu vẫn không kết nối được, hãy kiểm tra rằng bạn đã bật **Bật tích hợp trình duyệt** trong Cài đặt, rồi mở lại trình duyệt.
 
-```bash
-./scripts/test.sh             # Kiểm thử toàn bộ workspace Rust
-./scripts/lint.sh             # Kiểm tra mã nguồn
-./scripts/build-extension.sh  # Dựng tiện ích
+**Tiện ích báo "Phiên bản không khớp".**
+Tiện ích và ứng dụng đang khác phiên bản. Hãy cập nhật bên mà cảnh báo ghi là cũ hơn. Để xem cả hai phiên bản, rê chuột vào chữ "Secure Vault" trong cửa sổ tiện ích.
 
-# Kiểm thử tiện ích
-cd extension
-pnpm install
-pnpm run test
-```
+**Trang web không được điền mật khẩu.**
+Hãy kiểm tra hai điều:
+- Trang có dùng HTTP trong khi mật khẩu được lưu cho HTTPS không. Xem [ghi chú ở trên](#sử-dụng).
+- Địa chỉ trang có khớp với trang web đã lưu trong mục đó không.
 
-Xem [hướng dẫn phát triển](DEVELOPMENT.md), [quy tắc viết mã](STYLE_GUIDELINE.md) và [lịch sử thay đổi](CHANGELOG.md).
+**Không thấy nút mở khóa bằng sinh trắc học.**
+Hãy bật tính năng này trong **Cài đặt › Bảo mật & Quyền riêng tư**. Máy cũng phải có cảm biến vân tay hoặc dịch vụ xác thực của hệ điều hành.
+
+**Đổi ngôn ngữ hoặc giao diện.**
+Vào menu **Hiển thị › Ngôn ngữ** hoặc **Hiển thị › Giao diện**. Tiện ích trình duyệt cũng đổi theo.
+
+## Dành cho nhà phát triển
+
+Cách dựng, kiểm thử và đóng góp được mô tả trong [DEVELOPMENT.md](DEVELOPMENT.md). Quy tắc viết mã và giao diện nằm trong [STYLE_GUIDELINE.md](STYLE_GUIDELINE.md), tài liệu thiết kế nằm trong thư mục [docs](docs/).
 
 ## Giấy phép
 
-Xem tệp [LICENSE](LICENSE) (MIT). © 2026 Hephaestus Developers.
+[MIT](LICENSE). © 2026 Hephaestus Developers.

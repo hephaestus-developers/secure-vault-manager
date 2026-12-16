@@ -11,7 +11,9 @@ import {
   createLockIcon,
   createShieldIcon,
 } from "./icons";
+import { markShown, refuseActivation } from "./clickjack-guard";
 import { createShadowContainer } from "./shadow-container";
+import { t } from "../../services/i18n";
 
 export interface MatchedPasskey {
   id: string;
@@ -60,9 +62,9 @@ const PASSKEY_MODAL_CSS = `
     z-index: 2147483647;
     width: 400px;
     max-width: 92vw;
-    background: #181825;
-    color: #cdd6f4;
-    border: 1px solid #313244;
+    background: #171e26;
+    color: #e4eaf0;
+    border: 1px solid #29333e;
     border-radius: 16px;
     box-shadow: 0 20px 50px rgba(0, 0, 0, 0.65), 0 0 0 1px rgba(255, 255, 255, 0.08);
     overflow: hidden;
@@ -73,8 +75,8 @@ const PASSKEY_MODAL_CSS = `
     align-items: center;
     justify-content: space-between;
     padding: 12px 16px;
-    border-bottom: 1px solid #232433;
-    background: rgba(24, 24, 37, 0.6);
+    border-bottom: 1px solid #232d38;
+    background: rgba(23, 30, 38, 0.6);
   }
   .svm-brand {
     display: flex;
@@ -82,7 +84,7 @@ const PASSKEY_MODAL_CSS = `
     gap: 8px;
     font-weight: 700;
     font-size: 13px;
-    color: #89b4fa;
+    color: #5ec4cc;
   }
   .svm-body {
     padding: 16px;
@@ -97,25 +99,25 @@ const PASSKEY_MODAL_CSS = `
     width: 36px;
     height: 36px;
     border-radius: 8px;
-    background: #313244;
+    background: #29333e;
     display: flex;
     align-items: center;
     justify-content: center;
-    color: #89b4fa;
+    color: #5ec4cc;
     flex-shrink: 0;
   }
   .svm-title {
     font-weight: 700;
     font-size: 14px;
-    color: #f5e0dc;
+    color: #e4eaf0;
   }
   .svm-rp-text {
-    color: #a6adc8;
+    color: #97a5b3;
     font-size: 12px;
   }
   .svm-info-box {
-    background: #11111b;
-    border: 1px solid #313244;
+    background: #131a21;
+    border: 1px solid #29333e;
     border-radius: 8px;
     padding: 10px 12px;
     margin: 12px 0 16px 0;
@@ -129,11 +131,11 @@ const PASSKEY_MODAL_CSS = `
     margin-bottom: 0;
   }
   .svm-info-label {
-    color: #6c7086;
+    color: #8593a1;
     font-size: 12px;
   }
   .svm-info-val {
-    color: #cdd6f4;
+    color: #e4eaf0;
     font-weight: 600;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -141,7 +143,7 @@ const PASSKEY_MODAL_CSS = `
     max-width: 220px;
   }
   .svm-error-text {
-    color: #f38ba8;
+    color: #ff8a8f;
     font-size: 12px;
     margin-bottom: 10px;
   }
@@ -153,7 +155,7 @@ const PASSKEY_MODAL_CSS = `
   }
   .svm-offline-desc {
     font-size: 12px;
-    color: #a6adc8;
+    color: #97a5b3;
     line-height: 1.5;
   }
   .svm-accounts-list {
@@ -164,7 +166,7 @@ const PASSKEY_MODAL_CSS = `
   }
   .svm-accounts-heading {
     font-size: 11.5px;
-    color: #a6adc8;
+    color: #97a5b3;
     font-weight: 600;
   }
   .svm-account-option {
@@ -172,26 +174,26 @@ const PASSKEY_MODAL_CSS = `
     align-items: center;
     gap: 8px;
     padding: 8px 10px;
-    background: #11111b;
-    border: 1px solid #313244;
+    background: #131a21;
+    border: 1px solid #29333e;
     border-radius: 8px;
     cursor: pointer;
   }
   .svm-account-option:hover {
-    border-color: #45475a;
+    border-color: #374553;
   }
   .svm-account-user {
     font-weight: 600;
-    color: #cdd6f4;
+    color: #e4eaf0;
   }
   .svm-account-title {
     font-size: 11px;
-    color: #6c7086;
+    color: #8593a1;
   }
   .svm-vault-select {
-    background: #11111b;
-    color: #cdd6f4;
-    border: 1px solid #45475a;
+    background: #131a21;
+    color: #e4eaf0;
+    border: 1px solid #374553;
     border-radius: 6px;
     padding: 4px 8px;
     font-size: 12px;
@@ -200,39 +202,39 @@ const PASSKEY_MODAL_CSS = `
   @media (prefers-color-scheme: light) {
     .svm-overlay {
       background: #ffffff;
-      color: #1e1e2e;
-      border-color: #ccd0da;
-      box-shadow: 0 16px 40px rgba(30, 30, 46, 0.18), 0 0 0 1px rgba(0, 0, 0, 0.05);
+      color: #17212b;
+      border-color: #c9d1d9;
+      box-shadow: 0 16px 40px rgba(23, 33, 43, 0.18), 0 0 0 1px rgba(0, 0, 0, 0.05);
     }
     .svm-header {
-      border-bottom-color: #e6e9ef;
-      background: #f4f5f8;
+      border-bottom-color: #eef1f4;
+      background: #f5f7f9;
     }
-    .svm-brand { color: #1e66f5; }
+    .svm-brand { color: #0d7480; }
     .svm-icon-badge {
-      background: #eff1f5;
-      color: #1e66f5;
+      background: #f5f7f9;
+      color: #0d7480;
     }
-    .svm-title { color: #1e1e2e; }
-    .svm-rp-text { color: #6c6f85; }
+    .svm-title { color: #17212b; }
+    .svm-rp-text { color: #526070; }
     .svm-info-box {
-      background: #f4f5f8;
-      border-color: #ccd0da;
+      background: #f5f7f9;
+      border-color: #c9d1d9;
     }
-    .svm-info-label { color: #8c8fa1; }
-    .svm-info-val { color: #1e1e2e; }
+    .svm-info-label { color: #7a8896; }
+    .svm-info-val { color: #17212b; }
     .svm-offline-desc,
-    .svm-accounts-heading { color: #5c5f77; }
+    .svm-accounts-heading { color: #526070; }
     .svm-account-option {
-      background: #f4f5f8;
-      border-color: #ccd0da;
+      background: #f5f7f9;
+      border-color: #c9d1d9;
     }
-    .svm-account-user { color: #1e1e2e; }
-    .svm-account-title { color: #7c7f93; }
+    .svm-account-user { color: #17212b; }
+    .svm-account-title { color: #6b7886; }
     .svm-vault-select {
       background: #ffffff;
-      border-color: #ccd0da;
-      color: #1e1e2e;
+      border-color: #c9d1d9;
+      color: #17212b;
     }
   }
 `;
@@ -338,7 +340,7 @@ export function promptPasskeyConsent(params: PasskeyModalParams): Promise<Passke
       const closeBtn = document.createElement("button");
       closeBtn.type = "button";
       closeBtn.className = "svm-close-btn";
-      closeBtn.title = "Close";
+      closeBtn.title = t("Close");
       closeBtn.appendChild(createCloseIcon(12));
       closeBtn.addEventListener("click", () => cleanup(false, undefined, false));
 
@@ -365,10 +367,10 @@ export function promptPasskeyConsent(params: PasskeyModalParams): Promise<Passke
         const titleTextWrap = document.createElement("div");
         const titleEl = document.createElement("div");
         titleEl.className = "svm-title";
-        titleEl.textContent = "Desktop App is not running";
+        titleEl.textContent = t("Desktop App is not running");
         const rpEl = document.createElement("div");
         rpEl.className = "svm-rp-text";
-        rpEl.textContent = "Open the desktop application to use Passkeys";
+        rpEl.textContent = t("Open the desktop application to use Passkeys");
         titleTextWrap.appendChild(titleEl);
         titleTextWrap.appendChild(rpEl);
         titleRow.appendChild(iconBadge);
@@ -379,8 +381,9 @@ export function promptPasskeyConsent(params: PasskeyModalParams): Promise<Passke
         infoBox.style.marginBottom = "14px";
         const offlineDesc = document.createElement("div");
         offlineDesc.className = "svm-offline-desc";
-        offlineDesc.textContent =
-          "Secure Vault Manager requires the desktop app to be running to securely sign and manage Passkeys.";
+        offlineDesc.textContent = t(
+          "Secure Vault Manager requires the desktop app to be running to securely sign and manage Passkeys.",
+        );
         infoBox.appendChild(offlineDesc);
 
         const actions = document.createElement("div");
@@ -389,17 +392,17 @@ export function promptPasskeyConsent(params: PasskeyModalParams): Promise<Passke
         cancelBtn.type = "button";
         cancelBtn.className = "svm-btn svm-btn-secondary";
         cancelBtn.id = "svm-btn-cancel";
-        cancelBtn.textContent = "Other Method";
+        cancelBtn.textContent = t("Other Method");
         cancelBtn.addEventListener("click", () => cleanup(false, undefined, true));
 
         const retryBtn = document.createElement("button");
         retryBtn.type = "button";
         retryBtn.className = "svm-btn svm-btn-primary";
         retryBtn.id = "svm-btn-retry";
-        retryBtn.textContent = "Check Again";
+        retryBtn.textContent = t("Check Again");
         retryBtn.addEventListener("click", async () => {
           retryBtn.disabled = true;
-          retryBtn.textContent = "Checking...";
+          retryBtn.textContent = t("Checking...");
           await checkStatusAndRender();
         });
 
@@ -426,10 +429,10 @@ export function promptPasskeyConsent(params: PasskeyModalParams): Promise<Passke
         const titleTextWrap = document.createElement("div");
         const titleEl = document.createElement("div");
         titleEl.className = "svm-title";
-        titleEl.textContent = "Vault is Locked";
+        titleEl.textContent = t("Vault is Locked");
         const rpEl = document.createElement("div");
         rpEl.className = "svm-rp-text";
-        rpEl.textContent = "Unlock securely to continue with Passkey";
+        rpEl.textContent = t("Unlock securely to continue with Passkey");
         titleTextWrap.appendChild(titleEl);
         titleTextWrap.appendChild(rpEl);
         titleRow.appendChild(iconBadge);
@@ -440,8 +443,9 @@ export function promptPasskeyConsent(params: PasskeyModalParams): Promise<Passke
         infoBox.style.marginBottom = "10px";
         const offlineDesc = document.createElement("div");
         offlineDesc.className = "svm-offline-desc";
-        offlineDesc.textContent =
-          "For security reasons, do not enter your Master Password directly on web pages. Please unlock using Biometrics or via the extension icon / Desktop App.";
+        offlineDesc.textContent = t(
+          "For security reasons, do not enter your Master Password directly on web pages. Please unlock using Biometrics or via the extension icon / Desktop App.",
+        );
         infoBox.appendChild(offlineDesc);
 
         const errorMsg = document.createElement("div");
@@ -454,7 +458,7 @@ export function promptPasskeyConsent(params: PasskeyModalParams): Promise<Passke
         btnCancel.type = "button";
         btnCancel.className = "svm-btn svm-btn-secondary";
         btnCancel.id = "svm-btn-cancel";
-        btnCancel.textContent = "Other Method";
+        btnCancel.textContent = t("Other Method");
         btnCancel.addEventListener("click", () => cleanup(false, undefined, true));
 
         actions.appendChild(btnCancel);
@@ -464,10 +468,10 @@ export function promptPasskeyConsent(params: PasskeyModalParams): Promise<Passke
           btnBio.type = "button";
           btnBio.className = "svm-btn svm-btn-primary";
           btnBio.id = "svm-btn-bio";
-          btnBio.textContent = "Unlock with Biometrics";
+          btnBio.textContent = t("Unlock with Biometrics");
           btnBio.addEventListener("click", async () => {
             btnBio.disabled = true;
-            btnBio.textContent = "Authenticating...";
+            btnBio.textContent = t("Authenticating...");
             errorMsg.textContent = "";
             const bioResp = await sendExtensionBridgeMessage<{ unlocked?: boolean }>(
               "unlock_vault_biometric",
@@ -478,8 +482,9 @@ export function promptPasskeyConsent(params: PasskeyModalParams): Promise<Passke
               void checkStatusAndRender();
             } else {
               btnBio.disabled = false;
-              btnBio.textContent = "Unlock with Biometrics";
-              errorMsg.textContent = bioResp.error?.message || "Biometric authentication failed.";
+              btnBio.textContent = t("Unlock with Biometrics");
+              errorMsg.textContent =
+                bioResp.error?.message || t("Biometric authentication failed.");
             }
           });
           actions.appendChild(btnBio);
@@ -488,7 +493,7 @@ export function promptPasskeyConsent(params: PasskeyModalParams): Promise<Passke
           btnRetry.type = "button";
           btnRetry.className = "svm-btn svm-btn-primary";
           btnRetry.id = "svm-btn-retry";
-          btnRetry.textContent = "Check Again";
+          btnRetry.textContent = t("Check Again");
           btnRetry.addEventListener("click", () => {
             void checkStatusAndRender();
           });
@@ -520,14 +525,14 @@ export function promptPasskeyConsent(params: PasskeyModalParams): Promise<Passke
 
       // Vault is Unlocked: Show Passkey Create / Sign In confirmation
       const isCreate = params.action === "passkey_create";
-      const title = isCreate ? "Save New Passkey" : "Sign in with Passkey";
+      const title = isCreate ? t("Save New Passkey") : t("Sign in with Passkey");
       const rpId = params.rpId || "";
       const matched = params.matchedPasskeys || [];
       const primaryPasskey = matched[0];
       const userName = params.userName || primaryPasskey?.username || primaryPasskey?.title || "";
       const subtitle = isCreate
-        ? "Save passkey securely into your vault"
-        : "Fast authentication using passkey in Secure Vault";
+        ? t("Save passkey securely into your vault")
+        : t("Fast authentication using passkey in Secure Vault");
 
       // Title & Key Icon
       const titleRow = document.createElement("div");
@@ -557,7 +562,7 @@ export function promptPasskeyConsent(params: PasskeyModalParams): Promise<Passke
       rpRow.className = "svm-info-row";
       const rpLabel = document.createElement("span");
       rpLabel.className = "svm-info-label";
-      rpLabel.textContent = "Website:";
+      rpLabel.textContent = t("Website:");
       const rpVal = document.createElement("span");
       rpVal.className = "svm-info-val";
       rpVal.title = rpId;
@@ -571,7 +576,7 @@ export function promptPasskeyConsent(params: PasskeyModalParams): Promise<Passke
         userRow.className = "svm-info-row";
         const userLabel = document.createElement("span");
         userLabel.className = "svm-info-label";
-        userLabel.textContent = "Account:";
+        userLabel.textContent = t("Account:");
         const userVal = document.createElement("span");
         userVal.className = "svm-info-val";
         userVal.title = userName;
@@ -597,7 +602,7 @@ export function promptPasskeyConsent(params: PasskeyModalParams): Promise<Passke
         vRow.style.alignItems = "center";
         const vLabel = document.createElement("span");
         vLabel.className = "svm-info-label";
-        vLabel.textContent = "Save to vault:";
+        vLabel.textContent = t("Save to vault:");
         vaultSelectEl = document.createElement("select");
         vaultSelectEl.className = "svm-vault-select";
         vaultSelectEl.id = "svm-vault-select";
@@ -616,7 +621,7 @@ export function promptPasskeyConsent(params: PasskeyModalParams): Promise<Passke
         vRow.className = "svm-info-row";
         const vLabel = document.createElement("span");
         vLabel.className = "svm-info-label";
-        vLabel.textContent = "Vault:";
+        vLabel.textContent = t("Vault:");
         const vVal = document.createElement("span");
         vVal.className = "svm-info-val";
         vVal.textContent = availableVaults[0].name;
@@ -633,7 +638,7 @@ export function promptPasskeyConsent(params: PasskeyModalParams): Promise<Passke
         accList.className = "svm-accounts-list";
         const accHeading = document.createElement("div");
         accHeading.className = "svm-accounts-heading";
-        accHeading.textContent = "Choose an account to sign in:";
+        accHeading.textContent = t("Choose an account to sign in:");
         accList.appendChild(accHeading);
 
         matched.forEach((pk, idx) => {
@@ -649,7 +654,7 @@ export function promptPasskeyConsent(params: PasskeyModalParams): Promise<Passke
           const textWrap = document.createElement("div");
           const userDiv = document.createElement("div");
           userDiv.className = "svm-account-user";
-          userDiv.textContent = pk.username || pk.title || "Passkey Account";
+          userDiv.textContent = pk.username || pk.title || t("Passkey Account");
           const titleDiv = document.createElement("div");
           titleDiv.className = "svm-account-title";
           titleDiv.textContent = pk.title || rpId;
@@ -671,16 +676,21 @@ export function promptPasskeyConsent(params: PasskeyModalParams): Promise<Passke
       btnCancel.type = "button";
       btnCancel.className = "svm-btn svm-btn-secondary";
       btnCancel.id = "svm-btn-cancel";
-      btnCancel.textContent = "Other Method";
+      btnCancel.textContent = t("Other Method");
       btnCancel.addEventListener("click", () => cleanup(false, undefined, true));
 
       const btnConfirm = document.createElement("button");
       btnConfirm.type = "button";
       btnConfirm.className = "svm-btn svm-btn-primary";
       btnConfirm.id = "svm-btn-confirm";
-      btnConfirm.textContent = isCreate ? "Save Passkey" : "Sign In";
+      btnConfirm.textContent = isCreate ? t("Save Passkey") : t("Sign In");
 
-      btnConfirm.addEventListener("click", () => {
+      btnConfirm.addEventListener("click", (event) => {
+        // This click stands in for the browser's own passkey prompt: accept it
+        // only from the user, on a modal they can see (see clickjack-guard).
+        if (refuseActivation(event, host, btnConfirm)) {
+          return;
+        }
         let selectedCredId = primaryPasskey?.credentialId;
         let selectedItemId = primaryPasskey?.id;
         if (!isCreate && matched.length > 1) {
@@ -706,6 +716,8 @@ export function promptPasskeyConsent(params: PasskeyModalParams): Promise<Passke
       actions.appendChild(btnConfirm);
       body.appendChild(actions);
       container.appendChild(body);
+      // The consent step is now on screen; its delay starts here.
+      markShown(host);
     }
 
     host.addEventListener("cancel", (e) => {

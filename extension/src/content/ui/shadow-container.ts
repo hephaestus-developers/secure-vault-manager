@@ -4,6 +4,7 @@
  */
 
 import { COMMON_SHADOW_RESET_CSS, COMMON_THEME_CSS } from "./theme.css";
+import { themedCss } from "../../services/prefs";
 
 export interface ShadowContainerResult {
   host: HTMLElement;
@@ -57,7 +58,8 @@ export function createShadowContainer(
   const shadow = shadowHost.attachShadow({ mode: "closed" });
 
   const styleEl = document.createElement("style");
-  styleEl.textContent = `${COMMON_SHADOW_RESET_CSS}\n${COMMON_THEME_CSS}\n${customCss}`;
+  // Light/dark follows the desktop app's theme, not the OS (see themedCss).
+  styleEl.textContent = themedCss(`${COMMON_SHADOW_RESET_CSS}\n${COMMON_THEME_CSS}\n${customCss}`);
   shadow.appendChild(styleEl);
 
   const cleanup = () => {

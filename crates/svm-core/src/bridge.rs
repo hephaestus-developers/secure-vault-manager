@@ -6,13 +6,16 @@ use std::sync::Mutex;
 
 use svm_bridge::BridgeServer;
 use svm_crypto::{
-    evaluate_password_strength, generate_password as crypto_generate_password, generate_uuid_v4,
+    generate_password as crypto_generate_password, generate_uuid_v4, HybridPublicKey,
 };
 use svm_domain::{Category, JsonValue, VaultItem};
 use svm_ssh_agent::{generate_ssh_keypair, SshAgentServer};
 use svm_storage::VaultStorage;
 use svm_totp::generate_totp as totp_generate;
-use svm_transfer::{export_items_to_file, parse_import_file, TransferFormat};
+use svm_transfer::{
+    export_items_sealed_to_file, export_items_to_file, is_sealed_backup,
+    parse_import_file_with_identity, TransferFormat,
+};
 use svm_vault::VaultService;
 
 use crate::context::{
@@ -93,14 +96,6 @@ pub fn create_context(data_dir: &str) -> Box<FfiContext> {
     })
 }
 
-pub fn core_version() -> String {
-    "2026.11.0".to_string()
-}
-
-pub fn abi_version() -> u32 {
-    1
-}
-
 pub fn harden_process() -> bool {
     svm_system::harden_current_process();
     true
@@ -126,11 +121,6 @@ pub fn decode_qr_rgba(width: u32, height: u32, rgba_bytes: &[u8]) -> ffi::FfiStr
 
 pub fn generate_password(options_json: &str) -> String {
     crypto_generate_password(options_json)
-}
-
-pub fn password_strength(password: &str) -> ffi::FfiStringResult {
-    let res = evaluate_password_strength(password);
-    ffi_str_ok(res.to_json_string())
 }
 
 impl FfiContext {
@@ -219,16 +209,6 @@ impl FfiContext {
         ffi_bool_ok(true)
     }
 
-    pub fn get_recovery_key(&self) -> ffi::FfiStringResult {
-        let Ok(rt) = self.inner.runtime.lock() else {
-            return ffi_str_err("Runtime mutex poisoned");
-        };
-        if !rt.vault_service.is_unlocked() {
-            return ffi_str_err("Vault is locked");
-        }
-        ffi_str_ok(rt.vault_service.recovery_key().to_string())
-    }
-
     pub fn change_password(&mut self, old_pass: &str, new_pass: &str) -> ffi::FfiBoolResult {
         let Ok(mut rt) = self.inner.runtime.lock() else {
             return ffi_bool_err("Runtime mutex poisoned");
@@ -299,6 +279,15 @@ impl FfiContext {
             Ok(()) => ffi_bool_ok(true),
             Err(e) => ffi_bool_err(e.message()),
         }
+    }
+
+    /// Whether biometric unlock is set up for this vault (its key envelope
+    /// exists). Readable while locked, so the lock screen can offer it.
+    pub fn is_biometric_enabled(&self) -> bool {
+        self.inner
+            .runtime
+            .lock()
+            .is_ok_and(|rt| rt.vault_service.is_biometric_enabled())
     }
 
     pub fn disable_biometric(&mut self) -> ffi::FfiBoolResult {
@@ -563,7 +552,16 @@ impl FfiContext {
             return ffi_str_err("Vault is locked");
         }
         let tf = TransferFormat::from_code(format);
-        match parse_import_file(tf, file_path, password) {
+        // Bản sao lưu niêm phong cho khóa hậu lượng tử của kho này: mở bằng khóa định danh.
+        let identity = if file_is_sealed_backup(file_path) {
+            match rt.vault_service.pq_identity() {
+                Ok(sk) => Some(sk),
+                Err(e) => return ffi_str_err(e.message()),
+            }
+        } else {
+            None
+        };
+        match parse_import_file_with_identity(tf, file_path, password, identity.as_ref()) {
             Ok(items) => {
                 let preview_id = format!("prev-{}", generate_uuid_v4());
                 let count = items.len();
@@ -619,8 +617,50 @@ impl FfiContext {
         ffi_str_ok(obj.to_json_string())
     }
 
-    pub fn export_vault(&self, format: i32, file_path: &str, password: &str) -> ffi::FfiBoolResult {
-        self.export_vault_filtered(format, file_path, password, &[])
+    /// Khóa công khai hậu lượng tử (X25519 + ML-KEM-768) của kho để người khác gửi bản sao lưu
+    /// niêm phong. JSON: `{"publicKey","fingerprint","algorithm"}`.
+    pub fn get_pq_public_key(&self) -> ffi::FfiStringResult {
+        let Ok(mut rt) = self.inner.runtime.lock() else {
+            return ffi_str_err("Runtime mutex poisoned");
+        };
+        if !rt.vault_service.is_unlocked() {
+            return ffi_str_err("Vault is locked");
+        }
+        match rt.vault_service.pq_public_key() {
+            Ok(pk) => ffi_str_ok(pq_public_key_json(&pk)),
+            Err(e) => ffi_str_err(e.message()),
+        }
+    }
+
+    /// Xuất các mục (lọc theo `vault_ids`, rỗng = tất cả) thành bản sao lưu niêm phong cho
+    /// khóa công khai hậu lượng tử của người nhận (`svmpq1:...`).
+    pub fn export_vault_sealed(
+        &self,
+        file_path: &str,
+        recipient_public_key: &str,
+        vault_ids: &[String],
+    ) -> ffi::FfiBoolResult {
+        let recipient = match HybridPublicKey::from_text(recipient_public_key) {
+            Ok(pk) => pk,
+            Err(e) => return ffi_bool_err(e.message()),
+        };
+        let Ok(rt) = self.inner.runtime.lock() else {
+            return ffi_bool_err("Runtime mutex poisoned");
+        };
+        if !rt.vault_service.is_unlocked() {
+            return ffi_bool_err("Vault is locked");
+        }
+        let items: Vec<VaultItem> = rt
+            .vault_service
+            .items()
+            .iter()
+            .filter(|it| vault_ids.is_empty() || vault_ids.iter().any(|v| v == &it.vault_id))
+            .cloned()
+            .collect();
+        match export_items_sealed_to_file(&items, &recipient, file_path) {
+            Ok(()) => ffi_bool_ok(true),
+            Err(e) => ffi_bool_err(e.message()),
+        }
     }
 
     /// Exports items from the unlocked vaults matching `vault_ids` (or all vaults if empty).
@@ -742,8 +782,9 @@ impl FfiContext {
         };
 
         let ctx_raw = &self.inner as *const SvmContext as usize;
-        rt.bridge
-            .start(move |req_json| crate::service_ffi::dispatch_bridge_request(ctx_raw, req_json));
+        rt.bridge.start(move |req_json| {
+            crate::browser_requests::dispatch_bridge_request(ctx_raw, req_json)
+        });
         self.inner
             .emit_event(EVENT_BRIDGE_STATUS, "{\"listening\":true}");
         ffi_bool_ok(true)
@@ -824,7 +865,7 @@ impl FfiContext {
             return ffi_fav_err("Favicon fetching disabled");
         }
 
-        let Some(host) = crate::service_ffi::normalize_favicon_domain(domain) else {
+        let Some(host) = crate::browser_requests::normalize_favicon_domain(domain) else {
             return ffi_fav_err("Invalid domain");
         };
 
@@ -833,7 +874,9 @@ impl FfiContext {
         let cache_path = cache_dir.join(format!("{host}.bin"));
 
         if let Ok(cached) = std::fs::read(&cache_path) {
-            if !cached.is_empty() && cached.len() <= MAX_FAVICON_BYTES {
+            if cached.len() <= MAX_FAVICON_BYTES
+                && crate::browser_requests::is_supported_image_bytes(&cached)
+            {
                 return ffi::FfiFaviconResult {
                     success: true,
                     data: cached,
@@ -860,8 +903,8 @@ impl FfiContext {
                         .take(MAX_FAVICON_BYTES as u64 + 1)
                         .read_to_end(&mut buf)
                         .is_ok()
-                        && !buf.is_empty()
                         && buf.len() <= MAX_FAVICON_BYTES
+                        && crate::browser_requests::is_supported_image_bytes(&buf)
                     {
                         let _ = std::fs::create_dir_all(&cache_dir);
                         let _ = std::fs::write(&cache_path, &buf);
@@ -939,4 +982,26 @@ fn ffi_fav_err(msg: impl ToString) -> ffi::FfiFaviconResult {
         data: Vec::new(),
         error_message: msg.to_string(),
     }
+}
+
+/// Đọc 4 byte đầu để nhận diện bản sao lưu niêm phong `SVH1`.
+fn file_is_sealed_backup(path: &str) -> bool {
+    use std::io::Read as _;
+    let mut head = [0u8; 4];
+    std::fs::File::open(path)
+        .and_then(|mut f| f.read_exact(&mut head))
+        .map(|_| is_sealed_backup(&head))
+        .unwrap_or(false)
+}
+
+/// JSON mô tả khóa công khai hậu lượng tử dùng chung cho desktop và CLI.
+pub fn pq_public_key_json(pk: &HybridPublicKey) -> String {
+    let mut obj = JsonValue::new_object();
+    obj.insert("publicKey", JsonValue::String(pk.to_text()));
+    obj.insert("fingerprint", JsonValue::String(pk.fingerprint_hex()));
+    obj.insert(
+        "algorithm",
+        JsonValue::String("X25519+ML-KEM-768".to_string()),
+    );
+    obj.to_json_string()
 }

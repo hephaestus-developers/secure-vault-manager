@@ -61,18 +61,3 @@ export function base64UrlToBytes(base64Url: string): Uint8Array {
   }
   return out;
 }
-
-/**
- * Trích xuất Relying Party ID (hostname) từ một URL đầy đủ.
- */
-export function extractRpIdFromUrl(rawUrl: string): string {
-  try {
-    const parsed = new URL(rawUrl);
-    return parsed.hostname.toLowerCase();
-  } catch {
-    return rawUrl
-      .replace(/^https?:\/\//i, "")
-      .split("/")[0]
-      .toLowerCase();
-  }
-}

@@ -1,9 +1,58 @@
 //! Bộ kết xuất dữ liệu kho (`VaultItem`) ra các định dạng tệp sao lưu mã hóa SVM, JSON và CSV.
 
-use svm_crypto::{chacha20_poly1305_encrypt, derive_kek, random_bytes, KDF_ITERATIONS};
+use svm_crypto::{
+    chacha20_poly1305_encrypt, derive_key, hybrid_seal, random_bytes, zeroize_slice,
+    HybridPublicKey, KdfParams, AEAD_ID_CHACHA20_POLY1305, HYBRID_KEM_ID_X25519_MLKEM768,
+};
 use svm_domain::{DomainError, JsonValue, VaultItem};
 
-use crate::format::{TransferFormat, AAD_BACKUP, BACKUP_MAGIC_V2};
+use crate::format::{
+    TransferFormat, AAD_BACKUP_V3, AAD_SEALED, BACKUP_MAGIC_V3, BACKUP_V3_HEADER_LEN,
+    SEALED_HEADER_LEN, SEALED_MAGIC,
+};
+
+fn items_to_json_bytes(items: &[VaultItem]) -> Vec<u8> {
+    let mut arr = JsonValue::new_array();
+    for it in items {
+        arr.push(it.to_json());
+    }
+    let mut root = JsonValue::new_object();
+    root.insert("items", arr);
+    root.to_json_string().into_bytes()
+}
+
+/// Xuất `VaultItem` thành bản sao lưu niêm phong cho người nhận (KEM lai X25519 + ML-KEM-768).
+/// Chỉ người giữ khóa bí mật tương ứng mới giải mã được; không cần mật khẩu chung.
+pub fn export_items_sealed_to_bytes(
+    items: &[VaultItem],
+    recipient: &HybridPublicKey,
+) -> Result<Vec<u8>, DomainError> {
+    let mut header = Vec::with_capacity(SEALED_HEADER_LEN);
+    header.extend_from_slice(SEALED_MAGIC);
+    header.push(HYBRID_KEM_ID_X25519_MLKEM768);
+    header.push(AEAD_ID_CHACHA20_POLY1305);
+    header.extend_from_slice(&recipient.fingerprint());
+
+    let mut aad = AAD_SEALED.to_vec();
+    aad.extend_from_slice(&header);
+    let mut json_bytes = items_to_json_bytes(items);
+    let sealed = hybrid_seal(recipient, &aad, &json_bytes);
+    zeroize_slice(&mut json_bytes);
+
+    let mut out = header;
+    out.extend_from_slice(&sealed?);
+    Ok(out)
+}
+
+/// Xuất `VaultItem` thành tệp sao lưu niêm phong cho người nhận.
+pub fn export_items_sealed_to_file(
+    items: &[VaultItem],
+    recipient: &HybridPublicKey,
+    dst_path: &str,
+) -> Result<(), DomainError> {
+    let bytes = export_items_sealed_to_bytes(items, recipient)?;
+    svm_storage::atomic_write_file(std::path::Path::new(dst_path), &bytes)
+}
 
 /// Xuất danh sách `VaultItem` ra tệp trên đĩa theo định dạng `TransferFormat`.
 pub fn export_items_to_file(
@@ -24,31 +73,31 @@ pub fn export_items_to_bytes(
 ) -> Result<Vec<u8>, DomainError> {
     match format {
         TransferFormat::Svm => {
-            let mut arr = JsonValue::new_array();
-            for it in items {
-                arr.push(it.to_json());
-            }
-            let mut root = JsonValue::new_object();
-            root.insert("items", arr);
-            let json_bytes = root.to_json_string().into_bytes();
-
-            let mut salt = [0u8; 16];
-            let mut nonce = [0u8; 12];
-            random_bytes(&mut salt);
-            random_bytes(&mut nonce);
             if password.is_empty() {
                 return Err(DomainError::InvalidArg(
                     "Password is required for encrypted backup export".to_string(),
                 ));
             }
-            let kek = derive_kek(password, &salt, KDF_ITERATIONS);
-            let ct = chacha20_poly1305_encrypt(&kek, &nonce, AAD_BACKUP, &json_bytes);
+            let kdf = KdfParams::recommended();
+            let mut salt = [0u8; 16];
+            let mut nonce = [0u8; 12];
+            random_bytes(&mut salt);
+            random_bytes(&mut nonce);
 
-            let mut out = Vec::with_capacity(4 + 4 + 16 + 12 + ct.len());
-            out.extend_from_slice(BACKUP_MAGIC_V2);
-            out.extend_from_slice(&KDF_ITERATIONS.to_le_bytes());
+            let mut out = Vec::with_capacity(BACKUP_V3_HEADER_LEN);
+            out.extend_from_slice(BACKUP_MAGIC_V3);
+            out.push(AEAD_ID_CHACHA20_POLY1305);
+            out.extend_from_slice(&kdf.to_bytes());
+            let mut aad = AAD_BACKUP_V3.to_vec();
+            aad.extend_from_slice(&out);
             out.extend_from_slice(&salt);
             out.extend_from_slice(&nonce);
+
+            let mut kek = derive_key(password, &salt, &kdf)?;
+            let mut json_bytes = items_to_json_bytes(items);
+            let ct = chacha20_poly1305_encrypt(&kek, &nonce, &aad, &json_bytes);
+            zeroize_slice(&mut kek);
+            zeroize_slice(&mut json_bytes);
             out.extend_from_slice(&ct);
             Ok(out)
         }

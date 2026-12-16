@@ -1,6 +1,5 @@
 //! OS integration the toolkit does not provide: launch at login, session
-//! lock / sleep notifications, and detection of installed browsers. Each
-//! mirrors what the Qt front-end did on the same platform.
+//! lock / sleep notifications, and detection of installed browsers.
 
 use std::path::PathBuf;
 
@@ -123,8 +122,8 @@ mod imp {
 /// Yields once each time the system is about to sleep or the session
 /// locks. Runs until the process exits.
 ///
-/// Linux watches logind on the system bus (through `gdbus monitor`, like the
-/// Qt build); macOS polls the screen-lock flag. Elsewhere it never yields.
+/// Linux watches logind on the system bus (through `gdbus monitor`);
+/// macOS polls the screen-lock flag. Elsewhere it never yields.
 pub fn session_lock_events() -> UnboundedReceiver<()> {
     let (tx, rx) = unbounded();
     #[cfg(target_os = "linux")]
@@ -194,7 +193,7 @@ pub struct BrowserInfo {
 
 const CHROME_STORE: &str = "https://chromewebstore.google.com/";
 
-/// Browsers the settings page knows about (same catalog as the Qt build).
+/// Browsers the settings page knows about.
 pub const BROWSERS: &[BrowserInfo] = &[
     BrowserInfo {
         id: "chrome",

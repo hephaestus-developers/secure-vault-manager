@@ -13,19 +13,20 @@ import {
 import { isInsecureFill } from "../../services/domain";
 import { createCredentialList } from "../components/CredentialList";
 import { createCloseIcon, createSearchIcon } from "../components/icons";
-import { copyText, showToast } from "../components/toast";
+import { copySecret, copyText, showToast } from "../components/toast";
 import {
   clearPendingTotpSetup,
   fetchCredentialsForState,
   loadInitialData,
   popupStore,
 } from "../state";
+import { t } from "../../services/i18n";
 
 let searchDebounceTimer: ReturnType<typeof setTimeout> | null = null;
 
 export async function handleFillCredential(item: CredentialSummary): Promise<void> {
   if (isInsecureFill(item.websiteUrl || "", popupStore.getState().activeOrigin)) {
-    showToast("Not filled: this page is not encrypted (http)");
+    showToast(t("Not filled: this page is not encrypted (http)"));
     return;
   }
   const secretResp = await sendExtensionBridgeMessage<CredentialSecretPayload>("fill_credential", {
@@ -52,7 +53,7 @@ export async function handleFillCredential(item: CredentialSummary): Promise<voi
       }
     });
   }
-  showToast(`Filled ${item.title}`);
+  showToast(t("Filled {name}", { name: item.title }));
 }
 
 export function handleFillPasskeyUsername(pk: PasskeySummaryItem): void {
@@ -70,13 +71,13 @@ export function handleFillPasskeyUsername(pk: PasskeySummaryItem): void {
       }
     });
   }
-  showToast(`Filled ${pk.username}`);
+  showToast(t("Filled {name}", { name: pk.username }));
 }
 
 export async function launchQrCropForTab(item?: CredentialSummary): Promise<void> {
   const state = popupStore.getState();
   if (!state.activeOrigin || !/^https?:\/\//i.test(state.activeOrigin)) {
-    showToast("QR scanning is only supported on http:// or https:// pages");
+    showToast(t("QR scanning is only supported on http:// or https:// pages"));
     return;
   }
   const resp = await sendExtensionBridgeMessage<{ started?: boolean }>("start_qr_crop", {
@@ -92,7 +93,7 @@ export async function launchQrCropForTab(item?: CredentialSummary): Promise<void
       window.close();
     }
   } else {
-    showToast(resp.error?.message || "Failed to start QR code scanner");
+    showToast(resp.error?.message || t("Failed to start QR code scanner"));
   }
 }
 
@@ -109,13 +110,13 @@ export async function applyTotpUriToVault(
     : {
         createNew,
         uri,
-        title: pending?.issuer || state.activeDomain || "2FA Account",
+        title: pending?.issuer || state.activeDomain || t("2FA Account"),
         username: pending?.account || "",
         websiteUrl: pending?.origin || state.activeOrigin || "",
       };
   const resp = await sendExtensionBridgeMessage<UpdateTotpResponsePayload>("update_totp", payload);
   if (!resp.ok || !resp.payload) {
-    showToast(resp.error?.message || "Failed to save TOTP code");
+    showToast(resp.error?.message || t("Failed to save TOTP code"));
     return;
   }
   await clearPendingTotpSetup();
@@ -128,7 +129,7 @@ export async function applyTotpUriToVault(
     }
   }
   await loadInitialData();
-  showToast(`Saved 2FA code (${resp.payload.code})`);
+  showToast(t("Saved 2FA code ({code})", { code: resp.payload.code }));
   onComplete?.();
 }
 
@@ -162,13 +163,18 @@ export function renderOverwriteBanner(onRerender: () => void): HTMLElement | nul
 
   const title = document.createElement("div");
   title.className = "bannerTitle";
-  title.textContent = "Confirm Overwrite 2FA";
+  title.textContent = t("Confirm Overwrite 2FA");
 
   const desc = document.createElement("div");
   desc.className = "bannerDesc";
   desc.textContent = pendingConfirm.pendingUri
-    ? `Account "${pendingConfirm.item.title}" already has 2FA configured. Do you want to replace it with the newly scanned QR code?`
-    : `Account "${pendingConfirm.item.title}" already has 2FA configured. Scan a new QR code to replace it?`;
+    ? t(
+        'Account "{title}" already has 2FA configured. Do you want to replace it with the newly scanned QR code?',
+        { title: pendingConfirm.item.title },
+      )
+    : t('Account "{title}" already has 2FA configured. Scan a new QR code to replace it?', {
+        title: pendingConfirm.item.title,
+      });
 
   const actions = document.createElement("div");
   actions.className = "bannerActions";
@@ -176,7 +182,7 @@ export function renderOverwriteBanner(onRerender: () => void): HTMLElement | nul
   const cancelBtn = document.createElement("button");
   cancelBtn.type = "button";
   cancelBtn.className = "secondaryBtn";
-  cancelBtn.textContent = "Cancel";
+  cancelBtn.textContent = t("Cancel");
   cancelBtn.addEventListener("click", () => {
     popupStore.setState({ confirmOverwrite: null });
     onRerender();
@@ -185,7 +191,7 @@ export function renderOverwriteBanner(onRerender: () => void): HTMLElement | nul
   const confirmBtn = document.createElement("button");
   confirmBtn.type = "button";
   confirmBtn.className = "primaryBtn";
-  confirmBtn.textContent = pendingConfirm.pendingUri ? "Replace 2FA" : "Scan New QR";
+  confirmBtn.textContent = pendingConfirm.pendingUri ? t("Replace 2FA") : t("Scan New QR");
   confirmBtn.addEventListener("click", () => {
     const targetItem = pendingConfirm.item;
     const uri = pendingConfirm.pendingUri;
@@ -216,7 +222,7 @@ export function renderPendingTotpBanner(onRerender: () => void): HTMLElement | n
 
   const title = document.createElement("div");
   title.className = "bannerTitle";
-  title.textContent = "Pending 2FA QR Code";
+  title.textContent = t("Pending 2FA QR Code");
 
   const labelText =
     [pending.issuer, pending.account].filter(Boolean).join(" • ") || "otpauth://totp";
@@ -224,8 +230,10 @@ export function renderPendingTotpBanner(onRerender: () => void): HTMLElement | n
   desc.className = "bannerDesc";
   desc.textContent =
     state.credentials.length > 0
-      ? `Scanned ${labelText}. Click "Attach 2FA" on an account below or create a new login.`
-      : `Scanned ${labelText}. Create a new login to save this 2FA code.`;
+      ? t('Scanned {label}. Click "Attach 2FA" on an account below or create a new login.', {
+          label: labelText,
+        })
+      : t("Scanned {label}. Create a new login to save this 2FA code.", { label: labelText });
 
   const actions = document.createElement("div");
   actions.className = "bannerActions";
@@ -233,7 +241,7 @@ export function renderPendingTotpBanner(onRerender: () => void): HTMLElement | n
   const dismissBtn = document.createElement("button");
   dismissBtn.type = "button";
   dismissBtn.className = "secondaryBtn";
-  dismissBtn.textContent = "Dismiss";
+  dismissBtn.textContent = t("Dismiss");
   dismissBtn.addEventListener("click", () => {
     void clearPendingTotpSetup().then(() => onRerender());
   });
@@ -241,7 +249,7 @@ export function renderPendingTotpBanner(onRerender: () => void): HTMLElement | n
   const createBtn = document.createElement("button");
   createBtn.type = "button";
   createBtn.className = "primaryBtn";
-  createBtn.textContent = "Create New Login with 2FA";
+  createBtn.textContent = t("Create New Login with 2FA");
   createBtn.addEventListener("click", () => {
     void applyTotpUriToVault(null, pending.uri, true, onRerender);
   });
@@ -257,7 +265,9 @@ export function renderPendingTotpBanner(onRerender: () => void): HTMLElement | n
 export function renderCredentialList(onRerender?: () => void): HTMLElement {
   const state = popupStore.getState();
   const trimmedQuery = state.searchQuery.trim();
-  const displayScope = trimmedQuery ? `Search: "${trimmedQuery}"` : state.activeDomain;
+  const displayScope = trimmedQuery
+    ? t('Search: "{query}"', { query: trimmedQuery })
+    : state.activeDomain;
 
   return createCredentialList({
     items: state.credentials,
@@ -268,17 +278,11 @@ export function renderCredentialList(onRerender?: () => void): HTMLElement {
     onFill: (item) => void handleFillCredential(item),
     onAttachTotpQr: (item) => handleAttachTotpButtonClick(item, onRerender || (() => {})),
     onFillPasskeyUsername: (pk) => handleFillPasskeyUsername(pk),
-    onCopyPasskeyUsername: (pk) => void copyText(pk.username, "Passkey username"),
+    onCopyPasskeyUsername: (pk) => void copyText(pk.username, t("Passkey username")),
     onScanQrEmpty: () => void launchQrCropForTab(),
-    onCopyUsername: (item) => void copyText(item.username, "Username"),
+    onCopyUsername: (item) => void copyText(item.username, t("Username")),
     onCopyPassword: (item) =>
-      void (async () => {
-        const secretResp = await sendExtensionBridgeMessage<CredentialSecretPayload>(
-          "fill_credential",
-          { itemId: item.id },
-        );
-        await copyText(secretResp.payload?.password || "", "Password");
-      })(),
+      void copySecret({ itemId: item.id, field: "password" }, t("Password")),
     onCopyTotp: (item) => {
       void (async () => {
         const secretResp = await sendExtensionBridgeMessage<CredentialSecretPayload>(
@@ -287,7 +291,7 @@ export function renderCredentialList(onRerender?: () => void): HTMLElement {
         );
         const code = secretResp.payload?.totpCode || item.totpCode || "";
         item.totpCode = code;
-        await copyText(code, "2FA Code");
+        await copySecret({ itemId: item.id, field: "totp" }, t("2FA Code"));
         const chromeApi = (globalThis as Record<string, any>).chrome;
         if (chromeApi?.tabs?.query && chromeApi?.tabs?.sendMessage && code) {
           chromeApi.tabs.query(
@@ -328,13 +332,13 @@ export function renderSearchBar(onSearchChange: () => void): HTMLElement {
   const searchInput = document.createElement("input");
   searchInput.type = "text";
   searchInput.className = "searchBarInput";
-  searchInput.placeholder = "Search logins in vault...";
+  searchInput.placeholder = t("Search logins in vault...");
   searchInput.value = state.searchQuery;
 
   const clearBtn = document.createElement("button");
   clearBtn.type = "button";
   clearBtn.className = "searchClearBtn";
-  clearBtn.title = "Clear search";
+  clearBtn.title = t("Clear search");
   clearBtn.appendChild(createCloseIcon(10));
   clearBtn.style.display = state.searchQuery ? "inline-flex" : "none";
 

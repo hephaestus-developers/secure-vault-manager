@@ -1,6 +1,6 @@
 /**
  * @file extension/src/content/ui/icons.ts
- * @brief Unified SVG icon catalog for Content Script UI & Shadow DOM, synchronized with Desktop App (ui/resources/icons).
+ * @brief Unified SVG icon catalog for Content Script UI & Shadow DOM, synchronized with the desktop app (crates/svm-desktop/resources/icons).
  */
 
 export function createSvgElement<T extends SVGElement>(
@@ -33,7 +33,7 @@ export function createBaseSvg(
 }
 
 /**
- * Shield check icon matching ui/resources/icons/security/shield_check.svg.
+ * Shield check icon matching crates/svm-desktop/resources/icons/security/shield_check.svg.
  */
 export function createShieldIcon(size = 18): SVGSVGElement {
   const svg = createBaseSvg("0 0 24 24", size, size, 2);
@@ -49,7 +49,7 @@ export function createShieldIcon(size = 18): SVGSVGElement {
 }
 
 /**
- * Lock icon matching ui/resources/icons/security/lock.svg.
+ * Lock icon matching crates/svm-desktop/resources/icons/security/lock.svg.
  */
 export function createLockIcon(size = 16): SVGSVGElement {
   const svg = createBaseSvg("0 0 24 24", size, size, 2);
@@ -70,7 +70,7 @@ export function createLockIcon(size = 16): SVGSVGElement {
 }
 
 /**
- * Unlock icon matching ui/resources/icons/security/unlock.svg.
+ * Unlock icon matching crates/svm-desktop/resources/icons/security/unlock.svg.
  */
 export function createUnlockIcon(size = 16): SVGSVGElement {
   const svg = createBaseSvg("0 0 24 24", size, size, 2);
@@ -91,7 +91,7 @@ export function createUnlockIcon(size = 16): SVGSVGElement {
 }
 
 /**
- * Key icon matching ui/resources/icons/categories/category_login.svg.
+ * Key icon matching crates/svm-desktop/resources/icons/categories/category_login.svg.
  */
 export function createKeyIcon(size = 18): SVGSVGElement {
   const svg = createBaseSvg("0 0 24 24", size, size, 2);
@@ -109,7 +109,7 @@ export function createKeyIcon(size = 18): SVGSVGElement {
 }
 
 /**
- * Passkey icon matching ui/resources/icons/categories/category_passkey.svg.
+ * Passkey icon matching crates/svm-desktop/resources/icons/categories/category_passkey.svg.
  */
 export function createPasskeyIcon(size = 18): SVGSVGElement {
   const svg = createBaseSvg("0 0 24 24", size, size, 2);
@@ -156,7 +156,7 @@ export function createDesktopIcon(size = 20): SVGSVGElement {
 }
 
 /**
- * Eye icon matching ui/resources/icons/actions/eye.svg.
+ * Eye icon matching crates/svm-desktop/resources/icons/actions/eye.svg.
  */
 export function createEyeIcon(size = 16): SVGSVGElement {
   const svg = createBaseSvg("0 0 24 24", size, size, 2);
@@ -174,7 +174,7 @@ export function createEyeIcon(size = 16): SVGSVGElement {
 }
 
 /**
- * Eye-off icon matching ui/resources/icons/actions/eye_off.svg.
+ * Eye-off icon matching crates/svm-desktop/resources/icons/actions/eye_off.svg.
  */
 export function createEyeOffIcon(size = 16): SVGSVGElement {
   const svg = createBaseSvg("0 0 24 24", size, size, 2);
@@ -201,7 +201,7 @@ export function createEyeOffIcon(size = 16): SVGSVGElement {
 }
 
 /**
- * Checkmark icon matching ui/resources/icons/controls/checkbox_check.svg.
+ * Checkmark icon matching crates/svm-desktop/resources/icons/controls/checkbox_check.svg.
  */
 export function createCheckIcon(size = 20, strokeWidth = 3): SVGSVGElement {
   const svg = createBaseSvg("0 0 24 24", size, size, strokeWidth);
@@ -241,7 +241,7 @@ export function createFingerprintIcon(size = 18): SVGSVGElement {
 }
 
 /**
- * Close cross icon matching ui/resources/icons/controls/win_close.svg.
+ * Close cross icon matching crates/svm-desktop/resources/icons/controls/win_close.svg.
  */
 export function createCloseIcon(size = 16): SVGSVGElement {
   const svg = createBaseSvg("0 0 24 24", size, size, 2);

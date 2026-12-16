@@ -233,11 +233,6 @@ impl SshAgentServer {
         }
     }
 
-    /// Tham chiếu trạng thái chia sẻ (phục vụ kiểm thử hoặc gắn callback phê duyệt).
-    pub fn shared_state(&self) -> Arc<SshAgentSharedState> {
-        Arc::clone(&self.shared)
-    }
-
     /// Đăng ký callback yêu cầu người dùng phê duyệt trước khi ký yêu cầu SSH.
     pub fn set_approval_callback<F>(&self, cb: F)
     where

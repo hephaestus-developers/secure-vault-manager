@@ -30,32 +30,6 @@ pub fn resolve_windows_pipe_name() -> String {
     format!(r"\\.\pipe\hephaestus-svm-bridge-{sanitized}")
 }
 
-/// Xác định đường dẫn Unix Domain Socket hoặc Named Pipe của Bridge Server.
-pub fn resolve_socket_path() -> PathBuf {
-    #[cfg(windows)]
-    {
-        return PathBuf::from(resolve_windows_pipe_name());
-    }
-    #[cfg(not(windows))]
-    {
-        if let Ok(runtime_dir) = std::env::var("XDG_RUNTIME_DIR") {
-            let dir = PathBuf::from(runtime_dir).join("svm");
-            if fs::create_dir_all(&dir).is_ok() {
-                return dir.join("bridge.sock");
-            }
-        }
-        if let Ok(home) = std::env::var("HOME") {
-            let dir = PathBuf::from(home).join(".svm");
-            if fs::create_dir_all(&dir).is_ok() {
-                return dir.join("bridge.sock");
-            }
-        }
-        let dir = PathBuf::from("/tmp/hephaestus-svm-data");
-        let _ = fs::create_dir_all(&dir);
-        dir.join("bridge.sock")
-    }
-}
-
 /// Dò tìm đường dẫn binary thực thi của `svm-native-host`.
 pub fn detect_native_host_binary() -> PathBuf {
     let bin_name = if cfg!(windows) {
@@ -71,19 +45,10 @@ pub fn detect_native_host_binary() -> PathBuf {
             if candidate.exists() {
                 return candidate;
             }
-            let candidate_core = parent.join("core").join(bin_name);
-            if candidate_core.exists() {
-                return candidate_core;
-            }
         }
     }
-    // 2. Kiểm tra thư mục build / target
-    for rel_dir in &[
-        "core/target/debug",
-        "core/target/release",
-        "build/debug/core",
-        "build/release/core",
-    ] {
+    // 2. Kiểm tra thư mục build của Cargo (khi chạy từ thư mục gốc mã nguồn)
+    for rel_dir in &["target/debug", "target/release"] {
         let p = PathBuf::from(rel_dir).join(bin_name);
         if p.exists() {
             if let Ok(abs) = fs::canonicalize(&p) {
@@ -205,11 +170,6 @@ impl BridgeServer {
     /// Khởi tạo `BridgeServer` với thư mục dữ liệu mặc định.
     pub fn with_default_dir() -> Self {
         Self::new("")
-    }
-
-    /// Kiểm tra xem `BridgeServer` có đang lắng nghe hay không.
-    pub fn is_listening(&self) -> bool {
-        self.listening
     }
 
     /// Khởi động socket listener và xử lý các yêu cầu qua `handler`.

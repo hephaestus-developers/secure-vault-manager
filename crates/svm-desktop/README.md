@@ -1,9 +1,8 @@
 # svm-desktop
 
 Native desktop app for Secure Vault Manager (binary `svm`), built on
-[gpui-kit](https://crates.io/crates/gpui-kit) 1.0. It replaced the former Qt 6
-UI and talks to the vault through `svm-core` directly. It uses the same data
-directory and settings as the Qt app, so existing vaults open unchanged.
+[gpui-kit](https://crates.io/crates/gpui-kit) 1.0. It talks to the vault
+through `svm-core` directly.
 
 ```sh
 cargo run -p svm-desktop
@@ -44,11 +43,7 @@ EGL driver.
 `B` toggle sidebar · `T` toggle theme · `,` settings · `E` edit item ·
 `S` save item · `Q` quit. `Esc` cancels editing, `F1` lists the shortcuts.
 
-## Status
+## Not yet done
 
-The migration from Qt is complete: the Qt sources, CMake build and cxx bridge
-are gone, and packaging builds this crate with Cargo. Still missing compared
-with the Qt app:
-
-- a tray icon on macOS and Windows;
-- the application icon embedded in the Windows `.exe` (the old `svm.rc`).
+- A tray icon on macOS and Windows.
+- The application icon embedded in the Windows `.exe`.

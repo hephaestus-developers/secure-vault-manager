@@ -11,6 +11,9 @@ import {
 } from "../../services/protocol";
 import { autofillCredentialsOnPage, fillTotpCode } from "../autofill";
 import { classifyDocumentFields, isSearchOrFilterInput } from "../classifier";
+import { markShown, refuseActivation } from "./clickjack-guard";
+import { themedCss } from "../../services/prefs";
+import { t } from "../../services/i18n";
 
 let suppressedInput: HTMLInputElement | null = null;
 
@@ -99,9 +102,9 @@ function renderInlinePopover(
       left: ${Math.round(rect.left)}px;
       width: ${Math.max(260, Math.round(rect.width))}px;
       z-index: 2147483646;
-      background: #181825;
-      color: #cdd6f4;
-      border: 1px solid #313244;
+      background: #171e26;
+      color: #e4eaf0;
+      border: 1px solid #29333e;
       border-radius: 10px;
       padding: 6px;
       box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
@@ -114,10 +117,10 @@ function renderInlinePopover(
       gap: 6px;
       padding: 4px 8px 6px;
       margin-bottom: 4px;
-      border-bottom: 1px solid #313244;
+      border-bottom: 1px solid #29333e;
       font-size: 11px;
       font-weight: 600;
-      color: #89b4fa;
+      color: #5ec4cc;
     }
     .svm-row {
       display: flex;
@@ -134,7 +137,7 @@ function renderInlinePopover(
       text-align: left;
     }
     .svm-row:hover, .svm-row[data-active="true"] {
-      background: #313244;
+      background: #29333e;
     }
     .svm-info {
       display: flex;
@@ -142,14 +145,22 @@ function renderInlinePopover(
       min-width: 0;
       flex: 1;
     }
+    .svm-title-row {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+    }
     .svm-title {
+      flex: 0 1 auto;
+      min-width: 2.5em;
       font-weight: 600;
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;
     }
     .svm-user {
-      color: #a6adc8;
+      color: #97a5b3;
       font-size: 11px;
       overflow: hidden;
       text-overflow: ellipsis;
@@ -158,19 +169,25 @@ function renderInlinePopover(
     .svm-badge {
       padding: 2px 6px;
       border-radius: 4px;
-      background: rgba(166, 227, 161, 0.14);
-      color: #a6e3a1;
+      background: rgba(111, 207, 142, 0.14);
+      color: #6fcf8e;
       font-size: 10px;
       font-weight: 700;
       font-family: monospace;
+      flex-shrink: 0;
+      white-space: nowrap;
     }
     .svm-vault-badge {
-      display: inline-block;
-      margin-left: 6px;
+      flex: 0 1000 auto;
+      min-width: 4.5em;
+      max-width: 50%;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
       padding: 1px 5px;
       border-radius: 4px;
-      background: rgba(137, 180, 250, 0.15);
-      color: #89b4fa;
+      background: rgba(94, 196, 204, 0.15);
+      color: #5ec4cc;
       font-size: 9.5px;
       font-weight: 600;
       vertical-align: middle;
@@ -178,26 +195,27 @@ function renderInlinePopover(
     @media (prefers-color-scheme: light) {
       .svm-menu {
         background: #ffffff;
-        color: #1e1e2e;
-        border-color: #ccd0da;
-        box-shadow: 0 8px 24px rgba(30, 30, 46, 0.14);
+        color: #17212b;
+        border-color: #c9d1d9;
+        box-shadow: 0 8px 24px rgba(23, 33, 43, 0.14);
       }
       .svm-header {
-        border-bottom-color: #e6e9ef;
-        color: #1e66f5;
+        border-bottom-color: #eef1f4;
+        color: #0d7480;
       }
       .svm-row:hover, .svm-row[data-active="true"] {
-        background: #e6e9ef;
+        background: #eef1f4;
       }
       .svm-user {
-        color: #5c5f77;
+        color: #526070;
       }
       .svm-badge {
-        background: rgba(64, 160, 43, 0.12);
-        color: #40a02b;
+        background: rgba(27, 122, 61, 0.12);
+        color: #1b7a3d;
       }
     }
   `;
+  style.textContent = themedCss(style.textContent);
   shadow.appendChild(style);
 
   const menu = document.createElement("div");
@@ -205,7 +223,7 @@ function renderInlinePopover(
 
   const header = document.createElement("div");
   header.className = "svm-header";
-  header.textContent = isTotpField ? "Secure Vault 2FA" : "Secure Vault Autofill";
+  header.textContent = isTotpField ? t("Secure Vault 2FA") : t("Secure Vault Autofill");
   menu.appendChild(header);
 
   const visibleItems = credentials.slice(0, 4);
@@ -215,7 +233,11 @@ function renderInlinePopover(
   const currentFields = classifyDocumentFields(document);
   const totpTargets = currentFields.totpInputs.length > 1 ? currentFields.totpInputs : [anchor];
 
-  const triggerFill = (cred: CredentialSummary) => {
+  /** Fills `cred` if `event` on `control` is a genuine user action (see clickjack-guard). */
+  const triggerFill = (cred: CredentialSummary, event: Event, control: Element) => {
+    if (refuseActivation(event, host, control)) {
+      return;
+    }
     cleanup();
     void (async () => {
       let filledCode = "";
@@ -258,14 +280,19 @@ function renderInlinePopover(
     const info = document.createElement("div");
     info.className = "svm-info";
 
+    // Title and badges share one row: the title keeps priority, the badges
+    // shrink (with an ellipsis) instead of being cut off with it.
     const titleSpan = document.createElement("span");
-    titleSpan.className = "svm-title";
-    titleSpan.textContent = cred.title;
+    titleSpan.className = "svm-title-row";
+    const titleText = document.createElement("span");
+    titleText.className = "svm-title";
+    titleText.textContent = cred.title;
+    titleSpan.appendChild(titleText);
 
     if (cred.category === "database" || cred.category === "server") {
       const catBadge = document.createElement("span");
       catBadge.className = "svm-vault-badge";
-      catBadge.textContent = cred.category === "database" ? "DB" : "Server";
+      catBadge.textContent = cred.category === "database" ? "DB" : t("Server");
       titleSpan.appendChild(catBadge);
     }
 
@@ -288,13 +315,13 @@ function renderInlinePopover(
     if (cred.hasTotp && cred.totpCode) {
       const badge = document.createElement("span");
       badge.className = "svm-badge";
-      badge.textContent = isTotpField ? `Fill: ${cred.totpCode}` : "2FA";
+      badge.textContent = isTotpField ? t("Fill: {code}", { code: cred.totpCode }) : "2FA";
       row.appendChild(badge);
     }
 
     row.addEventListener("mousedown", (e) => {
       e.preventDefault();
-      triggerFill(cred);
+      triggerFill(cred, e, row);
     });
 
     rows.push(row);
@@ -303,6 +330,7 @@ function renderInlinePopover(
 
   shadow.appendChild(menu);
   document.documentElement.appendChild(host);
+  markShown(host);
 
   const updatePosition = () => {
     if (!anchor.isConnected) {
@@ -332,6 +360,11 @@ function renderInlinePopover(
   };
 
   const onKeyDown = (e: KeyboardEvent) => {
+    // Page script can dispatch key events on its own input: ignore them, or it
+    // could pick and fill a credential with ArrowDown + Enter, unseen.
+    if (!e.isTrusted) {
+      return;
+    }
     if (e.key === "ArrowDown") {
       e.preventDefault();
       activeIndex = activeIndex < 0 ? 0 : (activeIndex + 1) % visibleItems.length;
@@ -343,7 +376,7 @@ function renderInlinePopover(
     } else if (e.key === "Enter") {
       if (activeIndex >= 0 && visibleItems[activeIndex]) {
         e.preventDefault();
-        triggerFill(visibleItems[activeIndex]);
+        triggerFill(visibleItems[activeIndex], e, rows[activeIndex]);
       } else {
         cleanup();
       }

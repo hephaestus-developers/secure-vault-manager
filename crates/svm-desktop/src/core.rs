@@ -27,7 +27,28 @@ pub enum CoreEvent {
     /// Browser bridge / SSH agent state or connected clients changed.
     ServicesChanged,
     SettingsChanged,
+    /// The browser extension's popup asked to copy a value (see
+    /// [`ClipboardRequest`]).
+    ClipboardCopy(ClipboardRequest),
     Other,
+}
+
+/// A value the extension popup wants on the clipboard. The popup closes right
+/// after copying and so cannot clear it; the app copies it instead and wipes
+/// sensitive values after the clipboard timeout.
+#[derive(Clone)]
+pub struct ClipboardRequest {
+    pub value: String,
+    pub sensitive: bool,
+}
+
+impl std::fmt::Debug for ClipboardRequest {
+    // Never print the value (it is usually a password or 2FA code).
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ClipboardRequest")
+            .field("sensitive", &self.sensitive)
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -60,6 +81,17 @@ impl CoreEvent {
             5 => Self::PromptCancelled(json().get_str_or("request_id", "").to_string()),
             7 | 8 | 10 => Self::ServicesChanged,
             11 => Self::SettingsChanged,
+            12 => {
+                let json = json();
+                let value = json.get_str_or("value", "").to_string();
+                if value.is_empty() {
+                    return Self::Other;
+                }
+                Self::ClipboardCopy(ClipboardRequest {
+                    value,
+                    sensitive: json.get_bool_or("sensitive", true),
+                })
+            }
             _ => Self::Other,
         }
     }
@@ -283,7 +315,7 @@ impl Core {
 
     /// Creates an additional vault (the session must be unlocked).
     pub fn create_vault(&self, name: &str, icon: &str, description: &str) -> CoreResult<String> {
-        // Like the Qt build, name the vault `vault_<ms>`: without an id the
+        // Name the vault `vault_<ms>`: without an id the
         // core ignores the rest of the metadata (icon, description).
         let millis = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -335,6 +367,11 @@ impl Core {
     /// Replaces the emergency recovery key and returns the new one.
     pub fn rotate_recovery_key(&self, password: &str) -> CoreResult<String> {
         string_result(self.lock().rotate_recovery_key(password))
+    }
+
+    /// Whether the user turned biometric unlock on (see Settings → Security).
+    pub fn is_biometric_enabled(&self) -> bool {
+        self.lock().is_biometric_enabled()
     }
 
     pub fn disable_biometric(&self) -> CoreResult<()> {
@@ -405,7 +442,7 @@ impl Core {
     }
 
     /// Reads a QR code from an RGBA image; an `otpauth://` URI is reduced to
-    /// its secret (as the Qt editor did).
+    /// its secret.
     pub fn decode_totp_qr(&self, width: u32, height: u32, rgba: &[u8]) -> CoreResult<String> {
         let decoded = string_result(svm_core::decode_qr_rgba(width, height, rgba))?;
         let decoded = decoded.trim().to_string();
@@ -464,6 +501,28 @@ impl Core {
         bool_result(
             self.lock()
                 .export_vault_filtered(format as i32, path, password, vault_ids),
+        )
+    }
+
+    /// This vault's post-quantum public key: `(svmpq1:..., fingerprint)`.
+    pub fn pq_public_key(&self) -> CoreResult<(String, String)> {
+        let obj = json_result(self.lock().get_pq_public_key())?;
+        Ok((
+            obj.get_str_or("publicKey", "").to_string(),
+            obj.get_str_or("fingerprint", "").to_string(),
+        ))
+    }
+
+    /// Seals the selected vaults' items for a recipient's post-quantum public key.
+    pub fn export_sealed(
+        &self,
+        path: &str,
+        recipient_public_key: &str,
+        vault_ids: &[String],
+    ) -> CoreResult<()> {
+        bool_result(
+            self.lock()
+                .export_vault_sealed(path, recipient_public_key, vault_ids),
         )
     }
 
@@ -576,7 +635,7 @@ fn bool_result(res: svm_core::ffi::FfiBoolResult) -> CoreResult<()> {
 }
 
 /// Generates an emergency recovery key: six groups of four characters from an
-/// alphabet without the look-alikes O/0 and I/1 (same format as the Qt app).
+/// alphabet without the look-alikes O/0 and I/1.
 pub fn generate_recovery_key() -> String {
     const ALPHABET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
     let mut out = String::with_capacity(29);

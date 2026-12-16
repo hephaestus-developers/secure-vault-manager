@@ -37,6 +37,19 @@ const SEARCH_INPUT_PATTERNS =
 const NON_LOGIN_BUTTON_PATTERNS =
   /\b(search|filter|find|clear|reset|cancel|close|delete|remove|copy|edit|back)\b|tìm[-_ ]?kiếm|lọc|hủy|đóng|xóa|quay[-_ ]?lại/i;
 
+/** The field-name patterns, exported for unit tests. */
+export const FIELD_PATTERNS = {
+  username: USERNAME_PATTERNS,
+  newPassword: NEW_PASSWORD_PATTERNS,
+  confirmPassword: CONFIRM_PASSWORD_PATTERNS,
+  loginContext: LOGIN_CONTEXT_PATTERNS,
+  totp: TOTP_PATTERNS,
+  nonTotp: NON_TOTP_INPUT_PATTERNS,
+  submit: SUBMIT_PATTERNS,
+  search: SEARCH_INPUT_PATTERNS,
+  nonLoginButton: NON_LOGIN_BUTTON_PATTERNS,
+} as const;
+
 /**
  * Kiểm tra xem ô nhập liệu có phải là ô tìm kiếm hoặc bộ lọc không (tránh nhầm lẫn với username/TOTP).
  */
@@ -72,7 +85,7 @@ function getInputSemanticSignature(input: HTMLInputElement): string {
 /**
  * Kiểm tra xem ô nhập liệu có đặc tính hợp lệ của một trường mã OTP/2FA hay không.
  */
-function isPlausibleTotpInput(input: HTMLInputElement, semanticSignature: string): boolean {
+export function isPlausibleTotpInput(input: HTMLInputElement, semanticSignature: string): boolean {
   const type = (input.type || "text").toLowerCase();
   const autocomplete = (input.getAttribute("autocomplete") || "").toLowerCase();
   if (autocomplete === "one-time-code") {

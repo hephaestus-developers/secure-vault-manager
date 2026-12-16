@@ -4,7 +4,7 @@
 //! Screens are built when entered and dropped when left, so locking discards
 //! the workspace and every decrypted value its views held.
 
-use gpui_kit::component::menu::DropdownMenu as _;
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu};
 use gpui_kit::component::{h_flex, TitleBar};
 use gpui_kit::prelude::*;
 use gpui_kit::{div, px, AnyView, App, Context, Entity, SharedString, Window};
@@ -19,9 +19,9 @@ use super::{
 };
 use crate::{
     i18n::{language, tr, tr_args, Language},
-    state::{AppState, Screen},
-    theme::Palette,
-    widgets, LockVault, NewItem, OpenSettings, Quit, ShowShortcuts, ToggleSidebar, ToggleTheme,
+    state::{AppState, ItemCommand, Screen},
+    theme::{metrics, Palette},
+    widgets, EditItem, LockVault, NewItem, OpenSettings, Quit, ShowShortcuts, ToggleSidebar,
 };
 
 pub struct AppRoot {
@@ -84,10 +84,6 @@ impl AppRoot {
         _cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let state = self.state.clone();
-        let next_language = match language() {
-            Language::English => Language::Vietnamese,
-            Language::Vietnamese => Language::English,
-        };
         let item = |state: &Entity<AppState>,
                     label: &str,
                     f: fn(&Entity<AppState>, &mut Window, &mut App)| {
@@ -102,138 +98,140 @@ impl AppRoot {
 
         let vault_menu = {
             let state = state.clone();
-            widgets::menu_button("menu-vault", tr("Vault"))
-                .dropdown_menu(move |menu, _, _| {
-                    menu.min_w(px(230.))
-                        .item(
-                            item(&state, "New Vault...", |r, w, cx| {
-                                vault_form::open(r.clone(), None, w, cx)
-                            })
-                            .icon(widgets::button_icon("plus")),
-                        )
-                        .item(
-                            tab_item(&state, "Manage Vaults...", SettingsTab::Vaults)
-                                .icon(widgets::button_icon("vault_safe")),
-                        )
-                        .separator()
-                        .item(
-                            tab_item(&state, "Import Data...", SettingsTab::Data)
-                                .icon(widgets::button_icon("folder_open")),
-                        )
-                        .item(
-                            tab_item(&state, "Export / Backup...", SettingsTab::Data)
-                                .icon(widgets::button_icon("external_link")),
-                        )
-                        .separator()
-                        .item(
-                            item(&state, "Lock Vault", |s, _, cx| {
-                                s.update(cx, |s, cx| s.lock(cx))
-                            })
+            widgets::menu_button("menu-vault", tr("Vault")).dropdown_menu(move |menu, _, _| {
+                menu.min_w(metrics::MENU_MIN_W)
+                    .item(
+                        item(&state, "New Vault...", |r, w, cx| {
+                            vault_form::open(r.clone(), None, w, cx)
+                        })
+                        .icon(widgets::button_icon("plus")),
+                    )
+                    .item(
+                        tab_item(&state, "Manage Vaults...", SettingsTab::Vaults)
+                            .icon(widgets::button_icon("vault_safe")),
+                    )
+                    .separator()
+                    .item(
+                        tab_item(&state, "Import Data...", SettingsTab::Data)
+                            .icon(widgets::button_icon("folder_open")),
+                    )
+                    .item(
+                        tab_item(&state, "Export / Backup...", SettingsTab::Data)
+                            .icon(widgets::button_icon("external_link")),
+                    )
+                    .separator()
+                    .item(
+                        widgets::shortcut_menu_item(tr("Lock Vault"), LockVault)
                             .icon(widgets::button_icon("lock_neutral"))
-                            .action(Box::new(LockVault)),
-                        )
-                        .item(
-                            tab_item(&state, "Settings...", SettingsTab::General)
-                                .icon(widgets::button_icon("category_settings"))
-                                .action(Box::new(OpenSettings)),
-                        )
-                        .separator()
-                        .item(
-                            widgets::danger_menu_item(tr("Quit"))
-                                .icon(widgets::button_icon("win_close"))
-                                .action(Box::new(Quit))
-                                .on_click(|_, _, cx| cx.quit()),
-                        )
-                })
+                            .on_click({
+                                let state = state.clone();
+                                move |_, _, cx| state.update(cx, |s, cx| s.lock(cx))
+                            }),
+                    )
+                    .item(
+                        widgets::shortcut_menu_item(tr("Settings..."), OpenSettings)
+                            .icon(widgets::button_icon("category_settings"))
+                            .on_click({
+                                let state = state.clone();
+                                move |_, w, cx| {
+                                    SettingsView::open(state.clone(), SettingsTab::General, w, cx)
+                                }
+                            }),
+                    )
+                    .separator()
+                    .item(
+                        widgets::danger_shortcut_menu_item(tr("Quit"), Quit)
+                            .icon(widgets::button_icon("win_close"))
+                            .on_click(|_, _, cx| cx.quit()),
+                    )
+            })
         };
 
         let item_menu = {
             let state = state.clone();
-            widgets::menu_button("menu-item", tr("Item"))
-                .dropdown_menu(move |menu, _, _| {
-                    let s = state.clone();
-                    menu.min_w(px(240.))
-                        .item(
-                            widgets::menu_item(tr("New Item"))
-                                .icon(widgets::button_icon("plus"))
-                                .action(Box::new(NewItem))
-                                .on_click(move |_, _, cx| {
-                                    s.update(cx, |s, cx| s.request_new_item(cx))
-                                }),
-                        )
-                        .separator()
-                        .item(
-                            tab_item(&state, "Browser Extension Setup...", SettingsTab::Browser)
-                                .icon(widgets::button_icon("shield_check")),
-                        )
-                        .item(
-                            tab_item(&state, "SSH Agent Configuration...", SettingsTab::Ssh)
-                                .icon(widgets::button_icon("category_ssh")),
-                        )
-                })
+            widgets::menu_button("menu-item", tr("Item")).dropdown_menu(move |menu, window, cx| {
+                let s = state.clone();
+                let menu = menu
+                    .min_w(metrics::MENU_MIN_W)
+                    .item(
+                        widgets::shortcut_menu_item(tr("New Item"), NewItem)
+                            .icon(widgets::button_icon("plus"))
+                            .on_click(move |_, _, cx| s.update(cx, |s, cx| s.request_new_item(cx))),
+                    )
+                    .separator();
+                selected_item_entries(menu, &state, window, cx)
+                    .separator()
+                    .item(
+                        tab_item(&state, "Browser Extension Setup...", SettingsTab::Browser)
+                            .icon(widgets::button_icon("shield_check")),
+                    )
+                    .item(
+                        tab_item(&state, "SSH Agent Configuration...", SettingsTab::Ssh)
+                            .icon(widgets::button_icon("category_ssh")),
+                    )
+            })
         };
 
         let view_menu = {
             let state = state.clone();
-            widgets::menu_button("menu-view", tr("View"))
-                .dropdown_menu(move |menu, _, _| {
-                    let s_theme = state.clone();
-                    let s_lang = state.clone();
-                    let mut menu = menu.min_w(px(230.));
-                    if unlocked {
-                        menu = menu
-                            .item(
-                                widgets::menu_item(tr("Toggle Sidebar"))
-                                    .icon(widgets::button_icon("sidebar_collapse"))
-                                    .action(Box::new(ToggleSidebar))
-                                    .on_click(|_, window, cx| {
-                                        window.dispatch_action(Box::new(ToggleSidebar), cx);
-                                    }),
-                            )
-                            .separator();
-                    }
-                    menu.item(
-                            widgets::menu_item(if dark {
-                                tr("Switch to Light Theme")
-                            } else {
-                                tr("Switch to Dark Theme")
-                            })
-                            .icon(widgets::button_icon("theme_toggle"))
-                            .action(Box::new(ToggleTheme))
-                            .on_click(move |_, _, cx| {
-                                s_theme.update(cx, |s, cx| s.set_dark_theme(!dark, cx))
-                            }),
-                        )
+            widgets::menu_button("menu-view", tr("View")).dropdown_menu(move |menu, window, cx| {
+                let collapsed = state.read(cx).sidebar_collapsed;
+                let mut menu = menu.min_w(metrics::MENU_MIN_W);
+                if unlocked {
+                    menu = menu
                         .item(
-                            widgets::menu_item(format!(
-                                "{}: {}",
-                                tr("Language"),
-                                if next_language == Language::Vietnamese {
-                                    "Tiếng Việt"
+                            widgets::shortcut_menu_item(
+                                if collapsed {
+                                    tr("Expand Sidebar")
                                 } else {
-                                    "English"
-                                }
-                            ))
-                            .on_click(move |_, _, cx| {
-                                s_lang.update(cx, |s, cx| s.set_language(next_language, cx))
+                                    tr("Collapse Sidebar")
+                                },
+                                ToggleSidebar,
+                            )
+                            .icon(widgets::button_icon(if collapsed {
+                                "sidebar_expand"
+                            } else {
+                                "sidebar_collapse"
+                            }))
+                            .on_click({
+                                // Through AppState: a dispatched action starts at
+                                // the focused element (the menu), never reaching
+                                // the workspace's ToggleSidebar handler.
+                                let state = state.clone();
+                                move |_, _, cx| state.update(cx, |s, cx| s.toggle_sidebar(cx))
                             }),
                         )
-                })
+                        .separator();
+                }
+                let menu = menu.submenu_with_icon(
+                    Some(widgets::submenu_icon("theme_toggle")),
+                    tr("Theme"),
+                    window,
+                    cx,
+                    {
+                        let state = state.clone();
+                        move |sub, _, _| theme_items(sub, &state, dark)
+                    },
+                );
+                let state = state.clone();
+                menu.submenu_with_icon(
+                    Some(widgets::submenu_icon("language")),
+                    tr("Language"),
+                    window,
+                    cx,
+                    move |sub, _, _| language_items(sub, &state),
+                )
+            })
         };
 
-        let help_menu = widgets::menu_button("menu-help", tr("Help"))
-            .dropdown_menu(|menu, _, _| {
-                menu.min_w(px(230.))
-                    .item(
-                        widgets::menu_item(tr("Keyboard Shortcuts"))
-                            .action(Box::new(ShowShortcuts))
-                            .on_click(|_, w, cx| about::open_shortcuts(w, cx)),
-                    )
-                    .item(
-                        widgets::menu_item(tr("About Secure Vault Manager"))
-                            .icon(widgets::button_icon("info"))
-                            .on_click(|_, w, cx| about::open_about(w, cx)),
-                    )
+        let help_menu =
+            widgets::menu_button("menu-help", tr("Help")).dropdown_menu(|menu, _, _| {
+                // Two short entries: sized to its content, not MENU_MIN_W.
+                menu.item(
+                    widgets::shortcut_menu_item(tr("Keyboard Shortcuts"), ShowShortcuts)
+                        .on_click(|_, w, cx| about::open_shortcuts(w, cx)),
+                )
+                .item(widgets::menu_item(tr("About")).on_click(|_, w, cx| about::open_about(w, cx)))
             });
 
         h_flex()
@@ -272,16 +270,23 @@ impl AppRoot {
         let dark = p.dark;
         let screen = self.state.read(cx).screen();
         let unlocked = screen == Screen::Main;
-        let current_lang = language();
-        let next_language = match current_lang {
-            Language::English => Language::Vietnamese,
-            Language::Vietnamese => Language::English,
-        };
         let title: SharedString = match screen {
             Screen::Onboarding => tr("Setup - Secure Vault Manager"),
             Screen::Locked => tr("Locked - Secure Vault Manager"),
             Screen::Main => tr("Secure Vault Manager"),
         };
+        // Unlocked, the centre names the open vault (the context the user
+        // acts in); the product name follows in muted text.
+        let vault_name: Option<SharedString> = unlocked
+            .then(|| {
+                let s = self.state.read(cx);
+                s.vaults
+                    .iter()
+                    .find(|v| v.id == s.active_vault)
+                    .map(|v| SharedString::from(v.name.clone()))
+            })
+            .flatten()
+            .filter(|name| !name.trim().is_empty());
 
         TitleBar::new().child(
             h_flex()
@@ -295,44 +300,57 @@ impl AppRoot {
                         .items_center()
                         .gap_2()
                         .child(widgets::app_logo(px(18.), cx))
-                        .child(self.render_menubar(unlocked, dark, cx)),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .px_2()
-                        .text_center()
-                        .truncate()
-                        .text_xs()
-                        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                        .text_color(p.foreground)
-                        .child(title),
+                        .child(
+                            div()
+                                .id("titlebar-menus")
+                                // See `stop_titlebar_click`.
+                                .on_click(stop_titlebar_click)
+                                .child(self.render_menubar(unlocked, dark, cx)),
+                        ),
                 )
                 .child(
                     h_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .px_2()
+                        .justify_center()
+                        .gap_1p5()
+                        .text_xs()
+                        .when_some(vault_name, |el, name| {
+                            el.child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                                    .text_color(p.foreground)
+                                    .child(name),
+                            )
+                            .child(div().flex_none().text_color(p.muted_foreground).child("—"))
+                        })
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_color(p.muted_foreground)
+                                .child(title),
+                        ),
+                )
+                .child(
+                    h_flex()
+                        .id("titlebar-actions")
+                        .on_click(stop_titlebar_click)
                         .flex_none()
                         .justify_end()
                         .items_center()
                         .gap_1()
-                        .child(
-                            widgets::menu_button(
-                                "titlebar-language",
-                                match current_lang {
-                                    Language::English => "EN",
-                                    Language::Vietnamese => "VI",
-                                },
-                            )
-                            .tooltip(if next_language == Language::Vietnamese {
-                                tr("Switch to Vietnamese")
-                            } else {
-                                tr("Switch to English")
-                            })
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.state
-                                    .update(cx, |s, cx| s.set_language(next_language, cx));
-                            })),
-                        )
+                        .child({
+                            let state = self.state.clone();
+                            widgets::icon_button("titlebar-language", "language", tr("Language"))
+                                .dropdown_menu_with_anchor(
+                                    gpui_kit::Anchor::TopRight,
+                                    move |menu, _, _| language_items(menu, &state),
+                                )
+                        })
                         .child(
                             widgets::icon_button(
                                 "titlebar-theme",
@@ -343,9 +361,11 @@ impl AppRoot {
                                     tr("Switch to Dark theme (Ctrl+T)")
                                 },
                             )
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.state.update(cx, |s, cx| s.set_dark_theme(!dark, cx));
-                            })),
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    this.state.update(cx, |s, cx| s.set_dark_theme(!dark, cx));
+                                },
+                            )),
                         )
                         .when(unlocked, |el| {
                             el.child(
@@ -354,14 +374,170 @@ impl AppRoot {
                                     "category_settings",
                                     tr("Settings (Ctrl+,)"),
                                 )
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.open_settings(SettingsTab::General, window, cx)
-                                })),
+                                .on_click(cx.listener(
+                                    |this, _, window, cx| {
+                                        this.open_settings(SettingsTab::General, window, cx)
+                                    },
+                                )),
                             )
                         }),
                 ),
         )
     }
+}
+
+/// Keeps clicks on title-bar controls (menus, language, theme, settings)
+/// from reaching the title bar itself. GPUI Kit's `TitleBar` zooms the window
+/// on a double click (Linux) and its buttons do not stop click propagation,
+/// so double-clicking e.g. the theme toggle also maximised/restored the window.
+/// Double-clicking the bar's empty space still zooms.
+fn stop_titlebar_click(_: &gpui_kit::ClickEvent, _: &mut Window, cx: &mut App) {
+    cx.stop_propagation();
+}
+
+/// Actions on the item selected in the list (BR-VAULT-01: Move to Vault is
+/// offered here as well as in the list's context menu). Disabled when no
+/// live item is selected.
+fn selected_item_entries(
+    menu: PopupMenu,
+    state: &Entity<AppState>,
+    window: &mut Window,
+    cx: &mut gpui_kit::Context<PopupMenu>,
+) -> PopupMenu {
+    let s = state.read(cx);
+    let selected = s
+        .selected_item
+        .as_ref()
+        .and_then(|id| s.items.iter().find(|it| &it.id == id))
+        .filter(|it| !it.trashed)
+        .map(|it| (it.vault_id.clone(), it.favorite));
+    let vaults: Vec<(String, String, String)> = s
+        .vaults
+        .iter()
+        .map(|v| (v.id.clone(), v.name.clone(), v.icon_name.clone()))
+        .collect();
+    let none = selected.is_none();
+    let (current_vault, favorite) = selected.unwrap_or_default();
+    let command = |command: ItemCommand| {
+        let state = state.clone();
+        move |_: &gpui_kit::ClickEvent, _: &mut Window, cx: &mut App| {
+            state.update(cx, |s, cx| s.item_command(command.clone(), cx))
+        }
+    };
+
+    menu.item(
+        widgets::shortcut_menu_item(tr("Edit Item"), EditItem)
+            .icon(widgets::button_icon("edit"))
+            .disabled(none)
+            .on_click(command(ItemCommand::Edit)),
+    )
+    .item(
+        widgets::menu_item(if favorite {
+            tr("Remove from Favorites")
+        } else {
+            tr("Add to Favorites")
+        })
+        .icon(widgets::button_icon(if favorite {
+            "star_filled"
+        } else {
+            "star"
+        }))
+        .disabled(none)
+        .on_click(command(ItemCommand::ToggleFavorite)),
+    )
+    .submenu_with_icon(
+        Some(widgets::submenu_icon("vault_safe")),
+        tr("Move to Vault"),
+        window,
+        cx,
+        {
+            let state = state.clone();
+            move |sub, _, _| {
+                if none {
+                    return sub.item(widgets::menu_item(tr("No item selected")).disabled(true));
+                }
+                let mut sub = sub;
+                let mut movable = 0;
+                for (vault_id, name, icon) in &vaults {
+                    let icon = if icon.is_empty() {
+                        "vault_personal"
+                    } else {
+                        icon.as_str()
+                    };
+                    if *vault_id == current_vault {
+                        sub = sub.item(
+                            widgets::menu_item(tr_args("%1 (Current)", &[name]))
+                                .icon(widgets::button_icon(icon))
+                                .disabled(true),
+                        );
+                    } else {
+                        movable += 1;
+                        let (state, vault_id) = (state.clone(), vault_id.clone());
+                        sub = sub.item(
+                            widgets::menu_item(name.clone())
+                                .icon(widgets::button_icon(icon))
+                                .on_click(move |_, _, cx| {
+                                    state.update(cx, |s, cx| {
+                                        s.item_command(ItemCommand::MoveTo(vault_id.clone()), cx)
+                                    })
+                                }),
+                        );
+                    }
+                }
+                if movable == 0 {
+                    sub = sub
+                        .separator()
+                        .item(widgets::menu_item(tr("No other vaults available")).disabled(true));
+                }
+                sub
+            }
+        },
+    )
+    .item(
+        // Red only when it can run; a disabled entry reads as plain grey.
+        if none {
+            widgets::menu_item(tr("Move to Trash"))
+        } else {
+            widgets::danger_menu_item(tr("Move to Trash"))
+        }
+        .icon(widgets::button_icon("trash"))
+        .disabled(none)
+        .on_click(command(ItemCommand::Trash)),
+    )
+}
+
+/// Light and Dark, marking the active theme.
+fn theme_items(menu: PopupMenu, state: &Entity<AppState>, dark: bool) -> PopupMenu {
+    [(tr("Light"), false), (tr("Dark"), true)]
+        .into_iter()
+        .fold(menu, |menu, (label, is_dark)| {
+            let state = state.clone();
+            menu.item(widgets::menu_item(label).checked(is_dark == dark).on_click(
+                move |_, _, cx| {
+                    if is_dark != dark {
+                        state.update(cx, |s, cx| s.set_dark_theme(is_dark, cx));
+                    }
+                },
+            ))
+        })
+}
+
+/// One checkable entry per supported language, marking the active one.
+/// Shared by the title-bar language button and the View menu.
+fn language_items(menu: PopupMenu, state: &Entity<AppState>) -> PopupMenu {
+    let current = language();
+    Language::ALL.into_iter().fold(menu, |menu, lang| {
+        let state = state.clone();
+        menu.item(
+            widgets::menu_item(lang.display_name())
+                .checked(lang == current)
+                .on_click(move |_, _, cx| {
+                    if lang != language() {
+                        state.update(cx, |s, cx| s.set_language(lang, cx));
+                    }
+                }),
+        )
+    })
 }
 
 impl Render for AppRoot {

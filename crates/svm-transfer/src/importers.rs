@@ -5,12 +5,95 @@ use std::io::{Cursor, Read};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use svm_crypto::{
-    chacha20_poly1305_decrypt, derive_kek, evaluate_password_strength, generate_uuid_v4,
-    is_valid_kdf_iterations, LEGACY_KDF_ITERATIONS,
+    chacha20_poly1305_decrypt, derive_kek, derive_key, evaluate_password_strength,
+    format_fingerprint, generate_uuid_v4, hybrid_open, is_valid_kdf_iterations, zeroize_slice,
+    HybridSecretKey, KdfParams, AEAD_ID_CHACHA20_POLY1305, HYBRID_KEM_ID_X25519_MLKEM768,
+    KDF_PARAMS_LEN, LEGACY_KDF_ITERATIONS,
 };
 use svm_domain::{Category, CustomField, DomainError, FieldKind, JsonValue, VaultItem};
 
-use crate::format::{TransferFormat, AAD_BACKUP, BACKUP_MAGIC, BACKUP_MAGIC_V2};
+use crate::format::{
+    is_sealed_backup, TransferFormat, AAD_BACKUP, AAD_BACKUP_V3, AAD_SEALED, BACKUP_MAGIC,
+    BACKUP_MAGIC_V2, BACKUP_MAGIC_V3, BACKUP_V3_HEADER_LEN, SEALED_HEADER_LEN,
+};
+
+/// Giải mã bản sao lưu niêm phong (`SVH1`) bằng khóa định danh hậu lượng tử của kho nhận.
+pub fn parse_sealed_backup(
+    raw_bytes: &[u8],
+    identity: &HybridSecretKey,
+) -> Result<Vec<VaultItem>, DomainError> {
+    if !is_sealed_backup(raw_bytes) || raw_bytes.len() < SEALED_HEADER_LEN {
+        return Err(DomainError::Parse("Not a sealed SVM backup".to_string()));
+    }
+    if raw_bytes[4] != HYBRID_KEM_ID_X25519_MLKEM768 || raw_bytes[5] != AEAD_ID_CHACHA20_POLY1305 {
+        return Err(DomainError::Parse(format!(
+            "Unsupported sealed backup algorithms (kem {}, cipher {})",
+            raw_bytes[4], raw_bytes[5]
+        )));
+    }
+    let header = &raw_bytes[..SEALED_HEADER_LEN];
+    let own = identity.public_key();
+    if header[6..] != own.fingerprint() {
+        return Err(DomainError::Crypto(format!(
+            "This backup was encrypted for another vault's key ({}), not this vault ({})",
+            format_fingerprint(&header[6..]),
+            own.fingerprint_hex()
+        )));
+    }
+    let mut aad = AAD_SEALED.to_vec();
+    aad.extend_from_slice(header);
+    let mut plain = hybrid_open(identity, &aad, &raw_bytes[SEALED_HEADER_LEN..])?;
+    let text = String::from_utf8(plain.clone()).map_err(|e| DomainError::Parse(e.to_string()));
+    zeroize_slice(&mut plain);
+    parse_json_items(&text?)
+}
+
+/// Như [`parse_import_file`], nhưng mở được cả bản sao lưu niêm phong nếu có khóa định danh.
+pub fn parse_import_file_with_identity(
+    format: TransferFormat,
+    src_path: &str,
+    password: &str,
+    identity: Option<&HybridSecretKey>,
+) -> Result<Vec<VaultItem>, DomainError> {
+    let raw_bytes = fs::read(src_path).map_err(|e| DomainError::Io(e.to_string()))?;
+    match identity {
+        Some(sk) if is_sealed_backup(&raw_bytes) => parse_sealed_backup(&raw_bytes, sk),
+        _ => parse_import_bytes(format, &raw_bytes, password),
+    }
+}
+
+fn parse_backup_v3(raw_bytes: &[u8], password: &str) -> Result<Vec<VaultItem>, DomainError> {
+    if raw_bytes.len() < BACKUP_V3_HEADER_LEN + 16 {
+        return Err(DomainError::Parse("Corrupted SVM backup".to_string()));
+    }
+    if raw_bytes[4] != AEAD_ID_CHACHA20_POLY1305 {
+        return Err(DomainError::Parse(format!(
+            "Unsupported backup cipher id {}",
+            raw_bytes[4]
+        )));
+    }
+    let kdf_end = 5 + KDF_PARAMS_LEN;
+    let kdf = KdfParams::from_bytes(&raw_bytes[5..kdf_end])?;
+    if password.is_empty() {
+        return Err(DomainError::InvalidArg(
+            "Password is required to decrypt SVM backup".to_string(),
+        ));
+    }
+    let mut salt = [0u8; 16];
+    salt.copy_from_slice(&raw_bytes[kdf_end..kdf_end + 16]);
+    let mut nonce = [0u8; 12];
+    nonce.copy_from_slice(&raw_bytes[kdf_end + 16..BACKUP_V3_HEADER_LEN]);
+    let mut aad = AAD_BACKUP_V3.to_vec();
+    aad.extend_from_slice(&raw_bytes[..kdf_end]);
+
+    let mut kek = derive_key(password, &salt, &kdf)?;
+    let res = chacha20_poly1305_decrypt(&kek, &nonce, &aad, &raw_bytes[BACKUP_V3_HEADER_LEN..]);
+    zeroize_slice(&mut kek);
+    let mut plain = res?;
+    let text = String::from_utf8(plain.clone()).map_err(|e| DomainError::Parse(e.to_string()));
+    zeroize_slice(&mut plain);
+    parse_json_items(&text?)
+}
 
 fn now_ms() -> i64 {
     SystemTime::now()
@@ -37,6 +120,15 @@ pub fn parse_import_bytes(
 ) -> Result<Vec<VaultItem>, DomainError> {
     if raw_bytes.is_empty() {
         return Ok(Vec::new());
+    }
+
+    if is_sealed_backup(raw_bytes) {
+        return Err(DomainError::InvalidArg(
+            "This backup is encrypted for a recipient's post-quantum key; import it into the recipient's unlocked vault".to_string(),
+        ));
+    }
+    if raw_bytes.len() >= 4 && &raw_bytes[0..4] == BACKUP_MAGIC_V3 {
+        return parse_backup_v3(raw_bytes, password);
     }
 
     // Nếu tệp bắt đầu bằng magic SVMB / SVB2 (Encrypted Backup)
@@ -241,29 +333,17 @@ fn parse_onepux_entry(entry: &JsonValue, now: i64) -> Option<VaultItem> {
                             continue;
                         }
                     }
-                    let text_val = val_obj
-                        .and_then(|v| {
-                            v.get_string("string")
-                                .or_else(|| v.get_string("concealed"))
-                                .or_else(|| v.get_string("email"))
-                                .or_else(|| v.get_string("url"))
-                                .or_else(|| v.get_string("phone"))
-                                .or_else(|| v.get_string("totp"))
-                        })
-                        .unwrap_or_default();
-                    if label.is_empty() || text_val.is_empty() {
+                    let Some((value, kind)) = val_obj.and_then(onepux_field_value) else {
+                        continue;
+                    };
+                    if label.is_empty() || value.is_empty() {
                         continue;
                     }
-                    let is_concealed = val_obj.and_then(|v| v.get("concealed")).is_some();
                     item.custom_fields.push(CustomField {
                         id: generate_uuid_v4(),
                         label,
-                        value: text_val,
-                        kind: if is_concealed {
-                            FieldKind::Concealed
-                        } else {
-                            FieldKind::Text
-                        },
+                        value,
+                        kind,
                     });
                 }
             }
@@ -272,6 +352,61 @@ fn parse_onepux_entry(entry: &JsonValue, now: i64) -> Option<VaultItem> {
 
     item.password_strength_score = score_for_password(&item.password);
     Some(item)
+}
+
+/// Reads a 1Password section field value (`{"<type>": ...}`) as a custom
+/// field. Covers the plain-string types plus dates (Unix seconds),
+/// month/year (`YYYYMM`), e-mail objects and addresses, which were
+/// previously dropped on import.
+fn onepux_field_value(value: &JsonValue) -> Option<(String, FieldKind)> {
+    let (kind, inner) = value.as_object()?.first()?;
+    let text = |v: &JsonValue| v.as_str().map(str::to_string);
+    match kind.as_str() {
+        "concealed" | "creditCardNumber" => Some((text(inner)?, FieldKind::Concealed)),
+        "string" | "url" | "phone" | "totp" | "menu" | "gender" | "creditCardType" => {
+            Some((text(inner)?, FieldKind::Text))
+        }
+        "email" => text(inner)
+            .or_else(|| inner.get_string("email_address"))
+            .map(|v| (v, FieldKind::Text)),
+        "date" => {
+            let secs = inner.as_i64()?;
+            Some((iso_date_from_unix(secs), FieldKind::Date))
+        }
+        "monthYear" => {
+            let ym = inner.as_i64()?;
+            let (year, month) = (ym / 100, ym % 100);
+            if !(1..=12).contains(&month) || year <= 0 {
+                return None;
+            }
+            Some((format!("{month:02}/{year:04}"), FieldKind::Text))
+        }
+        "address" => {
+            let parts: Vec<String> = ["street", "city", "state", "zip", "country"]
+                .iter()
+                .filter_map(|k| inner.get_string(k))
+                .filter(|v| !v.trim().is_empty())
+                .collect();
+            (!parts.is_empty()).then(|| (parts.join(", "), FieldKind::Text))
+        }
+        _ => None,
+    }
+}
+
+/// `YYYY-MM-DD` (UTC) for a Unix timestamp in seconds.
+fn iso_date_from_unix(secs: i64) -> String {
+    // Civil-from-days (H. Hinnant), valid for the whole proleptic Gregorian range.
+    let days = secs.div_euclid(86_400);
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!("{year:04}-{month:02}-{day:02}")
 }
 
 fn parse_json_items(json_str: &str) -> Result<Vec<VaultItem>, DomainError> {

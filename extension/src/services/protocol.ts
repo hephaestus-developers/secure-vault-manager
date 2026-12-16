@@ -20,6 +20,7 @@ export type BridgeAction =
   | "qr_crop_selected"
   | "qr_crop_cancelled"
   | "generate_password"
+  | "copy_to_clipboard"
   | "passkey_query"
   | "passkey_create"
   | "passkey_get"
@@ -29,14 +30,6 @@ export type BridgeAction =
   | "clear_pending_login"
   | "show_passkey_modal_top"
   | "dismiss_passkey_modal_top";
-
-export interface VaultProfileSummary {
-  id: string;
-  name: string;
-  iconName?: string;
-  description?: string;
-  isDefault?: boolean;
-}
 
 export interface BridgeRequest<TPayload = any> {
   requestId: string;
@@ -66,17 +59,6 @@ export interface VaultStatusPayload {
   biometricAvailable?: boolean;
 }
 
-export interface UnlockVaultPayload {
-  password?: string;
-  browser?: string;
-  version?: string;
-}
-
-export interface UnlockVaultResponsePayload {
-  unlocked: boolean;
-  clientId?: string;
-}
-
 export interface CredentialSummary {
   id: string;
   title: string;
@@ -103,19 +85,6 @@ export interface CredentialSecretPayload {
   password: string;
   totpCode?: string;
   totpRemaining?: number;
-}
-
-export interface SaveCredentialRequestPayload {
-  title: string;
-  username: string;
-  password: string;
-  websiteUrl: string;
-  totpSecret?: string;
-}
-
-export interface SaveCredentialResponsePayload {
-  id: string;
-  saved: boolean;
 }
 
 export interface GeneratedPasswordPayload {
@@ -201,6 +170,19 @@ export function detectCurrentBrowserName(): string {
 }
 
 /**
+ * The extension's version, from its manifest (the one place it is set; the
+ * build copies it from package.json). "0.0.0" outside an extension context,
+ * e.g. in unit tests.
+ */
+export function extensionVersion(): string {
+  try {
+    return getChromeApi()?.runtime?.getManifest?.()?.version || "0.0.0";
+  } catch {
+    return "0.0.0";
+  }
+}
+
+/**
  * Tạo một phong bì yêu cầu Bridge chuẩn kèm định danh `requestId` duy nhất.
  */
 export function createBridgeRequest<TPayload = Record<string, unknown>>(
@@ -211,23 +193,14 @@ export function createBridgeRequest<TPayload = Record<string, unknown>>(
   const currentBrowser = detectCurrentBrowserName();
   const basePayload =
     typeof payload === "object" && payload !== null
-      ? { browser: currentBrowser, version: "2026.11.0", ...payload }
-      : ({ browser: currentBrowser, version: "2026.11.0" } as unknown as TPayload);
+      ? { browser: currentBrowser, version: extensionVersion(), ...payload }
+      : ({ browser: currentBrowser, version: extensionVersion() } as unknown as TPayload);
 
   return {
     requestId: `req-${Date.now()}-${requestSequence}`,
     action,
     payload: basePayload,
   };
-}
-
-/**
- * Kiểm tra xem phản hồi Bridge có thành công và chứa `payload` hợp lệ hay không.
- */
-export function isBridgeSuccess<TPayload>(
-  resp: BridgeResponse<TPayload> | null | undefined,
-): resp is BridgeResponse<TPayload> & { ok: true; payload: TPayload } {
-  return Boolean(resp && resp.ok && resp.payload !== undefined);
 }
 
 export function getChromeApi(): any {

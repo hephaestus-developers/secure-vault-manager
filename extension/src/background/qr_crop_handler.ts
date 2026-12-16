@@ -14,6 +14,7 @@ import {
 } from "../services/protocol";
 import { parseOtpAuthSummary } from "../services/domain";
 import { BridgeTransport } from "./transport";
+import { t } from "../services/i18n";
 
 export interface QrCropRect {
   x: number;
@@ -294,7 +295,7 @@ export async function handleStartQrCrop(message: BridgeRequest<any>): Promise<Br
       ok: false,
       error: {
         code: "CONTENT_UNAVAILABLE",
-        message: "Cannot activate scanner on this page. Please refresh the page and try again.",
+        message: t("Cannot activate scanner on this page. Please refresh the page and try again."),
       },
     };
   }
@@ -332,8 +333,8 @@ export async function handleQrCropSelected(
   if (typeof windowId !== "number" || !rect || rect.width < 12 || rect.height < 12) {
     await showTabQrToast(tabId, {
       ok: false,
-      title: "Invalid Selection",
-      message: "Please drag a selection box around the entire QR code.",
+      title: t("Invalid Selection"),
+      message: t("Please drag a selection box around the entire QR code."),
     });
     return {
       requestId: message.requestId,
@@ -380,7 +381,9 @@ export async function handleQrCropSelected(
           title: "QR Code Not Found",
           message:
             decResp.error?.message ||
-            "Could not detect a QR code. Try selecting a slightly larger area around the QR border.",
+            t(
+              "Could not detect a QR code. Try selecting a slightly larger area around the QR border.",
+            ),
         });
         return {
           requestId: message.requestId,
@@ -399,8 +402,10 @@ export async function handleQrCropSelected(
     if (lower.startsWith("fido:/")) {
       await showTabQrToast(tabId, {
         ok: false,
-        title: "Not a 2FA TOTP QR Code",
-        message: "This is a browser Passkey (FIDO) QR code, not an otpauth:// 2FA setup QR code.",
+        title: t("Not a 2FA TOTP QR Code"),
+        message: t(
+          "This is a browser Passkey (FIDO) QR code, not an otpauth:// 2FA setup QR code.",
+        ),
       });
       return {
         requestId: message.requestId,
@@ -413,8 +418,8 @@ export async function handleQrCropSelected(
     if (!lower.startsWith("otpauth://")) {
       await showTabQrToast(tabId, {
         ok: false,
-        title: "Unsupported QR Code Format",
-        message: "Only standard otpauth:// 2FA setup QR codes are supported.",
+        title: t("Unsupported QR Code Format"),
+        message: t("Only standard otpauth:// 2FA setup QR codes are supported."),
       });
       return {
         requestId: message.requestId,
@@ -438,17 +443,17 @@ export async function handleQrCropSelected(
       if (!updResp.ok || !updResp.payload) {
         await showTabQrToast(tabId, {
           ok: false,
-          title: "Failed to Save 2FA Secret",
-          message: updResp.error?.message || "Could not save TOTP secret into Desktop Vault.",
+          title: t("Failed to Save 2FA Secret"),
+          message: updResp.error?.message || t("Could not save TOTP secret into Desktop Vault."),
         });
         return updResp;
       }
 
-      const targetName = session.itemTitle || updResp.payload.issuer || "account";
+      const targetName = session.itemTitle || updResp.payload.issuer || t("account");
       await showTabQrToast(tabId, {
         ok: true,
-        title: `Added 2FA for ${targetName}`,
-        message: "Current 6-digit code has been copied to Clipboard.",
+        title: t("Added 2FA for {name}", { name: targetName }),
+        message: t("Current 6-digit code is ready to fill."),
         code: updResp.payload.code,
       });
       return updResp;
@@ -483,8 +488,10 @@ export async function handleQrCropSelected(
     await showTabQrToast(tabId, {
       ok: false,
       isInfo: true,
-      title: "2FA QR Code Scanned",
-      message: `Detected ${labelText}. Open Secure Vault extension to attach it to an account.`,
+      title: t("2FA QR Code Scanned"),
+      message: t("Detected {label}. Open Secure Vault extension to attach it to an account.", {
+        label: labelText,
+      }),
     });
 
     return {

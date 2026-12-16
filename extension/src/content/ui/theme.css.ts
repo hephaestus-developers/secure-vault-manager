@@ -1,6 +1,6 @@
 /**
  * @file extension/src/content/ui/theme.css.ts
- * @brief Hệ thống CSS Theme Catppuccin và Reset Styles cô lập trong Shadow DOM.
+ * @brief CSS theme (bảng màu teal của ứng dụng) và reset styles cô lập trong Shadow DOM.
  */
 
 export const COMMON_SHADOW_RESET_CSS = `
@@ -42,7 +42,7 @@ export const COMMON_THEME_CSS = `
   .svm-close-btn {
     background: transparent;
     border: none;
-    color: #6c7086;
+    color: #8593a1;
     cursor: pointer;
     font-size: 16px;
     line-height: 1;
@@ -54,8 +54,8 @@ export const COMMON_THEME_CSS = `
     transition: color 0.15s ease, background 0.15s ease;
   }
   .svm-close-btn:hover {
-    color: #cdd6f4;
-    background: #313244;
+    color: #e4eaf0;
+    background: #29333e;
   }
 
   .svm-status-badge {
@@ -69,32 +69,32 @@ export const COMMON_THEME_CSS = `
     letter-spacing: 0.2px;
   }
   .svm-badge-locked {
-    background: rgba(243, 139, 168, 0.15);
-    color: #f38ba8;
-    border: 1px solid rgba(243, 139, 168, 0.3);
+    background: rgba(255, 138, 143, 0.15);
+    color: #ff8a8f;
+    border: 1px solid rgba(255, 138, 143, 0.3);
   }
   .svm-badge-unlocked {
-    background: rgba(166, 227, 161, 0.15);
-    color: #a6e3a1;
-    border: 1px solid rgba(166, 227, 161, 0.3);
+    background: rgba(111, 207, 142, 0.15);
+    color: #6fcf8e;
+    border: 1px solid rgba(111, 207, 142, 0.3);
   }
 
   .svm-input {
     width: 100%;
     box-sizing: border-box;
-    background: #11111b;
-    border: 1px solid #313244;
+    background: #131a21;
+    border: 1px solid #29333e;
     border-radius: 8px;
     padding: 8px 10px;
-    color: #cdd6f4;
+    color: #e4eaf0;
     font-size: 13px;
     outline: none;
     font-family: inherit;
     transition: border-color 0.15s ease, box-shadow 0.15s ease;
   }
   .svm-input:focus {
-    border-color: #89b4fa;
-    box-shadow: 0 0 0 2px rgba(137, 180, 250, 0.2);
+    border-color: #5ec4cc;
+    box-shadow: 0 0 0 2px rgba(94, 196, 204, 0.2);
   }
 
   .svm-btn {
@@ -117,55 +117,55 @@ export const COMMON_THEME_CSS = `
     cursor: not-allowed;
   }
   .svm-btn-primary {
-    background: #89b4fa;
-    color: #11111b;
+    background: #5ec4cc;
+    color: #06181a;
   }
   .svm-btn-primary:hover:not(:disabled) {
-    background: #b4befe;
+    background: #82d6dc;
   }
   .svm-btn-secondary {
-    background: #313244;
-    color: #cdd6f4;
-    border: 1px solid #45475a;
+    background: #29333e;
+    color: #e4eaf0;
+    border: 1px solid #374553;
   }
   .svm-btn-secondary:hover:not(:disabled) {
-    background: #45475a;
+    background: #374553;
   }
   .svm-btn-bio {
-    background: #a6e3a1;
-    color: #11111b;
+    background: #6fcf8e;
+    color: #06181a;
   }
   .svm-btn-bio:hover:not(:disabled) {
-    background: #94e2d5;
+    background: #82d6dc;
   }
 
   @media (prefers-color-scheme: light) {
     .svm-close-btn {
-      color: #8c8fa1;
+      color: #7a8896;
     }
     .svm-close-btn:hover {
-      color: #4c4f69;
-      background: #e6e9ef;
+      color: #17212b;
+      background: #eef1f4;
     }
     .svm-input {
-      background: #f4f5f8;
-      border-color: #ccd0da;
-      color: #1e1e2e;
+      background: #f5f7f9;
+      border-color: #c9d1d9;
+      color: #17212b;
     }
     .svm-btn-primary {
-      background: #1e66f5;
+      background: #0d7480;
       color: #ffffff;
     }
     .svm-btn-primary:hover:not(:disabled) {
-      background: #04a5e5;
+      background: #0b646e;
     }
     .svm-btn-secondary {
-      background: #e6e9ef;
-      color: #1e1e2e;
-      border-color: #ccd0da;
+      background: #eef1f4;
+      color: #17212b;
+      border-color: #c9d1d9;
     }
     .svm-btn-secondary:hover:not(:disabled) {
-      background: #dce0e8;
+      background: #e1e6eb;
     }
   }
 `;

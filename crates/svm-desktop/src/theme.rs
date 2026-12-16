@@ -1,4 +1,4 @@
-//! Application design tokens, ported from the Qt `ThemeManager` palettes.
+//! Application design tokens: the light and dark palettes.
 //!
 //! The palette drives two things:
 //! * a GPUI Component theme set ("SVM Light" / "SVM Dark") so the stock
@@ -9,7 +9,7 @@
 use std::rc::Rc;
 
 use gpui_kit::component::{Theme, ThemeMode, ThemeRegistry};
-use gpui_kit::{rgba, App, Hsla, Window};
+use gpui_kit::{rgba, App, Hsla, TextRenderingMode, Window};
 
 /// One RGBA colour, `0xRRGGBBAA`.
 #[derive(Clone, Copy)]
@@ -69,21 +69,26 @@ struct Tokens {
 }
 
 // Slate greys follow the safe logo; petrol blue is reserved for actions and
-// selection (same rationale as the Qt palette).
+// selection.
+//
+// Two surface tones only: `chrome` (title bar, sidebar, lock backdrop) and
+// `background` (item list and inspector). `surface` is for raised things on
+// top of those (dialogs' cards, the lock card); groups inside a pane are
+// drawn with a hairline border, not a different fill.
 const LIGHT: Tokens = Tokens {
-    background: C::rgb(0xf3f5f7),
-    chrome: C::rgb(0xe8ecf0),
+    background: C::rgb(0xffffff),
+    chrome: C::rgb(0xeef1f4),
     surface: C::rgb(0xffffff),
-    field: C::rgb(0xf6f8fa),
+    field: C::rgb(0xf5f7f9),
     surface_overlay: C::rgb(0xffffff),
     foreground: C::rgb(0x17212b),
     muted_foreground: C::rgb(0x526070),
-    border: C::rgb(0xdce2e8),
-    border_strong: C::rgb(0xc6cfd8),
+    border: C::rgb(0xe1e6eb),
+    border_strong: C::rgb(0xc9d1d9),
     border_input: C::rgb(0x7a8896),
-    border_focus: C::rgb(0x0b6b75),
+    border_focus: C::rgb(0x0d7480),
     primary_foreground: C::rgb(0xffffff),
-    selection: C::rgba(0x0b6b75, 0x33),
+    selection: C::rgba(0x0d7480, 0x1f),
     hover1: C::rgba(0x17212b, 0x0d),
     hover2: C::rgba(0x17212b, 0x17),
     hover3: C::rgba(0x17212b, 0x24),
@@ -97,10 +102,10 @@ const LIGHT: Tokens = Tokens {
     warning: C::rgb(0x8f5400),
     warning_bg: C::rgb(0xfdf4e3),
     warning_border: C::rgb(0xecd3a0),
-    info: C::rgb(0x0b6b75),
-    info_hover: C::rgb(0x095861),
-    info_pressed: C::rgb(0x07474e),
-    info_bg: C::rgb(0xe1f0f1),
+    info: C::rgb(0x0d7480),
+    info_hover: C::rgb(0x0b646e),
+    info_pressed: C::rgb(0x08525a),
+    info_bg: C::rgb(0xe3f1f2),
     info_border: C::rgb(0xa9d2d6),
     info_foreground: C::rgb(0xffffff),
     neutral_bg: C::rgb(0xeef1f4),
@@ -116,19 +121,19 @@ const LIGHT: Tokens = Tokens {
 };
 
 const DARK: Tokens = Tokens {
-    background: C::rgb(0x141a21),
-    chrome: C::rgb(0x0f1419),
+    background: C::rgb(0x171e26),
+    chrome: C::rgb(0x10151b),
     surface: C::rgb(0x1b232c),
-    field: C::rgb(0x141b23),
+    field: C::rgb(0x131a21),
     surface_overlay: C::rgb(0x232d38),
     foreground: C::rgb(0xe4eaf0),
     muted_foreground: C::rgb(0x97a5b3),
-    border: C::rgb(0x2a3540),
+    border: C::rgb(0x29333e),
     border_strong: C::rgb(0x374553),
     border_input: C::rgb(0x6b7b8b),
     border_focus: C::rgb(0x5ec4cc),
     primary_foreground: C::rgb(0x0f1419),
-    selection: C::rgba(0x5ec4cc, 0x40),
+    selection: C::rgba(0x5ec4cc, 0x29),
     hover1: C::rgba(0xffffff, 0x0d),
     hover2: C::rgba(0xffffff, 0x17),
     hover3: C::rgba(0xffffff, 0x24),
@@ -280,7 +285,7 @@ fn component_colors(t: &Tokens) -> String {
         ("list.head.background", t.surface),
         ("list.hover.background", t.hover1),
         ("list.active.background", t.selection),
-        ("list.active.border", t.border_focus),
+        ("list.active.border", t.selection),
         ("list.highlight.foreground", t.info),
         ("table.background", t.surface),
         ("table.even.background", t.surface),
@@ -288,7 +293,7 @@ fn component_colors(t: &Tokens) -> String {
         ("table.head.foreground", t.muted_foreground),
         ("table.hover.background", t.hover1),
         ("table.active.background", t.selection),
-        ("table.active.border", t.border_focus),
+        ("table.active.border", t.selection),
         ("table.row.border", t.border),
         ("sidebar.background", t.chrome),
         ("sidebar.foreground", t.foreground),
@@ -385,5 +390,62 @@ pub fn apply(dark: bool, window: Option<&mut Window>, cx: &mut App) {
         window,
         cx,
     );
+    // Focus shows as the 1px border turning `border_focus` only, without the
+    // translucent halo GPUI Kit paints outside it by default (too heavy).
+    Theme::global_mut(cx).focus_ring = false;
+    cx.set_text_rendering_mode(text_rendering_mode(dark));
     cx.refresh_windows();
+}
+
+/// How glyph edges are smoothed in each theme.
+///
+/// GPUI thickens dark text on a light background ("enhanced contrast") but
+/// switches that off for light text, so on dark backgrounds Inter came out
+/// thin; subpixel (ClearType) smoothing then adds orange/blue fringes that make
+/// light-on-dark strokes look thinner and blurrier still. Grayscale smoothing
+/// keeps them clean. The light theme keeps the platform default (subpixel where
+/// the display supports it), which already renders crisply.
+///
+/// Tried and rejected: Medium weight in dark mode (reads as headings, ~15%
+/// more ink) and `GPUI_FONTS_GAMMA=2.2` (~3% fuller dark text, but ~3% thinner
+/// light text, since the gamma is global).
+fn text_rendering_mode(dark: bool) -> TextRenderingMode {
+    if dark {
+        TextRenderingMode::Grayscale
+    } else {
+        TextRenderingMode::PlatformDefault
+    }
+}
+
+/// Spacing, radius and layout sizes shared by the views, so the same
+/// distances are reused instead of ad-hoc pixel values (4px grid).
+pub mod metrics {
+    use gpui_kit::{px, Pixels};
+
+    /// Gap between an icon and its label, or tightly related items.
+    pub const SPACE_XS: Pixels = px(4.);
+    /// Gap inside a control group (buttons in a row, label → value).
+    pub const SPACE_SM: Pixels = px(8.);
+    /// Gap between rows of a group.
+    pub const SPACE_MD: Pixels = px(12.);
+    /// Inner padding of a group, gap between groups.
+    pub const SPACE_LG: Pixels = px(16.);
+    /// Pane padding, gap between major regions.
+    pub const SPACE_XL: Pixels = px(24.);
+
+    /// Badges and tags.
+    pub const RADIUS_SM: Pixels = px(4.);
+    /// Controls, list rows, menu rows, banners.
+    pub const RADIUS_MD: Pixels = px(6.);
+    /// Groups and cards inside a pane.
+    pub const RADIUS_LG: Pixels = px(8.);
+    /// Free-standing surfaces (lock card, onboarding window).
+    pub const RADIUS_XL: Pixels = px(12.);
+
+    /// Minimum width of title-bar and context menus.
+    pub const MENU_MIN_W: Pixels = px(240.);
+    /// Width of pickers and buttons in a settings row's control column.
+    pub const SETTING_CONTROL_W: Pixels = px(215.);
+    /// Readable line length for the item inspector's content column.
+    pub const INSPECTOR_MAX_W: Pixels = px(880.);
 }

@@ -18,7 +18,14 @@ fs.rmSync(DIST_FIREFOX, { recursive: true, force: true });
 fs.cpSync(DIST_CHROME, DIST_FIREFOX, { recursive: true });
 
 if (fs.existsSync(FIREFOX_MANIFEST)) {
-  fs.copyFileSync(FIREFOX_MANIFEST, path.join(DIST_FIREFOX, "manifest.json"));
+  // Same version as the Chromium build: taken from package.json.
+  const version = JSON.parse(fs.readFileSync(path.join(EXT_ROOT, "package.json"), "utf8")).version;
+  const manifest = JSON.parse(fs.readFileSync(FIREFOX_MANIFEST, "utf8"));
+  manifest.version = version;
+  fs.writeFileSync(
+    path.join(DIST_FIREFOX, "manifest.json"),
+    `${JSON.stringify(manifest, null, 2)}\n`,
+  );
 }
 
 console.log(`==> [Extension Post-Build] Đã đồng bộ bản dựng Firefox MV3 tại: ${DIST_FIREFOX}`);

@@ -3,21 +3,11 @@
  * @brief Điểm nhập điều khiển giao diện Popup của Browser Extension (MV3).
  */
 
-import {
-  detectCurrentBrowserName,
-  sendExtensionBridgeMessage,
-  VaultStatusPayload,
-} from "../services/protocol";
+import { sendExtensionBridgeMessage, VaultStatusPayload } from "../services/protocol";
 import { createHeaderBar, updateHeaderGeneratorActive } from "./components/HeaderBar";
 import { createLockView } from "./components/LockView";
 import { showToast, updateToastDom } from "./components/toast";
-import {
-  fetchCredentialsForState,
-  getActiveTabInfo,
-  getSystemTheme,
-  loadInitialData,
-  popupStore,
-} from "./state";
+import { fetchCredentialsForState, getActiveTabInfo, loadInitialData, popupStore } from "./state";
 import {
   launchQrCropForTab,
   renderCredentialList,
@@ -27,6 +17,9 @@ import {
   updateCredentialListMount,
 } from "./views/credential-view";
 import { buildGeneratorCardElement, generateNewPassword } from "./views/generator-view";
+import { currentPrefs, loadPrefs, onPrefsChanged } from "../services/prefs";
+import { t } from "../services/i18n";
+import { renderVersionNotice } from "./components/version-notice";
 
 let lastTotpEpochStep = Math.floor(Date.now() / 1000 / 30);
 
@@ -35,8 +28,8 @@ export function renderPopup(): void {
   if (!root) return;
 
   const state = popupStore.getState();
-  const theme = getSystemTheme();
-  document.documentElement.setAttribute("data-theme", theme);
+  document.documentElement.setAttribute("data-theme", state.theme);
+  document.documentElement.lang = currentPrefs().language;
   root.replaceChildren();
 
   const shell = document.createElement("div");
@@ -46,9 +39,8 @@ export function renderPopup(): void {
   shell.appendChild(
     createHeaderBar({
       unlocked: state.unlocked,
-      configured: state.configured,
-      desktopRunning: state.desktopRunning,
       showGenerator: state.showGenerator,
+      appVersion: state.appVersion,
       onToggleGenerator: () => {
         const nextShow = !state.showGenerator;
         popupStore.setState({ showGenerator: nextShow });
@@ -61,7 +53,7 @@ export function renderPopup(): void {
       onLockVault: async () => {
         await sendExtensionBridgeMessage("lock_vault");
         popupStore.setState({ unlocked: false, showGenerator: false, searchQuery: "" });
-        showToast("Vault has been locked");
+        showToast(t("Vault has been locked"));
         renderPopup();
       },
     }),
@@ -69,6 +61,12 @@ export function renderPopup(): void {
 
   const content = document.createElement("main");
   content.className = "contentArea";
+
+  // Shown on every screen: a version mismatch is a common cause of failures.
+  const versionNotice = renderVersionNotice(state.appVersion, renderPopup);
+  if (versionNotice) {
+    content.appendChild(versionNotice);
+  }
 
   // When Vault is not configured or is locked: Display LockView
   if (!state.configured || !state.unlocked) {
@@ -78,14 +76,13 @@ export function renderPopup(): void {
         configured: state.configured,
         biometricAvailable: state.biometricAvailable,
         onUnlockPassword: async (password: string) => {
+          // The background adds the browser name and extension version.
           const resp = await sendExtensionBridgeMessage<{ unlocked?: boolean }>("unlock_vault", {
             password,
-            browser: detectCurrentBrowserName(),
-            version: "2026.11.0",
           });
           if (resp.ok && resp.payload?.unlocked) {
             popupStore.setState({ unlocked: true });
-            showToast("Vault unlocked successfully");
+            showToast(t("Vault unlocked successfully"));
             await loadInitialData();
             renderPopup();
             return true;
@@ -95,14 +92,11 @@ export function renderPopup(): void {
         onUnlockBiometric: async () => {
           const resp = await sendExtensionBridgeMessage<{ unlocked?: boolean }>(
             "unlock_vault_biometric",
-            {
-              browser: detectCurrentBrowserName(),
-              version: "2026.11.0",
-            },
+            {},
           );
           if (resp.ok && resp.payload?.unlocked) {
             popupStore.setState({ unlocked: true });
-            showToast("Unlocked with biometrics");
+            showToast(t("Unlocked with biometrics"));
             await loadInitialData();
             renderPopup();
             return true;
@@ -173,6 +167,7 @@ async function syncStatusSilently(): Promise<void> {
         newUnlocked !== state.unlocked ||
         newDesktop !== state.desktopRunning ||
         newBio !== state.biometricAvailable ||
+        String(statusResp.payload.version || "") !== state.appVersion ||
         tabChanged
       ) {
         await loadInitialData();
@@ -191,28 +186,39 @@ async function syncStatusSilently(): Promise<void> {
   }
 }
 
-function initPopup(): void {
-  const theme = getSystemTheme();
-  popupStore.setState({ theme }, true);
-  document.documentElement.setAttribute("data-theme", theme);
+/** While locked the user is often unlocking in the app: notice it quickly. */
+const STATUS_SYNC_LOCKED_MS = 1500;
+/** Once unlocked, only a lock or a tab change matters. */
+const STATUS_SYNC_UNLOCKED_MS = 5000;
 
-  if (window.matchMedia) {
-    window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", (e) => {
-      const nextTheme = e.matches ? "dark" : "light";
-      popupStore.setState({ theme: nextTheme }, true);
-      document.documentElement.setAttribute("data-theme", nextTheme);
-      renderPopup();
-    });
-  }
+/**
+ * Re-checks the vault status on a self-scheduling timer instead of a fixed
+ * interval: one native round-trip at a time (a slow reply never stacks up
+ * requests) and less often once the vault is open.
+ */
+function scheduleStatusSync(): void {
+  const delay = popupStore.getState().unlocked ? STATUS_SYNC_UNLOCKED_MS : STATUS_SYNC_LOCKED_MS;
+  setTimeout(() => {
+    void syncStatusSilently().finally(scheduleStatusSync);
+  }, delay);
+}
+
+async function initPopup(): Promise<void> {
+  // Language and theme come from the desktop app (see services/prefs.ts);
+  // read them before the first frame so the popup never flashes the wrong one.
+  const prefs = await loadPrefs();
+  popupStore.setState({ theme: prefs.theme }, true);
+  onPrefsChanged((next) => {
+    popupStore.setState({ theme: next.theme }, true);
+    renderPopup();
+  });
 
   renderPopup();
   void loadInitialData().then(() => {
     renderPopup();
   });
 
-  setInterval(() => {
-    void syncStatusSilently();
-  }, 1500);
+  scheduleStatusSync();
 
   setInterval(() => {
     const currentStep = Math.floor(Date.now() / 1000 / 30);
@@ -228,8 +234,8 @@ function initPopup(): void {
 
 if (typeof document !== "undefined") {
   if (document.readyState === "loading") {
-    document.addEventListener("DOMContentLoaded", initPopup);
+    document.addEventListener("DOMContentLoaded", () => void initPopup());
   } else {
-    initPopup();
+    void initPopup();
   }
 }

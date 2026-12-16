@@ -2,7 +2,7 @@
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use svm_domain::{VaultItem, VaultProfile};
+use svm_domain::VaultProfile;
 
 /// Lấy dấu thời gian Unix Epoch hiện tại tính bằng mili-giây.
 pub fn current_timestamp_ms() -> i64 {
@@ -29,9 +29,4 @@ pub fn build_default_vaults(primary_name: &str) -> Vec<VaultProfile> {
         is_default: true,
         created_at: now,
     }]
-}
-
-/// Danh sách mục mẫu ban đầu (hoàn toàn trống).
-pub fn build_default_sample_items() -> Vec<VaultItem> {
-    Vec::new()
 }

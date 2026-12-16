@@ -7,9 +7,14 @@ pub mod exporters;
 pub mod format;
 pub mod importers;
 
-pub use exporters::{export_items_to_bytes, export_items_to_file};
-pub use format::TransferFormat;
-pub use importers::{parse_import_bytes, parse_import_file};
+pub use exporters::{
+    export_items_sealed_to_bytes, export_items_sealed_to_file, export_items_to_bytes,
+    export_items_to_file,
+};
+pub use format::{is_sealed_backup, is_svm_backup, TransferFormat};
+pub use importers::{
+    parse_import_bytes, parse_import_file, parse_import_file_with_identity, parse_sealed_backup,
+};
 
 #[cfg(test)]
 mod tests {
@@ -88,6 +93,64 @@ mod tests {
             parse_import_bytes(TransferFormat::Svm, &encrypted, "BackupKey#1").expect("import");
         assert_eq!(restored.len(), 1);
         assert_eq!(restored[0].title, "Production DB");
+
+        // Định dạng mới: SVB3 + Argon2id, header nằm trong AAD.
+        assert_eq!(&encrypted[0..4], b"SVB3");
+        assert_eq!(encrypted[5], svm_crypto::KdfParams::recommended().id());
+        assert!(parse_import_bytes(TransferFormat::Svm, &encrypted, "wrong").is_err());
+        let mut tampered = encrypted.clone();
+        tampered[7] ^= 1; // tham số KDF
+        assert!(parse_import_bytes(TransferFormat::Svm, &tampered, "BackupKey#1").is_err());
+    }
+
+    #[test]
+    fn test_legacy_svb2_backup_still_imports() {
+        use svm_crypto::{chacha20_poly1305_encrypt, derive_kek, KDF_ITERATIONS};
+        let json = br#"{"items":[{"id":"x","title":"Legacy","category":"login"}]}"#;
+        let kek = derive_kek("pw", &[1; 16], KDF_ITERATIONS);
+        let mut f = b"SVB2".to_vec();
+        f.extend_from_slice(&KDF_ITERATIONS.to_le_bytes());
+        f.extend_from_slice(&[1; 16]);
+        f.extend_from_slice(&[2; 12]);
+        f.extend_from_slice(&chacha20_poly1305_encrypt(
+            &kek,
+            &[2; 12],
+            format::AAD_BACKUP,
+            json,
+        ));
+        let items = parse_import_bytes(TransferFormat::Svm, &f, "pw").expect("legacy import");
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].title, "Legacy");
+    }
+
+    #[test]
+    fn test_sealed_backup_roundtrip_for_recipient_only() {
+        use svm_crypto::HybridSecretKey;
+        let item = VaultItem {
+            id: "s-1".to_string(),
+            title: "Shared Wi-Fi".to_string(),
+            password: "correct horse".to_string(),
+            ..Default::default()
+        };
+        let recipient = HybridSecretKey::generate();
+        let sealed = export_items_sealed_to_bytes(&[item], &recipient.public_key()).expect("seal");
+        assert!(is_sealed_backup(&sealed));
+        assert!(is_svm_backup(&sealed));
+
+        let items = parse_sealed_backup(&sealed, &recipient).expect("open");
+        assert_eq!(items[0].title, "Shared Wi-Fi");
+        assert_eq!(items[0].password, "correct horse");
+
+        // Người khác, nhập bằng mật khẩu, hoặc tệp bị sửa: đều phải thất bại.
+        assert!(parse_sealed_backup(&sealed, &HybridSecretKey::generate()).is_err());
+        assert!(parse_import_bytes(TransferFormat::Svm, &sealed, "pw").is_err());
+        let mut tampered = sealed.clone();
+        let last = tampered.len() - 1;
+        tampered[last] ^= 1;
+        assert!(parse_sealed_backup(&tampered, &recipient).is_err());
+        let mut wrong_alg = sealed.clone();
+        wrong_alg[4] = 9;
+        assert!(parse_sealed_backup(&wrong_alg, &recipient).is_err());
     }
 
     #[test]
@@ -155,5 +218,41 @@ mod tests {
         assert_eq!(parsed_kp.len(), 1);
         assert_eq!(parsed_kp[0].title, "Active Entry");
         assert!(parsed_kp[0].password_strength_score < 60);
+    }
+
+    #[test]
+    fn test_onepux_keeps_dates_and_structured_fields() {
+        use svm_domain::FieldKind;
+        let export_data = r#"{
+            "accounts": [{ "vaults": [{ "items": [{
+                "categoryUuid": "004",
+                "overview": { "title": "Passport" },
+                "details": { "sections": [{ "fields": [
+                    { "title": "Issued", "value": { "date": 1765843200 } },
+                    { "title": "Expires", "value": { "monthYear": 203104 } },
+                    { "title": "Contact", "value": { "email": { "email_address": "a@b.c", "provider": null } } },
+                    { "title": "Home", "value": { "address": { "street": "1 Main St", "city": "Hanoi", "country": "vn" } } },
+                    { "title": "Card", "value": { "creditCardNumber": "4111111111111111" } },
+                    { "title": "Bad month", "value": { "monthYear": 203113 } }
+                ] }] }
+            }] }] }]
+        }"#;
+        let items = parse_import_bytes(TransferFormat::OnePux, export_data.as_bytes(), "")
+            .expect("parse 1pux json");
+        let fields: Vec<(&str, &str, FieldKind)> = items[0]
+            .custom_fields
+            .iter()
+            .map(|f| (f.label.as_str(), f.value.as_str(), f.kind))
+            .collect();
+        assert_eq!(
+            fields,
+            vec![
+                ("Issued", "2025-12-16", FieldKind::Date),
+                ("Expires", "04/2031", FieldKind::Text),
+                ("Contact", "a@b.c", FieldKind::Text),
+                ("Home", "1 Main St, Hanoi, vn", FieldKind::Text),
+                ("Card", "4111111111111111", FieldKind::Concealed),
+            ]
+        );
     }
 }

@@ -109,41 +109,6 @@ impl ExternalExtensionInstaller {
 
         Ok(removed_paths)
     }
-
-    /// Kiểm tra xem External Extension đã được cài đặt vào ít nhất một vị trí hợp lệ hay chưa.
-    pub fn is_external_extension_installed() -> bool {
-        let home = std::env::var("HOME")
-            .or_else(|_| std::env::var("USERPROFILE"))
-            .unwrap_or_else(|_| "/tmp".to_string());
-        let filename = format!("{STORE_CHROME_EXTENSION_ID}.json");
-
-        let candidate_dirs = [
-            format!("{home}/.config/google-chrome/External Extensions"),
-            format!("{home}/.config/chromium/External Extensions"),
-            format!("{home}/.config/BraveSoftware/Brave-Browser/External Extensions"),
-            format!("{home}/.config/microsoft-edge/External Extensions"),
-            format!("{home}/Library/Application Support/Google/Chrome/External Extensions"),
-            format!("{home}/Library/Application Support/Chromium/External Extensions"),
-            format!("{home}/Library/Application Support/BraveSoftware/Brave-Browser/External Extensions"),
-            format!("{home}/Library/Application Support/Microsoft Edge/External Extensions"),
-        ];
-
-        for dir_str in &candidate_dirs {
-            let ext_file = Path::new(dir_str).join(&filename);
-            if ext_file.exists() {
-                return true;
-            }
-        }
-
-        #[cfg(windows)]
-        {
-            if is_windows_external_extension_registered() {
-                return true;
-            }
-        }
-
-        false
-    }
 }
 
 #[cfg(windows)]

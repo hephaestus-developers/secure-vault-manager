@@ -24,16 +24,6 @@ export interface CustomField {
   kind: FieldKind;
 }
 
-export interface VaultProfile {
-  id: string;
-  name: string;
-  iconName: string;
-  description: string;
-  itemCount: number;
-  isDefault: boolean;
-  createdAt: number;
-}
-
 export interface VaultItem {
   id: string;
   vaultId: string;
@@ -60,47 +50,6 @@ export interface VaultItem {
   passwordStrengthScore: number;
   createdAt: number;
   updatedAt: number;
-}
-
-export interface ItemRevision {
-  revision: number;
-  timestamp: number;
-  snapshot: VaultItem;
-}
-
-export interface TrashItem {
-  itemId: string;
-  trashedAt: number;
-}
-
-export interface AttachmentMeta {
-  id: string;
-  itemId: string;
-  fileName: string;
-  sizeBytes: number;
-  createdAt: number;
-}
-
-export interface PasswordGeneratorOptions {
-  length: number;
-  uppercase: boolean;
-  lowercase: boolean;
-  digits: boolean;
-  symbols: boolean;
-}
-
-export interface PasswordStrengthResult {
-  score: number;
-  percent: number;
-  guesses: number;
-  feedback: string;
-}
-
-export interface TotpSnapshot {
-  code: string;
-  remaining: number;
-  issuer?: string;
-  account?: string;
 }
 
 export interface ScannedOtpAuth {

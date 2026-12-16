@@ -1,15 +1,13 @@
-//! Ngữ cảnh runtime `SvmContext`, bộ đệm nhị phân `SvmBuffer`, quản lý lỗi TLS và các hàm tiện ích C-String.
+//! Ngữ cảnh runtime `SvmContext`: vault, SSH agent, browser bridge, sự kiện và hàng đợi xác nhận.
 
-use std::cell::RefCell;
-use std::ffi::{c_char, CStr, CString};
+use std::ffi::{c_char, CString};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use svm_bridge::BridgeServer;
 use svm_crypto::generate_uuid_v4;
-use svm_domain::status::SvmStatusCode;
-use svm_domain::{DomainError, JsonValue, VaultItem};
+use svm_domain::{JsonValue, VaultItem};
 use svm_ssh_agent::SshAgentServer;
 use svm_vault::{zeroize_vault_item, VaultService};
 
@@ -22,19 +20,13 @@ pub(crate) const EVENT_BRIDGE_STATUS: i32 = 7;
 pub(crate) const EVENT_SSH_STATUS: i32 = 8;
 pub(crate) const EVENT_BRIDGE_CLIENTS_CHANGED: i32 = 10;
 pub(crate) const EVENT_SETTINGS_CHANGED: i32 = 11;
+/// The browser extension asked the desktop app to copy a value; payload
+/// `{"value": "...", "sensitive": bool}`. The app copies it and, when
+/// sensitive, wipes it after the user's clipboard timeout.
+pub(crate) const EVENT_CLIPBOARD_COPY: i32 = 12;
 
 pub(crate) struct PendingPromptEntry {
     pub(crate) waiter: Arc<(Mutex<Option<bool>>, Condvar)>,
-}
-
-/// Bộ đệm nhị phân đại diện cho tệp đính kèm, icon hoặc khối dữ liệu lớn.
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct SvmBuffer {
-    /// Con trỏ tới mảng byte dữ liệu nhị phân.
-    pub ptr: *mut u8,
-    /// Chiều dài của mảng byte tính bằng bytes.
-    pub len: usize,
 }
 
 /// Con trỏ hàm callback nhận sự kiện từ Rust Core gửi lên giao diện người dùng.
@@ -215,50 +207,5 @@ impl SvmContext {
                 }
             }
         }
-    }
-}
-
-thread_local! {
-    pub(crate) static LAST_ERROR: RefCell<CString> = RefCell::new(CString::default());
-}
-
-pub(crate) fn set_last_error(msg: &str) {
-    if let Ok(c_str) = CString::new(msg) {
-        LAST_ERROR.with(|cell| {
-            *cell.borrow_mut() = c_str;
-        });
-    }
-}
-
-pub(crate) fn handle_domain_err(err: DomainError) -> SvmStatusCode {
-    set_last_error(err.message());
-    err.to_status_code()
-}
-
-pub(crate) fn ffi_guard<F>(f: F) -> SvmStatusCode
-where
-    F: FnOnce() -> SvmStatusCode,
-{
-    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
-        Ok(code) => code,
-        Err(_) => {
-            set_last_error("Unexpected internal panic in Rust Core");
-            SvmStatusCode::Panic
-        }
-    }
-}
-
-pub(crate) fn alloc_c_string(s: &str) -> *mut c_char {
-    match CString::new(s) {
-        Ok(c_str) => c_str.into_raw(),
-        Err(_) => std::ptr::null_mut(),
-    }
-}
-
-pub(crate) unsafe fn c_str_to_string(ptr: *const c_char) -> Option<String> {
-    if ptr.is_null() {
-        None
-    } else {
-        CStr::from_ptr(ptr).to_str().ok().map(|s| s.to_string())
     }
 }

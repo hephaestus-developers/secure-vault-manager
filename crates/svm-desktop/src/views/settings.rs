@@ -1,5 +1,5 @@
 //! Settings & Preferences: General, Security, Vaults, Browser, SSH and Data
-//! pages, shown as a modal over the main window (like the Qt dialog).
+//! pages, shown as a modal over the main window.
 
 use std::rc::Rc;
 
@@ -7,7 +7,9 @@ use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{h_flex, v_flex, Disableable as _, WindowExt as _};
 use gpui_kit::prelude::*;
-use gpui_kit::{div, px, AnyElement, App, Context, Entity, SharedString, Subscription, Window};
+use gpui_kit::{
+    div, px, AnyElement, App, Context, Entity, ScrollHandle, SharedString, Subscription, Window,
+};
 use svm_domain::{JsonValue, VaultProfile};
 
 use crate::{
@@ -15,7 +17,7 @@ use crate::{
     i18n::{language, tr, tr_args, Language},
     platform,
     state::{AppEvent, AppState},
-    theme::Palette,
+    theme::{metrics, Palette},
     views::{
         dialogs::{self, FormSpec},
         vault_form,
@@ -67,6 +69,12 @@ pub struct SettingsView {
     state: Entity<AppState>,
     tab: SettingsTab,
     socket_copied: bool,
+    /// The page column's scroll position: drives the bottom fade and is
+    /// reset when another tab opens.
+    page_scroll: ScrollHandle,
+    /// The tab whose page height has been measured (scroll extents are only
+    /// known after a layout, so each newly shown tab renders once more).
+    measured_tab: Option<SettingsTab>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -102,6 +110,8 @@ impl SettingsView {
             state,
             tab,
             socket_copied: false,
+            page_scroll: ScrollHandle::new(),
+            measured_tab: None,
             _subscriptions: subscriptions,
         }
     }
@@ -129,10 +139,12 @@ impl SettingsView {
                     .gap_2()
                     .h(px(34.))
                     .px_2()
-                    .rounded(px(6.))
+                    .rounded(metrics::RADIUS_MD)
                     .cursor_pointer()
                     .text_sm()
-                    .when(active, |el| el.bg(p.selection))
+                    .when(active, |el| {
+                        el.bg(p.hover2).font_weight(gpui_kit::FontWeight::MEDIUM)
+                    })
                     .when(!active, |el| el.hover(|s| s.bg(p.hover1)))
                     .child(widgets::icon(
                         icon,
@@ -146,6 +158,7 @@ impl SettingsView {
                     .child(div().truncate().child(tr(label)))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.tab = tab;
+                        this.page_scroll.set_offset(gpui_kit::Point::default());
                         cx.notify();
                     }))
             }))
@@ -168,7 +181,7 @@ impl SettingsView {
             let (a, b) = (state.clone(), state.clone());
             widgets::choice_w(
                 "theme-choice",
-                px(215.),
+                metrics::SETTING_CONTROL_W,
                 vec![
                     ChoiceOption::new(tr("Dark Theme"), dark, move |_, cx| {
                         a.update(cx, |s, cx| s.set_dark_theme(true, cx))
@@ -194,21 +207,18 @@ impl SettingsView {
                 })
             })
             .collect();
-            widgets::choice_w("density-choice", px(215.), options)
+            widgets::choice_w("density-choice", metrics::SETTING_CONTROL_W, options)
         };
         let language_choice = {
-            let options = [
-                (Language::English, "English"),
-                (Language::Vietnamese, "Tiếng Việt"),
-            ]
-            .into_iter()
-            .map(|(l, label)| {
-                let state = state.clone();
-                ChoiceOption::new(label, l == lang, move |_, cx| {
-                    state.update(cx, |s, cx| s.set_language(l, cx))
+            let options = Language::ALL
+                .into_iter()
+                .map(|l| {
+                    let state = state.clone();
+                    ChoiceOption::new(l.display_name(), l == lang, move |_, cx| {
+                        state.update(cx, |s, cx| s.set_language(l, cx))
+                    })
                 })
-            })
-            .collect();
+                .collect();
             choice("language-choice", options)
         };
 
@@ -291,7 +301,8 @@ impl SettingsView {
         let seconds = s.setting_i64("clipboard_clear_seconds", 30);
         let sleep = s.setting_bool("lock_on_sleep", true);
         let clear_on_lock = s.setting_bool("clear_clipboard_on_lock", true);
-        let biometric = s.setting_bool("biometric_enabled", false);
+        // The key envelope on disk is the truth; the lock screen reads it too.
+        let biometric = s.core.is_biometric_enabled();
         let biometric_available = Core::is_biometric_available();
 
         let int_choice =
@@ -381,7 +392,7 @@ impl SettingsView {
                         tr("Master Password"),
                         tr("Change the password that encrypts your vaults."),
                         widgets::input_action_button("change-password", tr("Change Master Password..."))
-                            .w(px(215.))
+                            .w(metrics::SETTING_CONTROL_W)
                             .on_click(move |_, window, cx| change_password(core.clone(), window, cx)),
                         cx,
                     ))
@@ -389,7 +400,7 @@ impl SettingsView {
                         tr("Emergency Recovery Key"),
                         tr("Generate a new recovery key; the old one stops working."),
                         widgets::input_action_button("rotate-key", tr("Regenerate Key..."))
-                            .w(px(215.))
+                            .w(metrics::SETTING_CONTROL_W)
                             .on_click(move |_, window, cx| rotate_recovery_key(core2.clone(), window, cx)),
                         cx,
                     )),
@@ -486,14 +497,14 @@ impl SettingsView {
                                 },
                             )
                             .on_click(move |_, window, cx| {
-                                    delete_vault_dialog(
-                                        delete_state.clone(),
-                                        delete_vault.clone(),
-                                        only_vault,
-                                        window,
-                                        cx,
-                                    )
-                                }),
+                                delete_vault_dialog(
+                                    delete_state.clone(),
+                                    delete_vault.clone(),
+                                    only_vault,
+                                    window,
+                                    cx,
+                                )
+                            }),
                         )
                     }),
             );
@@ -759,7 +770,9 @@ impl SettingsView {
     fn render_data(&self, cx: &mut Context<Self>) -> AnyElement {
         let auto_purge = self.state.read(cx).setting_bool("auto_empty_trash", true);
         let (core1, core2, core3) = (self.core(cx), self.core(cx), self.core(cx));
+        let (core4, core5) = (self.core(cx), self.core(cx));
         let export_enc_state = self.state.clone();
+        let export_sealed_state = self.state.clone();
         let export_plain_state = self.state.clone();
         let trash_state = self.state.clone();
         let reset_state = self.state.clone();
@@ -770,7 +783,7 @@ impl SettingsView {
                 tr("Import from Password Managers"),
                 tr("Import logins, secure notes, credit cards, and SSH keys from other applications (.svm, .json, .1pux, .xml, .csv)."),
                 widgets::primary_button("import", tr("Select File & Import..."))
-                    .w(px(215.))
+                    .w(metrics::SETTING_CONTROL_W)
                     .on_click(move |_, window, cx| {
                         import_file(core1.clone(), window, cx)
                     }),
@@ -782,7 +795,7 @@ impl SettingsView {
                         tr("Encrypted Backup (Recommended)"),
                         tr("Export your vault encrypted with your master key. Safe to store on external drives or cloud backups."),
                         widgets::input_action_button("export-encrypted", tr("Export Encrypted Backup..."))
-                            .w(px(215.))
+                            .w(metrics::SETTING_CONTROL_W)
                             .on_click(move |_, window, cx| {
                                 let core = core2.clone();
                                 select_export_vaults(&export_enc_state, window, cx, move |ids, window, cx| {
@@ -792,10 +805,40 @@ impl SettingsView {
                         cx,
                     ))
                     .child(setting_row(
+                        tr("Post-Quantum Sealed Backup"),
+                        tr("Encrypt for another vault's public key (X25519 + ML-KEM-768). Only that vault can open it, no shared password needed."),
+                        widgets::input_action_button("export-sealed", tr("Export for Recipient..."))
+                            .w(metrics::SETTING_CONTROL_W)
+                            .on_click(move |_, window, cx| {
+                                let core = core4.clone();
+                                select_export_vaults(&export_sealed_state, window, cx, move |ids, window, cx| {
+                                    export_sealed(core.clone(), ids, window, cx);
+                                });
+                            }),
+                        cx,
+                    ))
+                    .child(setting_row(
+                        tr("Your Post-Quantum Public Key"),
+                        tr("Share this key with people who want to send you a sealed backup. Compare the fingerprint with them over another channel."),
+                        widgets::input_action_button("copy-pq-key", tr("Copy Public Key"))
+                            .w(metrics::SETTING_CONTROL_W)
+                            .on_click(move |_, window, cx| match core5.pq_public_key() {
+                                Ok((key, fingerprint)) => {
+                                    cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(key));
+                                    window.push_notification(
+                                        tr_args("Public key copied. Fingerprint: %1", &[&fingerprint]),
+                                        cx,
+                                    );
+                                }
+                                Err(err) => window.push_notification(SharedString::from(err), cx),
+                            }),
+                        cx,
+                    ))
+                    .child(setting_row(
                         tr("Unencrypted Export"),
                         tr("Export plaintext CSV/JSON. Warning: Anyone who gains access to this file can read your secrets."),
                         widgets::input_action_button("export-plain", tr("Export Plaintext..."))
-                            .w(px(215.))
+                            .w(metrics::SETTING_CONTROL_W)
                             .on_click(move |_, window, cx| {
                                 let core = core3.clone();
                                 select_export_vaults(&export_plain_state, window, cx, move |ids, window, cx| {
@@ -835,7 +878,11 @@ impl SettingsView {
 }
 
 impl Render for SettingsView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.measured_tab != Some(self.tab) {
+            self.measured_tab = Some(self.tab);
+            cx.on_next_frame(window, |_, _, cx| cx.notify());
+        }
         let page = match self.tab {
             SettingsTab::General => self.render_general(cx),
             SettingsTab::Security => self.render_security(cx),
@@ -844,6 +891,13 @@ impl Render for SettingsView {
             SettingsTab::Ssh => self.render_ssh(cx),
             SettingsTab::Data => self.render_data(cx),
         };
+        let p = *Palette::get(cx);
+        // Hint that the page continues below: fade the last lines into the
+        // dialog background until the end is reached.
+        let more_below = {
+            let (offset, max) = (self.page_scroll.offset(), self.page_scroll.max_offset());
+            max.y > px(1.) && -offset.y < max.y - px(1.)
+        };
         h_flex()
             .h(px(520.))
             .items_start()
@@ -851,13 +905,35 @@ impl Render for SettingsView {
             .child(self.render_nav(cx))
             .child(
                 div()
-                    .id("settings-page")
+                    .relative()
                     .flex_1()
                     .min_w_0()
                     .h_full()
-                    .overflow_y_scroll()
-                    .pr_2()
-                    .child(div().w_full().min_w_0().child(page)),
+                    .child(
+                        div()
+                            .id("settings-page")
+                            .size_full()
+                            .overflow_y_scroll()
+                            .track_scroll(&self.page_scroll)
+                            .on_scroll(cx.listener(|_, _, _, cx| cx.notify()))
+                            .pr_2()
+                            .child(div().w_full().min_w_0().child(page)),
+                    )
+                    .when(more_below, |el| {
+                        el.child(
+                            div()
+                                .absolute()
+                                .left_0()
+                                .right_0()
+                                .bottom_0()
+                                .h(px(32.))
+                                .bg(gpui_kit::linear_gradient(
+                                    180.,
+                                    gpui_kit::linear_color_stop(p.surface_overlay.opacity(0.), 0.),
+                                    gpui_kit::linear_color_stop(p.surface_overlay, 1.),
+                                )),
+                        )
+                    }),
             )
     }
 }
@@ -1038,14 +1114,16 @@ fn import_file(core: Core, window: &mut Window, cx: &mut App) {
             };
             let path_str = path.to_string_lossy().to_string();
             let lower = path_str.to_lowercase();
-            let is_svm_magic = std::fs::File::open(&path)
+            let magic = std::fs::File::open(&path)
                 .and_then(|mut f| {
                     use std::io::Read as _;
                     let mut buf = [0u8; 4];
                     f.read_exact(&mut buf)?;
-                    Ok(&buf == b"SVMB" || &buf == b"SVB2")
+                    Ok(buf)
                 })
-                .unwrap_or(false);
+                .unwrap_or_default();
+            let is_svm_magic = svm_core::is_svm_backup(&magic);
+            let is_sealed = svm_core::is_sealed_backup(&magic);
             let format = if is_svm_magic || lower.ends_with(".svm") {
                 ExchangeFormat::Svm
             } else if lower.ends_with(".1pux") {
@@ -1074,7 +1152,14 @@ fn import_file(core: Core, window: &mut Window, cx: &mut App) {
                         err.into()
                     }
                 };
-                if format == ExchangeFormat::Svm {
+                if is_sealed {
+                    FormSpec::new(tr("Import Sealed Backup"), tr("Import"))
+                        .description(tr("This backup was sealed for this vault's post-quantum key. It opens with the vault's own key, no password needed. Import it?"))
+                        .job(move |_| core.import(format, &path_str, "").map(|c| c.to_string()))
+                        .error_text(failed)
+                        .on_done(done)
+                        .open(window, cx);
+                } else if format == ExchangeFormat::Svm {
                     let core = core.clone();
                     let path_str = path_str.clone();
                     FormSpec::new(tr("Encrypted Backup Password"), tr("Import"))
@@ -1143,32 +1228,34 @@ impl Render for ExportVaultPicker {
                     .id("export-vault-list")
                     .max_h(px(240.))
                     .overflow_y_scroll()
-                    .child(v_flex().gap_2().children(self.vaults.iter().enumerate().map(
-                        |(ix, vault)| {
-                            let checked = self.selected.get(ix).copied().unwrap_or(false);
-                            h_flex()
-                                .gap_2()
-                                .items_center()
-                                .p_2()
-                                .rounded(px(6.))
-                                .border_1()
-                                .border_color(p.border)
-                                .bg(p.field)
-                                .child(
-                                    Checkbox::new(("export-vault", ix))
-                                        .checked(checked)
-                                        .label(vault.name.clone())
-                                        .on_click(cx.listener(
-                                            move |this, next: &bool, _, cx| {
-                                                if let Some(slot) = this.selected.get_mut(ix) {
-                                                    *slot = *next;
-                                                }
-                                                cx.notify();
-                                            },
-                                        )),
-                                )
-                        },
-                    ))),
+                    .child(
+                        v_flex()
+                            .gap_2()
+                            .children(self.vaults.iter().enumerate().map(|(ix, vault)| {
+                                let checked = self.selected.get(ix).copied().unwrap_or(false);
+                                h_flex()
+                                    .gap_2()
+                                    .items_center()
+                                    .p_2()
+                                    .rounded(px(6.))
+                                    .border_1()
+                                    .border_color(p.border)
+                                    .bg(p.field)
+                                    .child(
+                                        Checkbox::new(("export-vault", ix))
+                                            .checked(checked)
+                                            .label(vault.name.clone())
+                                            .on_click(cx.listener(
+                                                move |this, next: &bool, _, cx| {
+                                                    if let Some(slot) = this.selected.get_mut(ix) {
+                                                        *slot = *next;
+                                                    }
+                                                    cx.notify();
+                                                },
+                                            )),
+                                    )
+                            })),
+                    ),
             )
             .child(
                 h_flex()
@@ -1222,12 +1309,7 @@ fn select_export_vaults(
     });
 }
 
-fn export_encrypted(
-    core: Core,
-    vault_ids: Vec<String>,
-    window: &mut Window,
-    cx: &mut App,
-) {
+fn export_encrypted(core: Core, vault_ids: Vec<String>, window: &mut Window, cx: &mut App) {
     let target = cx.prompt_for_new_path(&documents_dir(), Some("svm_backup.svm"));
     window
         .spawn(cx, async move |cx| {
@@ -1256,6 +1338,45 @@ fn export_encrypted(
                     .on_done(|_, window, cx| {
                         window.push_notification(
                             tr("Vault backup successfully encrypted and saved."),
+                            cx,
+                        )
+                    })
+                    .open(window, cx);
+            });
+        })
+        .detach();
+}
+
+fn export_sealed(core: Core, vault_ids: Vec<String>, window: &mut Window, cx: &mut App) {
+    let target = cx.prompt_for_new_path(&documents_dir(), Some("svm_sealed_backup.svm"));
+    window
+        .spawn(cx, async move |cx| {
+            let Ok(Ok(Some(path))) = target.await else {
+                return;
+            };
+            let path = path.to_string_lossy().to_string();
+            let _ = cx.update(move |window, cx| {
+                FormSpec::new(tr("Seal Backup for Recipient"), tr("Export"))
+                    .description(tr("Paste the recipient's post-quantum public key (starts with svmpq1:). Verify its fingerprint with them before sending the file."))
+                    .text(tr("Recipient Public Key"), "svmpq1:...", "")
+                    .validate(|v| {
+                        svm_crypto::HybridPublicKey::from_text(&v[0])
+                            .map(|_| ())
+                            .map_err(|_| tr("This is not a valid post-quantum public key."))
+                    })
+                    .job(move |v| {
+                        let fingerprint = svm_crypto::HybridPublicKey::from_text(&v[0])
+                            .map_err(|e| e.message().to_string())?
+                            .fingerprint_hex();
+                        core.export_sealed(&path, &v[0], &vault_ids)
+                            .map(|_| fingerprint)
+                    })
+                    .on_done(|fingerprint, window, cx| {
+                        window.push_notification(
+                            tr_args(
+                                "Sealed backup saved. Recipient fingerprint: %1",
+                                &[&fingerprint],
+                            ),
                             cx,
                         )
                     })

@@ -23,8 +23,8 @@ use super::{
 };
 use crate::{
     i18n::{language, tr, tr_args, Language},
-    state::{AppEvent, AppState},
-    theme::Palette,
+    state::{AppEvent, AppState, ItemCommand},
+    theme::{metrics, Palette},
     widgets, CancelEdit, EditItem, FocusSearch, NewItem, SaveItem, SelectNextItem, SelectPrevItem,
     ToggleSidebar,
 };
@@ -70,7 +70,6 @@ pub struct Workspace {
     detail: Entity<ItemDetail>,
     filter: Filter,
     selected: Option<String>,
-    sidebar_collapsed: bool,
     /// Indices into `AppState::items` that pass the filter and search.
     visible: Vec<usize>,
     list_scroll: UniformListScrollHandle,
@@ -115,6 +114,18 @@ impl Workspace {
                 {
                     this.new_item(window, cx);
                 }
+                if let AppEvent::ItemCommand(command) = event {
+                    let action = match command {
+                        ItemCommand::Edit => ItemAction::Edit,
+                        ItemCommand::ToggleFavorite => ItemAction::ToggleFavorite,
+                        ItemCommand::MoveTo(vault) => ItemAction::MoveTo(vault.clone()),
+                        ItemCommand::Trash => ItemAction::Trash,
+                    };
+                    this.selected_item_action(action, window, cx);
+                }
+                if matches!(event, AppEvent::ToggleSidebar) {
+                    cx.notify();
+                }
                 if matches!(event, AppEvent::ItemsReloaded) {
                     this.recompute(cx);
                     // The selected item may have been purged elsewhere.
@@ -133,7 +144,7 @@ impl Workspace {
                 |this, _, event: &DetailEvent, window, cx| match event {
                     DetailEvent::Saved(id) => {
                         this.state.update(cx, |s, cx| s.reload_items(cx));
-                        this.selected = Some(id.clone());
+                        this.set_selected(Some(id.clone()), cx);
                         this.scroll_to_selected(cx);
                         this.reclaim_focus(window, cx);
                     }
@@ -169,7 +180,6 @@ impl Workspace {
             detail,
             filter: Filter::All,
             selected: None,
-            sidebar_collapsed: false,
             visible: Vec::new(),
             list_scroll: UniformListScrollHandle::new(),
             placeholder_lang: language(),
@@ -213,8 +223,26 @@ impl Workspace {
         }
     }
 
-    fn select(&mut self, id: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+    /// Records the selection here and in the app state (for the Item menu).
+    fn set_selected(&mut self, id: Option<String>, cx: &mut Context<Self>) {
         self.selected = id.clone();
+        self.state.update(cx, |s, _| s.selected_item = id);
+    }
+
+    /// Runs a menubar Item-menu action on the selected item, if any.
+    fn selected_item_action(
+        &mut self,
+        action: ItemAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(id) = self.selected.clone() {
+            self.item_action(id, action, window, cx);
+        }
+    }
+
+    fn select(&mut self, id: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_selected(id.clone(), cx);
         self.detail.update(cx, |d, cx| d.show(id, window, cx));
         cx.notify();
     }
@@ -377,8 +405,9 @@ impl Workspace {
     }
 
     pub fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
-        self.sidebar_collapsed = !self.sidebar_collapsed;
-        cx.notify();
+        // AppState owns the flag (the View menu reads it) and emits
+        // `AppEvent::ToggleSidebar`, which re-renders this view.
+        self.state.update(cx, |s, cx| s.toggle_sidebar(cx));
     }
 
     pub fn focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -394,7 +423,7 @@ impl Workspace {
             self.filter = Filter::All;
             self.recompute(cx);
         }
-        self.selected = None;
+        self.set_selected(None, cx);
         self.detail
             .update(cx, |d, cx| d.create(category, window, cx));
         cx.notify();
@@ -423,7 +452,7 @@ impl Workspace {
         let p = *Palette::get(cx);
         let active = self.filter == filter;
         let count = self.count(filter, cx);
-        let collapsed = self.sidebar_collapsed;
+        let collapsed = self.state.read(cx).sidebar_collapsed;
         let id: SharedString = id.into();
         div()
             .id(id)
@@ -431,26 +460,29 @@ impl Workspace {
             .items_center()
             .gap_2p5()
             .h(px(36.))
-            .rounded(px(6.))
+            .rounded(metrics::RADIUS_MD)
             .cursor_pointer()
             .text_sm()
             .when(collapsed, |el| el.w(px(36.)).justify_center())
             .when(!collapsed, |el| el.w_full().px(px(10.)))
+            // Neutral fill: the accent tint is kept for the item list's
+            // selection, so the two panes do not compete.
             .when(active, |el| {
-                el.bg(p.selection)
-                    .font_weight(FontWeight::SEMIBOLD)
+                el.bg(p.hover2)
+                    .font_weight(FontWeight::MEDIUM)
                     .text_color(p.foreground)
             })
-            .when(!active, |el| el.hover(|s| s.bg(p.hover1)))
+            .when(!active, |el| {
+                el.text_color(p.muted_foreground)
+                    .hover(|s| s.bg(p.hover1).text_color(p.foreground))
+            })
             .child(widgets::icon(icon, px(16.), icon_color))
             .when(!collapsed, |el| {
                 el.child(div().flex_1().min_w_0().truncate().child(label.clone()))
                     .child(
                         div()
                             .text_xs()
-                            .when(active, |c| {
-                                c.font_weight(FontWeight::SEMIBOLD).text_color(p.info)
-                            })
+                            .when(active, |c| c.text_color(p.foreground))
                             .when(!active && count > 0, |c| c.text_color(p.muted_foreground))
                             .when(!active && count == 0, |c| {
                                 c.text_color(p.muted_foreground.opacity(0.55))
@@ -468,7 +500,7 @@ impl Workspace {
 
     fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let p = *Palette::get(cx);
-        let collapsed = self.sidebar_collapsed;
+        let collapsed = self.state.read(cx).sidebar_collapsed;
         let (vaults, active_vault) = {
             let s = self.state.read(cx);
             (s.vaults.clone(), s.active_vault.clone())
@@ -543,17 +575,8 @@ impl Workspace {
                 Filter::Trash,
                 cx,
             ));
+        // The divider alone separates the categories; no heading above them.
         nav = nav.child(div().h(px(1.)).my_2().bg(p.border));
-        nav = nav.child(
-            div()
-                .h(px(20.))
-                .px(px(10.))
-                .flex()
-                .items_center()
-                .when(!collapsed, |el| {
-                    el.child(widgets::caption(tr("CATEGORIES"), cx))
-                }),
-        );
         for category in ALL_CATEGORIES {
             nav = nav.child(self.nav_row(
                 format!("nav-{}", category.as_str()),
@@ -662,6 +685,8 @@ impl Workspace {
                 let tone = p.categories[fields::category_tone(item.category)];
                 let id = item.id.clone();
                 let subtitle = fields::subtitle(&item);
+                // Scored on save; 1-49 means a weak password (0: none set).
+                let weak = !item.trashed && (1..50).contains(&item.password_strength_score);
                 let menu = item_menu(cx.entity().downgrade(), &item, &vaults);
                 let favicon = state.favicon(&item.website_url);
                 if favicon.is_none() && !item.website_url.trim().is_empty() {
@@ -675,16 +700,10 @@ impl Workspace {
                     .child(
                         h_flex()
                             .size_full()
-                            .gap_3()
-                            .px_3()
-                            .rounded(px(8.))
+                            .gap(metrics::SPACE_MD)
+                            .px(metrics::SPACE_MD)
+                            .rounded(metrics::RADIUS_MD)
                             .cursor_pointer()
-                            .border_1()
-                            .border_color(if selected {
-                                p.border_focus
-                            } else {
-                                gpui_kit::transparent_black()
-                            })
                             .when(selected, |el| el.bg(p.selection))
                             .when(!selected, |el| el.hover(|s| s.bg(p.hover1)))
                             .child(
@@ -733,18 +752,11 @@ impl Workspace {
                                         )
                                     }),
                             )
+                            .when(weak, |el| {
+                                el.child(widgets::tag(tr("Weak"), p.warning, p.warning_bg))
+                            })
                             .when(item.has_totp, |el| {
-                                el.child(
-                                    div()
-                                        .px_1p5()
-                                        .py_0p5()
-                                        .rounded(px(4.))
-                                        .bg(p.info_bg)
-                                        .text_color(p.info)
-                                        .text_xs()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .child("2FA"),
-                                )
+                                el.child(widgets::tag("2FA", p.info, p.info_bg))
                             })
                             .when(item.favorite, |el| {
                                 el.child(widgets::icon("star_filled", px(14.), p.warning))
@@ -776,7 +788,7 @@ impl Workspace {
         v_flex()
             .h_full()
             .w_full()
-            .bg(p.surface)
+            .bg(p.background)
             .child(
                 h_flex()
                     .gap_2()
@@ -849,7 +861,7 @@ impl Render for Workspace {
                 input.set_placeholder(tr("Search vault... (Ctrl+F)"), window, cx)
             });
         }
-        let panes = if self.sidebar_collapsed {
+        let panes = if self.state.read(cx).sidebar_collapsed {
             h_flex()
                 .size_full()
                 .child(self.render_sidebar(cx))
@@ -942,7 +954,7 @@ fn row_height(state: &AppState) -> f32 {
     }
 }
 
-/// The right-click menu of a list card (Qt ItemListView context menu).
+/// The right-click menu of a list card.
 fn item_menu(
     workspace: WeakEntity<Workspace>,
     item: &VaultItem,

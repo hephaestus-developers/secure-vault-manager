@@ -1,7 +1,6 @@
 //! One running app per user. A second launch hands its request to the first
-//! instance over a local socket and exits, as the Qt build did with
-//! `QLocalServer`: otherwise two copies would fight over the browser-bridge
-//! and SSH-agent sockets.
+//! instance over a local socket and exits: otherwise two copies would fight
+//! over the browser-bridge and SSH-agent sockets.
 
 use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;

@@ -1,5 +1,5 @@
 //! Declarative description of the fields each item category shows, shared by
-//! the read-only inspector and the editor (labels match the Qt inspector).
+//! the read-only inspector and the editor.
 
 use svm_domain::{Category, VaultItem};
 
@@ -143,7 +143,7 @@ pub fn section_title(category: Category) -> &'static str {
         Category::Passkey => "Passkey Metadata",
         Category::Card => "Credit Card Details",
         Category::Identity => "Identity Profile",
-        Category::SecureNote => "SECURE NOTE CONTENT",
+        Category::SecureNote => "Secure Note Content",
         Category::SshKey => "SSH Key Credentials",
         Category::Database => "Database Connection Details",
         Category::Server => "Server Credentials",
@@ -322,7 +322,7 @@ pub fn subtitle(item: &VaultItem) -> String {
     }
 }
 
-/// Human-readable COSE algorithm (same wording as the Qt inspector).
+/// Human-readable COSE algorithm.
 pub fn format_passkey_algorithm(cose: i32) -> String {
     match cose {
         -7 => "ES256 (ECDSA P-256 / SHA-256) • COSE -7".into(),

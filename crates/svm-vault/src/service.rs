@@ -1,10 +1,11 @@
 //! Quản lý vòng đời kho dữ liệu (`VaultService`), phiên mở khóa trong RAM, khóa DEK và hồ sơ Vault.
 
 use svm_crypto::{
-    generate_recovery_key, mem_lock, mem_unlock, random_bytes, zeroize_slice, zeroize_string,
-    KDF_ITERATIONS,
+    generate_recovery_key, hex_decode, hex_encode, mem_lock, mem_unlock, random_bytes,
+    zeroize_slice, zeroize_string, HybridPublicKey, HybridSecretKey,
 };
 use svm_domain::{DomainError, ItemRevision, JsonValue, TrashItem, VaultItem, VaultProfile};
+use svm_storage::header::VAULT_VERSION;
 use svm_storage::{VaultHeader, VaultStorage};
 
 use crate::attachment::AttachmentMeta;
@@ -55,6 +56,8 @@ pub struct VaultService {
     pub(crate) trash: Vec<TrashItem>,
     pub(crate) attachments: Vec<AttachmentMeta>,
     pub(crate) recovery_key: String,
+    /// Hạt giống (hex) của khóa định danh hậu lượng tử X25519 + ML-KEM-768; rỗng nếu chưa sinh.
+    pub(crate) pq_identity_seed: String,
     pub(crate) idle_ms: u64,
     pub(crate) auto_lock_minutes: u32,
     pub(crate) auto_empty_trash: bool,
@@ -82,6 +85,7 @@ impl VaultService {
             trash: Vec::new(),
             attachments: Vec::new(),
             recovery_key: String::new(),
+            pq_identity_seed: String::new(),
             idle_ms: 0,
             auto_lock_minutes: 15,
             auto_empty_trash: false,
@@ -146,6 +150,7 @@ impl VaultService {
         self.attachments.shrink_to_fit();
 
         zeroize_string(&mut self.recovery_key);
+        zeroize_string(&mut self.pq_identity_seed);
         self.header = None;
         mem_unlock(&self.dek);
         zeroize_slice(&mut self.dek);
@@ -227,6 +232,12 @@ impl VaultService {
     pub(crate) fn serialize_state(&self) -> String {
         let mut root = JsonValue::new_object();
         root.insert("recoveryKey", JsonValue::String(self.recovery_key.clone()));
+        if !self.pq_identity_seed.is_empty() {
+            root.insert(
+                "pqIdentitySeed",
+                JsonValue::String(self.pq_identity_seed.clone()),
+            );
+        }
 
         let mut v_arr = JsonValue::new_array();
         for v in &self.vaults {
@@ -274,6 +285,7 @@ impl VaultService {
     pub(crate) fn load_state_from_json(&mut self, json_str: &str) -> Result<(), DomainError> {
         let root = JsonValue::parse(json_str).map_err(DomainError::Parse)?;
         self.recovery_key = root.get_string("recoveryKey").unwrap_or_default();
+        self.pq_identity_seed = root.get_string("pqIdentitySeed").unwrap_or_default();
 
         if let Some(arr) = root.get("vaults").and_then(|v| v.as_array()) {
             let mut parsed = Vec::new();
@@ -497,6 +509,7 @@ impl VaultService {
             if rewrapped {
                 self.persist()?;
             }
+            self.upgrade_kdf_if_needed(None);
             return Ok(());
         }
 
@@ -510,35 +523,77 @@ impl VaultService {
         zeroize_slice(&mut dek);
         mem_lock(&self.dek);
         self.unlocked = true;
-        self.upgrade_kdf_if_needed(password_or_payload);
+        self.upgrade_kdf_if_needed(Some(password_or_payload));
         if self.auto_empty_trash {
             let _ = self.purge_expired_trash(30);
         }
         Ok(())
     }
 
-    /// Nâng kho cũ lên số vòng KDF hiện tại (DEK giữ nguyên). Nếu ghi đĩa thất bại,
-    /// giữ header cũ và thử lại ở lần mở khóa sau.
-    fn upgrade_kdf_if_needed(&mut self, password: &str) {
+    /// Nâng kho cũ lên KDF hiện tại (Argon2id) và định dạng tệp v3 (DEK giữ nguyên).
+    /// Khe Master chỉ nâng được khi biết mật khẩu; khe Recovery dùng khóa khôi phục lưu trong
+    /// payload. Nếu ghi đĩa thất bại, giữ header cũ và thử lại ở lần mở khóa sau.
+    fn upgrade_kdf_if_needed(&mut self, master_password: Option<&str>) {
         let Some(old) = self.header.clone() else {
             return;
         };
         let mut header = old.clone();
-        if header.master_iterations < KDF_ITERATIONS {
-            header.rewrap_master_password(&self.dek, password);
+        let mut changed = false;
+        if let Some(pw) = master_password {
+            if header.master_kdf.is_outdated() {
+                header.rewrap_master_password(&self.dek, pw);
+                changed = true;
+            }
         }
-        if header.recovery_iterations < KDF_ITERATIONS && !self.recovery_key.is_empty() {
+        if header.recovery_kdf.is_outdated() && !self.recovery_key.is_empty() {
             header.rewrap_recovery_key(&self.dek, &self.recovery_key);
+            changed = true;
         }
-        if header.master_iterations == old.master_iterations
-            && header.recovery_iterations == old.recovery_iterations
-        {
+        let legacy_format =
+            matches!(self.storage.vault_format_version(), Some(v) if v < VAULT_VERSION);
+        if !changed && !legacy_format {
             return;
         }
         self.header = Some(header);
         if self.persist().is_err() {
             self.header = Some(old);
         }
+    }
+
+    /// Khóa định danh hậu lượng tử (X25519 + ML-KEM-768) của kho, dùng để nhận bản sao lưu
+    /// được mã hóa cho mình. Sinh và lưu vào payload (đã mã hóa bằng DEK) ở lần gọi đầu tiên.
+    pub fn pq_identity(&mut self) -> Result<HybridSecretKey, DomainError> {
+        if !self.unlocked {
+            return Err(DomainError::Locked);
+        }
+        if !self.pq_identity_seed.is_empty() {
+            let mut bytes = hex_decode(&self.pq_identity_seed)
+                .map_err(|_| DomainError::Crypto("Corrupted post-quantum identity".to_string()))?;
+            if bytes.len() != 32 {
+                zeroize_slice(&mut bytes);
+                return Err(DomainError::Crypto(
+                    "Corrupted post-quantum identity".to_string(),
+                ));
+            }
+            let mut seed = [0u8; 32];
+            seed.copy_from_slice(&bytes);
+            zeroize_slice(&mut bytes);
+            let sk = HybridSecretKey::from_seed(seed);
+            zeroize_slice(&mut seed);
+            return Ok(sk);
+        }
+        let sk = HybridSecretKey::generate();
+        self.pq_identity_seed = hex_encode(sk.seed());
+        if let Err(e) = self.persist() {
+            zeroize_string(&mut self.pq_identity_seed);
+            return Err(e);
+        }
+        Ok(sk)
+    }
+
+    /// Khóa công khai hậu lượng tử của kho để người khác mã hóa bản sao lưu gửi cho mình.
+    pub fn pq_public_key(&mut self) -> Result<HybridPublicKey, DomainError> {
+        Ok(self.pq_identity()?.public_key())
     }
 
     /// Mở khóa kho bằng xác thực sinh trắc học / hệ điều hành thật.

@@ -9,15 +9,20 @@ Versions use calendar numbering: `YEAR.MONTH.PATCH`.
 
 ### Before you upgrade
 
-- **Back up your vault.** The first unlock with your master password upgrades it to a
-  new format. Older app versions cannot open it after that.
+- **Back up your vault.** The first unlock upgrades it to a new format (v3, Argon2id).
+  Older app versions cannot open it after that.
 - Older versions also cannot read new encrypted backups or new attachments.
 - This version still reads old vaults, backups, and attachments.
 
 ### Security
 
-- Master passwords and recovery keys now use 600,000 PBKDF2 rounds instead of 100,000.
-  This makes a stolen vault harder to guess.
+- Generated passwords are now fully uniform: before, 28 of the 76 characters came up about a third more often than the rest, which made passwords slightly easier to guess.
+- Master passwords and recovery keys now use Argon2id (64 MiB of memory per guess) instead
+  of PBKDF2. Guessing the password of a stolen vault with GPUs is much more expensive.
+  Older vaults switch over on their first unlock.
+- The vault file records which algorithms it uses, and its whole header is now checked
+  when the vault opens. Editing any header byte makes the vault refuse to open.
+- Encrypted `.svm` backups also use Argon2id. Older backups can still be imported.
 - HTTPS logins and 2FA codes are no longer filled on unencrypted HTTP pages.
   Pages on your own computer (`localhost`) still work.
 - Filling from the popup no longer sends passwords to frames from other sites, such as ads.
@@ -29,20 +34,74 @@ Versions use calendar numbering: `YEAR.MONTH.PATCH`.
   locks while waiting for approval.
 - Passwords waiting to be imported are wiped from memory when the vault locks.
 - Encryption now uses the `ring` library instead of custom code. Existing data stays readable.
+- The extension's popup no longer reads passwords or 2FA codes itself to copy them. The
+  desktop app copies them, so they get its clipboard protections: hidden from clipboard
+  history and cleared after a delay.
+- Web pages can no longer trick you into clicking the autofill menu or the passkey **Save**
+  or **Sign In** button. Clicks are refused when the page made them itself, when they come
+  in the first 0.3 seconds, or when the button is transparent or covered.
+- A request for a password or 2FA code that does not say which site it comes from is now
+  refused. Before, it was allowed.
+- The extension no longer asks for the `tabs` permission.
+- The QR scanner no longer copies the 2FA code to the clipboard on its own. Press **Copy**
+  to copy it.
 
 ### Added
 
+- Post-quantum sealed backups: export items for another vault's public key
+  (X25519 + ML-KEM-768). Only that vault can open the file, and no shared password is
+  needed. In the app: **Settings → Data → Export for Recipient** and **Copy Public Key**.
+  In the CLI: `svm-cli identity` and `svm-cli export --recipient <KEY|@FILE>`.
+  Importing a sealed backup needs no password.
 - Database items: fields for each database engine, a connection URI and command builder,
   and autofill for database web pages.
 - Extension tests, TypeScript type checking, and a GitHub CI workflow.
+- Custom fields can be **Yes/No** (a switch) or **Date** (a calendar picker, saved as
+  `YYYY-MM-DD`), as well as text and hidden.
+- The **Item** menu in the title bar now acts on the selected item: Edit, Add to/Remove from
+  Favorites, Move to Vault, and Move to Trash.
+- The language button in the title bar opens a menu of languages, each named in the
+  current language.
+- CLI: `item edit` changes an item's fields, and `item move <ID> <VAULT>` moves it to
+  another vault (by ID or name). `item add` accepts `--notes` and `--vault`.
+- 1Password import keeps dates, month/year values, e-mail addresses, street addresses,
+  and card numbers from item sections. Before, they were dropped.
+- The browser extension uses the desktop app's language (Vietnamese or English) and its
+  light or dark theme. It keeps them while the app is closed.
+- The extension warns when its version and the desktop app's version differ, and says which
+  one to update. Hover over the name in the popup header to see both versions.
 
 ### Changed
+
+- The extension uses the desktop app's teal colours instead of blue.
+- While unlocked, the popup checks the vault status every 5 seconds instead of every
+  1.5 seconds.
 
 - The desktop app is rewritten in Rust with GPUI Kit instead of Qt 6. It keeps the same
   layout, themes, icons, and translations, and no longer needs Qt libraries to run. On Linux it
   needs a Vulkan or EGL graphics driver.
 - Redesigned light and dark themes: softer dark mode, a teal accent, a flat item list, and fewer
   outlines. Both themes now share one style template.
+- A cleaner layout:
+  - The light theme uses two background tones instead of three, and its accent color is a
+    little brighter.
+  - Groups of fields are outlined instead of drawn as filled cards. Labels are no longer in
+    capitals.
+  - The sidebar no longer has a "Categories" heading; a divider separates the categories.
+  - The selected item has a lighter highlight with no border. The sidebar's current entry
+    uses a neutral highlight.
+  - Empty Notes sections are hidden.
+  - In Settings, a fade at the bottom of a page shows when there is more to scroll. Switching
+    tabs starts the new page at the top.
+  - The title bar shows the name of the open vault.
+- Weak passwords are marked "Weak" in the item list and next to the password.
+- A redesigned About dialog, opened from **Help → About**:
+  - It lists the encryption the app uses: ChaCha20-Poly1305 with Argon2id, post-quantum sealed
+    backups, passkeys and 2FA codes, and the SSH agent.
+  - It shows the version and platform, with a button that copies them for bug reports.
+  - The product name is no longer translated.
+- On first launch the app now opens in Vietnamese. If you already chose a language, it is
+  kept. You can switch with the language button in the title bar.
 - Sites that require user verification now show a system prompt each time you use a passkey.
   Other sites show no prompt and are told you were not verified, so some may ask for an
   extra step.
@@ -52,7 +111,29 @@ Versions use calendar numbering: `YEAR.MONTH.PATCH`.
 - AppImage tools are downloaded and hash-checked during packaging instead of stored in the
   repository.
 
+
+### Removed
+
+- The unused C interface of the core library (the `svm_*` functions the old Qt app called), together with its status codes. The desktop app has called the Rust API directly since the GPUI migration.
+- Items no longer carry the extra `categoryIndex` field the old app needed. Items saved by older versions still open normally.
+- 177 unused icons from the browser extension (about 750 KB smaller), plus 42 unused desktop icons and 250 unused translation strings.
+- Leftover build paths from the CMake era when looking for `svm-native-host`.
+
 ### Fixed
+
+- The popup header no longer shows the vault status. The popup's own screen already shows it.
+- The extension's layout no longer breaks with long text, such as Vietnamese labels or long
+  titles and usernames:
+  - The popup has a fixed size, and only its list scrolls. A scrollbar no longer cuts off
+    the right edge.
+  - Vault badges shrink instead of hiding the title.
+  - The save-login dialog's buttons no longer spill outside the dialog.
+  - The QR scanner bar stays on one line.
+- The save-login notice and the QR result card now have a light theme.
+
+- Autofill from the in-page menu still works after the browser has paused the extension's
+  background worker.
+- The extension reports its real version to the desktop app. Before, it always sent 2026.11.0.
 
 - Creating a passkey now fails with an error if the key could not be saved. Before, the site
   was told it worked, which could lock you out.
@@ -64,6 +145,36 @@ Versions use calendar numbering: `YEAR.MONTH.PATCH`.
 - 2FA code fields are detected more accurately, and the autofill menu stays within one form.
 - Tests no longer write to your real browser folders, and C++ test failures are no longer hidden.
 - Documentation now states the correct recovery key length (24 characters).
+- `svm-cli item get` printed passwords, 2FA secrets, card numbers and hidden fields even
+  without `--reveal`. They are now masked unless `--reveal` is given.
+- In `svm-cli item add`, `--password <P>` after the command was also read as the master
+  password, so the vault failed to unlock. Before the command, `--password` is the master
+  password. After `item add`/`item edit`, it is the item's password. `--master-password`
+  can be used anywhere.
+- `svm-cli export --recipient <KEY>` no longer treats the key as a positional argument.
+- Clearing an item's password now also clears its old strength score.
+- Menu labels line up in one column, including submenu rows such as **Item → Move to Vault**.
+  Keyboard shortcuts also line up, in their own left-aligned column. **Edit Item** now shows its
+  shortcut (Ctrl+E).
+- Text in the dark theme looks cleaner. It is drawn with grayscale smoothing instead of subpixel
+  smoothing, which left orange and blue fringes on light-on-dark text and made it look thin and
+  blurry. The light theme is unchanged.
+- The Help menu is only as wide as its entries. Before, it used the 240px minimum width of the
+  longer menus.
+- **View → Language** and **View → Theme** open submenus. Language lists the languages, and
+  Theme offers Light and Dark, with a check mark on the one in use. Theme replaces the old
+  "Switch to Dark/Light Theme" item.
+- The View menu's sidebar entry works. Before, only Ctrl+B collapsed or expanded the sidebar.
+  The entry is now named for what it will do: **Collapse Sidebar** or **Expand Sidebar**.
+- The lock screen offers **Biometrics** only when biometric unlock is turned on. Before, it
+  showed the button whenever the system supported biometrics, even after the user turned the
+  feature off. The Settings switch now shows the real state as well.
+- Double-clicking a title-bar button or menu (theme, language, settings, Vault/Item/View/Help)
+  no longer maximizes or restores the window. Double-clicking the empty part of the title bar
+  still does.
+- The app logo in the title bar, onboarding, lock screen and About dialog no longer shows
+  jagged edges or stray light pixels at its corners. It is now drawn at the exact size shown.
+- Text fields show a thin colored border when focused instead of a thick ring.
 
 ## [2026.11.0] - 2026-11-25
 

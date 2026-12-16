@@ -3,7 +3,7 @@
   "name": "Secure Vault Manager",
   "version": "2026.11.0",
   "description": "Autofill logins, verification codes, and passkeys securely from Secure Vault Manager.",
-  "permissions": ["activeTab", "tabs", "storage", "clipboardWrite", "nativeMessaging", "scripting"],
+  "permissions": ["activeTab", "storage", "clipboardWrite", "nativeMessaging", "scripting"],
   "host_permissions": ["<all_urls>"],
   "action": {
     "default_title": "Secure Vault Manager",

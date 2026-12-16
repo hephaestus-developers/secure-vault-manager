@@ -16,6 +16,7 @@ mod tests {
     use std::fs;
     use std::path::PathBuf;
     use svm_crypto::random_bytes;
+    use svm_domain::JsonValue;
 
     use super::*;
 
@@ -94,5 +95,61 @@ mod tests {
         assert!(storage.load_attachment(&dek, "att-chunked-1").is_err());
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_v3_header_is_authenticated_and_algorithms_recorded() {
+        let dir = std::env::temp_dir().join(format!("svm_v3_{}", svm_crypto::generate_uuid_v4()));
+        let storage = VaultStorage::new(dir.to_string_lossy().to_string());
+        let dek = [4u8; 32];
+        let header = VaultStorage::create_header(&dek, "pw", "ABCD-EFGH-JKLM-NPQR");
+        storage.save_vault_payload(&header, &dek, "{}").unwrap();
+
+        let bytes = fs::read(storage.vault_file_path()).unwrap();
+        assert_eq!(&bytes[0..4], b"SVM1");
+        assert_eq!(bytes[4], header::VAULT_VERSION);
+        assert_eq!(bytes[5], svm_crypto::AEAD_ID_CHACHA20_POLY1305);
+        assert_eq!(bytes[6], svm_crypto::KdfParams::recommended().id());
+        assert_eq!(storage.vault_format_version(), Some(header::VAULT_VERSION));
+
+        let (h, _, json) = storage.unlock_with_password("pw").unwrap();
+        assert_eq!(json, "{}");
+        assert_eq!(h.master_kdf, svm_crypto::KdfParams::recommended());
+
+        // Sửa nonce của khe Recovery: khe Master vẫn mở được DEK nhưng Payload phải bị từ chối.
+        let mut tampered = bytes.clone();
+        let recovery_nonce_at = 6 + header::KEY_SLOT_LEN + svm_crypto::KDF_PARAMS_LEN + 16;
+        tampered[recovery_nonce_at] ^= 1;
+        fs::write(storage.vault_file_path(), &tampered).unwrap();
+        assert!(storage.unlock_with_password("pw").is_err());
+
+        // ID thuật toán lạ phải bị từ chối rõ ràng.
+        let mut unknown = bytes.clone();
+        unknown[5] = 42;
+        fs::write(storage.vault_file_path(), &unknown).unwrap();
+        assert!(matches!(
+            storage.unlock_with_password("pw"),
+            Err(svm_domain::DomainError::Parse(_))
+        ));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_first_launch_language_is_vietnamese_and_saved_choice_wins() {
+        let dir = std::env::temp_dir().join(format!(
+            "svm_test_language_{}",
+            svm_crypto::generate_uuid_v4()
+        ));
+        let storage = VaultStorage::new(dir.to_string_lossy().into_owned());
+        // No settings file yet: the default applies.
+        let fresh = JsonValue::parse(&storage.load_settings()).expect("settings json");
+        assert_eq!(fresh.get_str_or("language", ""), "vi");
+
+        // A saved choice is kept on the next load.
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        std::fs::write(storage.settings_file_path(), r#"{"language":"en"}"#).expect("write");
+        let saved = JsonValue::parse(&storage.load_settings()).expect("settings json");
+        assert_eq!(saved.get_str_or("language", ""), "en");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

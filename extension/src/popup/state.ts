@@ -15,6 +15,7 @@ import {
   sendExtensionBridgeMessage,
   VaultStatusPayload,
 } from "../services/protocol";
+import { currentPrefs } from "../services/prefs";
 
 export interface PopupState {
   theme: "dark" | "light";
@@ -22,6 +23,8 @@ export interface PopupState {
   configured: boolean;
   desktopRunning: boolean;
   biometricAvailable: boolean;
+  /** Version reported by the desktop app (or its native host); "" if unknown. */
+  appVersion: string;
   activeTabId?: number;
   activeWindowId?: number;
   activeOrigin: string;
@@ -44,13 +47,6 @@ export interface PopupState {
 
 export type StateListener = (state: PopupState) => void;
 
-export function getSystemTheme(): "dark" | "light" {
-  if (typeof window !== "undefined" && window.matchMedia) {
-    return window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
-  }
-  return "dark";
-}
-
 export class PopupStore {
   private state: PopupState;
   private listeners: Set<StateListener> = new Set();
@@ -58,11 +54,12 @@ export class PopupStore {
 
   constructor() {
     this.state = {
-      theme: getSystemTheme(),
+      theme: currentPrefs().theme,
       unlocked: false,
       configured: false,
       desktopRunning: false,
       biometricAvailable: false,
+      appVersion: "",
       activeTabId: undefined,
       activeWindowId: undefined,
       activeOrigin: "",
@@ -279,6 +276,7 @@ export async function loadInitialData(): Promise<void> {
   let unlocked = false;
   let desktopRunning = false;
   let biometricAvailable = false;
+  let appVersion = "";
 
   const statusResp = await sendExtensionBridgeMessage<VaultStatusPayload>("get_vault_status");
   if (statusResp.ok && statusResp.payload) {
@@ -286,6 +284,7 @@ export async function loadInitialData(): Promise<void> {
     unlocked = configured && Boolean(statusResp.payload.unlocked);
     desktopRunning = Boolean(statusResp.payload.desktopRunning ?? false);
     biometricAvailable = configured && Boolean(statusResp.payload.biometricAvailable);
+    appVersion = String(statusResp.payload.version || "");
   }
 
   popupStore.setState({
@@ -298,6 +297,7 @@ export async function loadInitialData(): Promise<void> {
     unlocked,
     desktopRunning,
     biometricAvailable,
+    appVersion,
   });
 
   await fetchCredentialsForState();

@@ -12,6 +12,7 @@ import {
   createTotpClockIcon,
   createUserIcon,
 } from "./icons";
+import { t } from "../../services/i18n";
 
 export interface CredentialListProps {
   items: CredentialSummary[];
@@ -39,19 +40,19 @@ export function createCredentialList(props: CredentialListProps): HTMLElement {
     empty.className = "stateCard";
     const emptyTitle = document.createElement("div");
     emptyTitle.className = "stateTitle";
-    emptyTitle.textContent = props.activeDomain ? "No logins found" : "No website open";
+    emptyTitle.textContent = props.activeDomain ? t("No logins found") : t("No website open");
     const emptyDesc = document.createElement("div");
     emptyDesc.className = "stateDesc";
     emptyDesc.textContent = props.activeDomain
-      ? `No logins found for ${props.activeDomain}.`
-      : "Open a website in your browser to view matching credentials.";
+      ? t("No logins found for {domain}.", { domain: props.activeDomain })
+      : t("Open a website in your browser to view matching credentials.");
     empty.appendChild(emptyTitle);
     empty.appendChild(emptyDesc);
     if (props.activeDomain && props.onScanQrEmpty) {
       const scanEmptyBtn = document.createElement("button");
       scanEmptyBtn.type = "button";
       scanEmptyBtn.className = "primaryBtn";
-      scanEmptyBtn.textContent = "Scan 2FA QR Code";
+      scanEmptyBtn.textContent = t("Scan 2FA QR Code");
       scanEmptyBtn.addEventListener("click", props.onScanQrEmpty);
       empty.appendChild(scanEmptyBtn);
     }
@@ -79,10 +80,16 @@ export function createCredentialList(props: CredentialListProps): HTMLElement {
     domainCount.className = "activeDomainCount";
     const countParts: string[] = [];
     if (props.items.length > 0) {
-      countParts.push(`${props.items.length} login${props.items.length > 1 ? "s" : ""}`);
+      countParts.push(
+        t(props.items.length > 1 ? "{count} logins" : "{count} login", {
+          count: props.items.length,
+        }),
+      );
     }
     if (passkeys.length > 0) {
-      countParts.push(`${passkeys.length} passkey${passkeys.length > 1 ? "s" : ""}`);
+      countParts.push(
+        t(passkeys.length > 1 ? "{count} passkeys" : "{count} passkey", { count: passkeys.length }),
+      );
     }
     domainCount.textContent = countParts.join(" • ");
 
@@ -119,16 +126,16 @@ export function createCredentialList(props: CredentialListProps): HTMLElement {
     const vName = item.vaultName?.trim();
     if (vName && !vName.toLowerCase().startsWith("vault_")) {
       const vBadge = document.createElement("span");
-      vBadge.style.cssText =
-        "margin-left: 6px; padding: 1px 6px; border-radius: 4px; background: rgba(137, 180, 250, 0.15); color: #89b4fa; font-size: 10px; font-weight: 600; flex-shrink: 0;";
+      vBadge.className = "vaultBadge";
       vBadge.textContent = vName;
+      vBadge.title = vName;
       titleRow.appendChild(vBadge);
     }
 
     const itemUrl = item.websiteUrl || (item as any).url || "";
     const subtitle = document.createElement("div");
     subtitle.className = "credSubtitle";
-    subtitle.textContent = item.username || itemUrl || "Saved login";
+    subtitle.textContent = item.username || itemUrl || t("Saved login");
     subtitle.title = item.username;
 
     info.appendChild(titleRow);
@@ -143,12 +150,13 @@ export function createCredentialList(props: CredentialListProps): HTMLElement {
       qrBtn.className = props.hasPendingTotp ? "iconBtn credTopQrPending" : "iconBtn credTopQrBtn";
       qrBtn.appendChild(createQrCodeIconSvg(13));
       if (props.hasPendingTotp) {
-        qrBtn.title = "Attach scanned 2FA QR code to this login";
-        qrBtn.appendChild(createBtnLabel("Attach 2FA"));
+        qrBtn.title = t("Attach scanned 2FA QR code to this login");
+        qrBtn.setAttribute("aria-label", qrBtn.title);
+        qrBtn.appendChild(createBtnLabel(t("Attach 2FA")));
       } else {
         qrBtn.title = item.hasTotp
-          ? "Rescan QR code to replace current 2FA"
-          : "Crop QR code on page to add 2FA (TOTP)";
+          ? t("Rescan QR code to replace current 2FA")
+          : t("Crop QR code on page to add 2FA (TOTP)");
       }
       qrBtn.addEventListener("click", () => props.onAttachTotpQr!(item));
       topRow.appendChild(qrBtn);
@@ -160,8 +168,9 @@ export function createCredentialList(props: CredentialListProps): HTMLElement {
     const fillBtn = document.createElement("button");
     fillBtn.type = "button";
     fillBtn.className = "primaryBtn credFillBtn";
-    fillBtn.textContent = "Autofill";
-    fillBtn.title = "Autofill credentials on this page";
+    fillBtn.textContent = t("Autofill");
+    fillBtn.title = t("Autofill credentials on this page");
+    fillBtn.setAttribute("aria-label", fillBtn.title);
     fillBtn.addEventListener("click", () => props.onFill(item));
     actions.appendChild(fillBtn);
 
@@ -171,18 +180,20 @@ export function createCredentialList(props: CredentialListProps): HTMLElement {
     const copyUserBtn = document.createElement("button");
     copyUserBtn.type = "button";
     copyUserBtn.className = "iconBtn credCompactBtn";
-    copyUserBtn.title = "Copy username";
+    copyUserBtn.title = t("Copy username");
+    copyUserBtn.setAttribute("aria-label", copyUserBtn.title);
     copyUserBtn.appendChild(createUserIcon(13));
-    copyUserBtn.appendChild(createBtnLabel("User"));
+    copyUserBtn.appendChild(createBtnLabel(t("User")));
     copyUserBtn.addEventListener("click", () => props.onCopyUsername(item));
     quickGroup.appendChild(copyUserBtn);
 
     const copyPassBtn = document.createElement("button");
     copyPassBtn.type = "button";
     copyPassBtn.className = "iconBtn credCompactBtn";
-    copyPassBtn.title = "Copy password";
+    copyPassBtn.title = t("Copy password");
+    copyPassBtn.setAttribute("aria-label", copyPassBtn.title);
     copyPassBtn.appendChild(createCopyIcon(13));
-    copyPassBtn.appendChild(createBtnLabel("Pass"));
+    copyPassBtn.appendChild(createBtnLabel(t("Pass")));
     copyPassBtn.addEventListener("click", () => props.onCopyPassword(item));
     quickGroup.appendChild(copyPassBtn);
 
@@ -193,7 +204,8 @@ export function createCredentialList(props: CredentialListProps): HTMLElement {
       const copyTotpBtn = document.createElement("button");
       copyTotpBtn.type = "button";
       copyTotpBtn.className = "iconBtn credCompactBtn credTotpBtn";
-      copyTotpBtn.title = `Copy 2FA code (${formattedCode})`;
+      copyTotpBtn.title = t("Copy 2FA code ({code})", { code: formattedCode });
+      copyTotpBtn.setAttribute("aria-label", copyTotpBtn.title);
       copyTotpBtn.appendChild(createTotpClockIcon(13));
       copyTotpBtn.appendChild(createBtnLabel(formattedCode));
       copyTotpBtn.addEventListener("click", () => props.onCopyTotp(item));
@@ -226,13 +238,13 @@ export function createCredentialList(props: CredentialListProps): HTMLElement {
 
     const title = document.createElement("div");
     title.className = "credTitle";
-    title.textContent = pk.title || props.activeDomain || "Passkey";
+    title.textContent = pk.title || props.activeDomain || t("Passkey");
     title.title = title.textContent;
     titleRow.appendChild(title);
 
     const badge = document.createElement("span");
     badge.className = "passkeyBadge";
-    badge.textContent = "Passkey";
+    badge.textContent = t("Passkey");
     titleRow.appendChild(badge);
 
     const subtitle = document.createElement("div");
@@ -261,8 +273,9 @@ export function createCredentialList(props: CredentialListProps): HTMLElement {
         const fillUserBtn = document.createElement("button");
         fillUserBtn.type = "button";
         fillUserBtn.className = "primaryBtn credFillBtn";
-        fillUserBtn.textContent = "Fill User";
-        fillUserBtn.title = "Fill passkey username on this page";
+        fillUserBtn.textContent = t("Fill User");
+        fillUserBtn.title = t("Fill passkey username on this page");
+        fillUserBtn.setAttribute("aria-label", fillUserBtn.title);
         fillUserBtn.addEventListener("click", () => props.onFillPasskeyUsername!(pk));
         quickGroup.appendChild(fillUserBtn);
       }
@@ -271,9 +284,10 @@ export function createCredentialList(props: CredentialListProps): HTMLElement {
         const copyUserBtn = document.createElement("button");
         copyUserBtn.type = "button";
         copyUserBtn.className = "iconBtn credCompactBtn";
-        copyUserBtn.title = "Copy passkey username";
+        copyUserBtn.title = t("Copy passkey username");
+        copyUserBtn.setAttribute("aria-label", copyUserBtn.title);
         copyUserBtn.appendChild(createUserIcon(13));
-        copyUserBtn.appendChild(createBtnLabel("User"));
+        copyUserBtn.appendChild(createBtnLabel(t("User")));
         copyUserBtn.addEventListener("click", () => props.onCopyPasskeyUsername!(pk));
         quickGroup.appendChild(copyUserBtn);
       }
@@ -291,7 +305,7 @@ export function createCredentialList(props: CredentialListProps): HTMLElement {
 
 function createBtnLabel(text: string): HTMLSpanElement {
   const span = document.createElement("span");
-  span.style.marginLeft = "4px";
+  span.className = "btnLabel";
   span.textContent = text;
   return span;
 }

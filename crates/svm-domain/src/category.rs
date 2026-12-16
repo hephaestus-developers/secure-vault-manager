@@ -60,19 +60,4 @@ impl Category {
             _ => Self::Login,
         }
     }
-
-    /// Trả về chỉ mục số nguyên (0..8) tương thích với `ItemCategory` của Qt UI.
-    pub const fn to_index(&self) -> i32 {
-        match self {
-            Self::Login => 0,
-            Self::Passkey => 1,
-            Self::Card => 2,
-            Self::Identity => 3,
-            Self::SecureNote => 4,
-            Self::SshKey => 5,
-            Self::Database => 6,
-            Self::Server => 7,
-            Self::Wifi => 8,
-        }
-    }
 }

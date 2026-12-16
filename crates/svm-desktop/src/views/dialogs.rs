@@ -272,7 +272,7 @@ impl Render for FormDialog {
                 v_flex()
                     .gap_1()
                     .when(!field.label.is_empty(), |el| {
-                        el.child(widgets::caption(field.label.clone(), cx))
+                        el.child(widgets::field_label(field.label.clone(), cx))
                     })
                     .child(
                         Input::new(input)

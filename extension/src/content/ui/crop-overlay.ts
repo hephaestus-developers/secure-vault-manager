@@ -4,6 +4,8 @@
  */
 
 import { autofillCredentialsOnPage } from "../autofill";
+import { themedCss } from "../../services/prefs";
+import { t } from "../../services/i18n";
 
 const CROP_HOST_ID = "svm-qr-crop-host";
 const QR_TOAST_HOST_ID = "svm-qr-toast-host";
@@ -57,7 +59,7 @@ export function startQrCropOverlay(itemTitle?: string): void {
       cursor: crosshair;
       user-select: none;
       -webkit-user-select: none;
-      background: rgba(15, 23, 42, 0.48);
+      background: rgba(16, 21, 27, 0.48);
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
     }
     .backdrop.dragging {
@@ -73,29 +75,48 @@ export function startQrCropOverlay(itemTitle?: string): void {
       gap: 10px;
       padding: 9px 14px;
       border-radius: 999px;
-      background: rgba(24, 24, 37, 0.96);
-      color: #cdd6f4;
-      border: 1px solid #45475a;
+      background: rgba(23, 30, 38, 0.96);
+      color: #e4eaf0;
+      border: 1px solid #374553;
       box-shadow: 0 12px 30px rgba(0, 0, 0, 0.45);
       font-size: 12.5px;
       font-weight: 500;
       z-index: 2;
       cursor: default;
-      max-width: 92vw;
+      /* With left: 50% the box may only use the right half of the page, so it
+         would wrap; max-content keeps it on one line up to the cap. */
+      width: max-content;
+      max-width: min(92vw, 640px);
+      box-sizing: border-box;
+      white-space: nowrap;
+    }
+    .toolbar > span {
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .toolbar > span:first-child {
+      flex-shrink: 0;
     }
     .toolbarAccent {
-      color: #89b4fa;
+      color: #5ec4cc;
       font-weight: 700;
+      flex: 0 1 auto;
+      min-width: 4em;
     }
     .toolbarHint {
-      color: #f9e2af;
+      color: #f0b35a;
       font-size: 11.5px;
-      margin-left: 4px;
+    }
+    .toolbarHint:empty {
+      display: none;
     }
     .cancelBtn {
-      border: 1px solid #45475a;
-      background: #313244;
-      color: #cdd6f4;
+      flex-shrink: 0;
+      white-space: nowrap;
+      border: 1px solid #374553;
+      background: #29333e;
+      color: #e4eaf0;
       border-radius: 999px;
       padding: 4px 10px;
       font-size: 11.5px;
@@ -103,19 +124,33 @@ export function startQrCropOverlay(itemTitle?: string): void {
       cursor: pointer;
     }
     .cancelBtn:hover {
-      background: #45475a;
+      background: #374553;
       color: #ffffff;
     }
     .selectionBox {
       position: fixed;
       display: none;
-      border: 2px solid #89b4fa;
+      border: 2px solid #5ec4cc;
       border-radius: 6px;
-      box-shadow: 0 0 0 99999px rgba(15, 23, 42, 0.52);
+      box-shadow: 0 0 0 99999px rgba(16, 21, 27, 0.52);
       pointer-events: none;
       box-sizing: border-box;
     }
+    @media (prefers-color-scheme: light) {
+      .toolbar {
+        background: rgba(255, 255, 255, 0.97);
+        color: #17212b;
+        border-color: #c9d1d9;
+        box-shadow: 0 12px 30px rgba(23, 33, 43, 0.18);
+      }
+      .toolbarAccent { color: #0d7480; }
+      .toolbarHint { color: #8f5400; }
+      .cancelBtn { background: #eef1f4; border-color: #c9d1d9; color: #17212b; }
+      .cancelBtn:hover { background: #e1e6eb; color: #17212b; }
+      .selectionBox { border-color: #0d7480; }
+    }
   `;
+  style.textContent = themedCss(style.textContent);
 
   const backdrop = document.createElement("div");
   backdrop.className = "backdrop";
@@ -124,7 +159,7 @@ export function startQrCropOverlay(itemTitle?: string): void {
   toolbar.className = "toolbar";
 
   const label = document.createElement("span");
-  label.textContent = "Drag selection box around 2FA QR code";
+  label.textContent = t("Drag selection box around 2FA QR code");
   toolbar.appendChild(label);
 
   if (itemTitle && itemTitle.trim()) {
@@ -141,7 +176,7 @@ export function startQrCropOverlay(itemTitle?: string): void {
   const cancelBtn = document.createElement("button");
   cancelBtn.type = "button";
   cancelBtn.className = "cancelBtn";
-  cancelBtn.textContent = "Cancel (Esc)";
+  cancelBtn.textContent = t("Cancel (Esc)");
   toolbar.appendChild(cancelBtn);
 
   const selectionBox = document.createElement("div");
@@ -250,7 +285,7 @@ export function startQrCropOverlay(itemTitle?: string): void {
     if (rect.width < 16 || rect.height < 16) {
       backdrop.classList.remove("dragging");
       selectionBox.style.display = "none";
-      hintSpan.textContent = "Selection too small, please drag a larger area";
+      hintSpan.textContent = t("Selection too small, please drag a larger area");
       return;
     }
 
@@ -310,14 +345,16 @@ export function showQrResultToast(params: QrCropResultToastParams): void {
   style.textContent = `
     .card {
       width: 340px;
-      background: #1e1e2e;
-      color: #cdd6f4;
-      border: 1px solid #313244;
+      background: #1b232c;
+      color: #e4eaf0;
+      border: 1px solid #29333e;
       border-radius: 12px;
       padding: 14px 16px;
       box-shadow: 0 14px 36px rgba(0, 0, 0, 0.52);
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
       font-size: 12.5px;
+      box-sizing: border-box;
+      max-width: calc(100vw - 32px);
     }
     .header {
       display: flex;
@@ -329,12 +366,14 @@ export function showQrResultToast(params: QrCropResultToastParams): void {
     .title {
       font-weight: 700;
       font-size: 13px;
-      color: ${params.ok ? "#a6e3a1" : params.isInfo ? "#89b4fa" : "#f38ba8"};
+      min-width: 0;
+      overflow-wrap: anywhere;
+      color: ${params.ok ? "#6fcf8e" : params.isInfo ? "#5ec4cc" : "#ff8a8f"};
     }
     .closeBtn {
       background: transparent;
       border: none;
-      color: #9399b2;
+      color: #97a5b3;
       font-size: 16px;
       line-height: 1;
       cursor: pointer;
@@ -344,7 +383,7 @@ export function showQrResultToast(params: QrCropResultToastParams): void {
       color: #ffffff;
     }
     .msg {
-      color: #bac2de;
+      color: #b8c3ce;
       line-height: 1.45;
       margin-bottom: ${params.code ? "10px" : "0"};
     }
@@ -353,8 +392,8 @@ export function showQrResultToast(params: QrCropResultToastParams): void {
       align-items: center;
       justify-content: space-between;
       gap: 8px;
-      background: #181825;
-      border: 1px solid #313244;
+      background: #171e26;
+      border: 1px solid #29333e;
       border-radius: 8px;
       padding: 8px 10px;
     }
@@ -363,34 +402,56 @@ export function showQrResultToast(params: QrCropResultToastParams): void {
       font-size: 18px;
       font-weight: 700;
       letter-spacing: 2px;
-      color: #a6e3a1;
+      color: #6fcf8e;
+      white-space: nowrap;
+      flex-shrink: 0;
     }
     .btnRow {
       display: flex;
       gap: 6px;
     }
     .btn {
-      border: 1px solid #45475a;
-      background: #313244;
-      color: #cdd6f4;
+      border: 1px solid #374553;
+      background: #29333e;
+      color: #e4eaf0;
       border-radius: 6px;
       padding: 5px 9px;
       font-size: 11.5px;
       font-weight: 600;
       cursor: pointer;
+      white-space: nowrap;
     }
     .btn:hover {
-      background: #45475a;
+      background: #374553;
     }
     .btnPrimary {
       border: none;
-      background: #89b4fa;
-      color: #11111b;
+      background: #5ec4cc;
+      color: #06181a;
     }
     .btnPrimary:hover {
-      background: #b4befe;
+      background: #82d6dc;
+    }
+    @media (prefers-color-scheme: light) {
+      .card {
+        background: #ffffff;
+        color: #17212b;
+        border-color: #c9d1d9;
+        box-shadow: 0 14px 36px rgba(23, 33, 43, 0.18);
+      }
+      .title { color: ${params.ok ? "#1b7a3d" : params.isInfo ? "#0d7480" : "#b42335"}; }
+      .closeBtn { color: #526070; }
+      .closeBtn:hover { color: #17212b; }
+      .msg { color: #526070; }
+      .codeRow { background: #f5f7f9; border-color: #e1e6eb; }
+      .codeVal { color: #1b7a3d; }
+      .btn { background: #eef1f4; border-color: #c9d1d9; color: #17212b; }
+      .btn:hover { background: #e1e6eb; }
+      .btnPrimary { background: #0d7480; color: #ffffff; }
+      .btnPrimary:hover { background: #0b646e; }
     }
   `;
+  style.textContent = themedCss(style.textContent);
 
   const card = document.createElement("div");
   card.className = "card";
@@ -419,10 +480,8 @@ export function showQrResultToast(params: QrCropResultToastParams): void {
 
   const cleanCode = (params.code || "").trim();
   if (cleanCode) {
-    if (navigator.clipboard?.writeText) {
-      void navigator.clipboard.writeText(cleanCode).catch(() => {});
-    }
-
+    // Copied only when the user presses Copy: overwriting their clipboard
+    // unasked would be surprising (the code also expires within 30 s).
     const codeRow = document.createElement("div");
     codeRow.className = "codeRow";
 
@@ -437,12 +496,12 @@ export function showQrResultToast(params: QrCropResultToastParams): void {
     const copyBtn = document.createElement("button");
     copyBtn.type = "button";
     copyBtn.className = "btn";
-    copyBtn.textContent = "Copy";
+    copyBtn.textContent = t("Copy");
     copyBtn.addEventListener("click", () => {
       if (navigator.clipboard?.writeText) {
         void navigator.clipboard.writeText(cleanCode).then(
           () => {
-            copyBtn.textContent = "Copied";
+            copyBtn.textContent = t("Copied");
           },
           () => {},
         );
@@ -452,12 +511,12 @@ export function showQrResultToast(params: QrCropResultToastParams): void {
     const fillBtn = document.createElement("button");
     fillBtn.type = "button";
     fillBtn.className = "btn btnPrimary";
-    fillBtn.textContent = "Fill Code";
+    fillBtn.textContent = t("Fill Code");
     fillBtn.addEventListener("click", () => {
       const filled = autofillCredentialsOnPage({ totpCode: cleanCode });
       msgEl.textContent = filled
-        ? "Filled 2FA code into verification field on page."
-        : "No 2FA input field detected on page; code is ready in Clipboard.";
+        ? t("Filled 2FA code into verification field on page.")
+        : t("No 2FA input field detected on page; code is ready to copy.");
     });
 
     btnRow.appendChild(copyBtn);

@@ -8,6 +8,8 @@ pub fn print_help() {
     println!();
     println!("USAGE:");
     println!("  svm-cli [--data-dir <DIR>] [--password <PW>] <COMMAND> [ARGS...]");
+    println!("  The master password is --password before the command (or --master-password,");
+    println!("  or SVM_MASTER_PASSWORD). After `item add`/`item edit`, --password is the item's.");
     println!();
     println!("COMMANDS:");
     println!("  status                                  Show vault configuration & lock status");
@@ -17,8 +19,14 @@ pub fn print_help() {
     println!("  vault delete <VAULT_ID>                 Delete a non-default vault profile");
     println!("  vault default <VAULT_ID>                Set the active default vault");
     println!("  item list [--category <CAT>] [--search <Q>]   List vault items");
-    println!("  item get <ITEM_ID> [--reveal]           Inspect a vault item by ID");
+    println!("  item get <ITEM_ID> [--reveal]           Inspect an item (secrets masked unless --reveal)");
     println!("  item add --title <T> [--username <U>] [--password <P>] [--url <URL>] [--totp <S>]");
+    println!("           [--notes <N>] [--category <CAT>] [--vault <VAULT>]");
+    println!("  item edit <ITEM_ID> [--title <T>] [--username <U>] [--password <P>] [--url <URL>]");
+    println!("           [--totp <S>] [--notes <N>] [--category <CAT>] [--favorite|--unfavorite]");
+    println!(
+        "  item move <ITEM_ID> <VAULT>              Move an item to another vault (ID or name)"
+    );
     println!("  item trash <ITEM_ID>                    Move an item to trash");
     println!("  item restore <ITEM_ID>                  Restore an item from trash");
     println!("  item purge <ITEM_ID|__all_trash__>      Permanently delete item(s)");
@@ -26,8 +34,14 @@ pub fn print_help() {
     println!("  password generate [--length <N>] [--no-symbols]     Generate a strong password");
     println!("  password strength <PASSWORD>            Evaluate password entropy & score");
     println!("  ssh keygen [--comment <COMMENT>]        Generate an OpenSSH Ed25519 keypair");
+    println!("  identity                                Show this vault's post-quantum public key");
     println!("  export --format <svm|json|csv> --output <FILE> [--key <BACKUP_PW>]");
+    println!("  export --recipient <svmpq1:KEY|@FILE> --output <FILE>");
+    println!("                                          Seal a backup for another vault (X25519+ML-KEM-768)");
     println!("  import --format <svm|json|1pux|xml|csv> --input <FILE> [--key <BACKUP_PW>]");
+    println!(
+        "                                          Sealed backups open with this vault's own key"
+    );
     println!("  version                                 Print CLI version");
     println!("  help                                    Print this help message");
 }
@@ -63,6 +77,18 @@ pub fn parse_format_str(fmt: &str) -> TransferFormat {
 
 /// Tách danh sách các đối số vị trí (positional arguments) bằng cách bỏ qua các cờ toàn cục.
 pub fn extract_positionals(args: &[String]) -> Vec<String> {
+    positional_indices(args)
+        .into_iter()
+        .map(|i| args[i].clone())
+        .collect()
+}
+
+/// Index in `args` of the command word (the first positional), if any.
+pub fn command_index(args: &[String]) -> Option<usize> {
+    positional_indices(args).first().copied()
+}
+
+fn positional_indices(args: &[String]) -> Vec<usize> {
     let mut positionals = Vec::new();
     let mut skip_next = false;
     for (idx, arg) in args.iter().enumerate() {
@@ -77,6 +103,9 @@ pub fn extract_positionals(args: &[String]) -> Vec<String> {
             arg.as_str(),
             "--data-dir"
                 | "--password"
+                | "--master-password"
+                | "--vault"
+                | "--notes"
                 | "--name"
                 | "--category"
                 | "--search"
@@ -93,6 +122,7 @@ pub fn extract_positionals(args: &[String]) -> Vec<String> {
                 | "--output"
                 | "--input"
                 | "--key"
+                | "--recipient"
         ) {
             skip_next = true;
             continue;
@@ -100,7 +130,7 @@ pub fn extract_positionals(args: &[String]) -> Vec<String> {
         if arg.starts_with("--") {
             continue;
         }
-        positionals.push(arg.clone());
+        positionals.push(idx);
     }
     positionals
 }

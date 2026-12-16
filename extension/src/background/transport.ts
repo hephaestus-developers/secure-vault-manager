@@ -3,72 +3,74 @@
  * @brief Bộ điều phối giao vận hợp nhất qua Native Messaging và bộ đệm trạng thái ngoại tuyến.
  */
 
-import { BridgeRequest, BridgeResponse, CredentialSummary } from "../services/protocol";
+import { BridgeRequest, BridgeResponse, extensionVersion } from "../services/protocol";
+import { rememberPrefsFromStatus } from "../services/prefs";
 import { NativeMessagingClient } from "./native_client";
 
+/**
+ * Sends requests to the desktop app over native messaging. The extension keeps
+ * no copy of vault state: when the app cannot be reached, requests get an
+ * offline answer instead.
+ */
 export class BridgeTransport {
   private readonly nativeClient = new NativeMessagingClient();
-  private cachedItems: CredentialSummary[] = [];
-  private unlocked = false;
 
   public async dispatch<TPayload = Record<string, unknown>>(
     request: BridgeRequest<any>,
   ): Promise<BridgeResponse<TPayload>> {
     const nativeResp = await this.nativeClient.send<TPayload>(request);
     if (nativeResp) {
-      if (request.action === "get_vault_status" && nativeResp.ok && nativeResp.payload) {
-        this.unlocked = Boolean((nativeResp.payload as any).unlocked);
+      if ((request.action === "get_vault_status" || request.action === "ping") && nativeResp.ok) {
+        // The app reports its language and theme here; the extension follows.
+        void rememberPrefsFromStatus(nativeResp.payload);
       }
       return nativeResp;
     }
-
-    return this.handleOfflineFallback(request) as BridgeResponse<TPayload>;
+    return offlineResponse(request) as BridgeResponse<TPayload>;
   }
+}
 
-  private handleOfflineFallback(request: BridgeRequest<any>): BridgeResponse<any> {
-    this.unlocked = false;
-    this.cachedItems = [];
+/** The answer when the desktop app is not running or does not respond. */
+function offlineResponse(request: BridgeRequest<any>): BridgeResponse<any> {
+  switch (request.action) {
+    case "ping":
+    case "get_vault_status":
+      return {
+        requestId: request.requestId,
+        type: "vault_status",
+        ok: true,
+        payload: {
+          unlocked: false,
+          desktopRunning: false,
+          configured: false,
+          version: extensionVersion(),
+          bridgeListening: false,
+        },
+      };
 
-    switch (request.action) {
-      case "ping":
-      case "get_vault_status":
-        return {
-          requestId: request.requestId,
-          type: "vault_status",
-          ok: true,
-          payload: {
-            unlocked: false,
-            desktopRunning: false,
-            configured: false,
-            version: "2026.11.0",
-            bridgeListening: false,
-          },
-        };
+    case "get_credentials":
+    case "fill_credential":
+    case "save_credential":
+    case "get_totp":
+      return {
+        requestId: request.requestId,
+        type: "error",
+        ok: false,
+        error: {
+          code: "VAULT_LOCKED",
+          message: "Vault is locked or Desktop App is not connected.",
+        },
+      };
 
-      case "get_credentials":
-      case "fill_credential":
-      case "save_credential":
-      case "get_totp":
-        return {
-          requestId: request.requestId,
-          type: "error",
-          ok: false,
-          error: {
-            code: "VAULT_LOCKED",
-            message: "Vault is locked or Desktop App is not connected.",
-          },
-        };
-
-      default:
-        return {
-          requestId: request.requestId,
-          type: "error",
-          ok: false,
-          error: {
-            code: "DESKTOP_DISCONNECTED",
-            message: "Desktop App is not running or not responding.",
-          },
-        };
-    }
+    default:
+      return {
+        requestId: request.requestId,
+        type: "error",
+        ok: false,
+        error: {
+          code: "DESKTOP_DISCONNECTED",
+          message: "Desktop App is not running or not responding.",
+        },
+      };
   }
 }

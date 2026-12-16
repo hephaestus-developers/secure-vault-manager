@@ -14,6 +14,7 @@ import {
   createShieldAlertIcon,
   createSpinnerIcon,
 } from "./icons";
+import { t } from "../../services/i18n";
 
 export interface LockViewProps {
   desktopRunning?: boolean;
@@ -54,14 +55,15 @@ export function createLockView(props: LockViewProps): HTMLElement {
     heading.className = "stateTitle";
     heading.style.cssText =
       "font-size: 16px; font-weight: 700; color: var(--text-primary); letter-spacing: -0.2px;";
-    heading.textContent = "Desktop App is not running";
+    heading.textContent = t("Desktop App is not running");
 
     const desc = document.createElement("div");
     desc.className = "stateDesc";
     desc.style.cssText =
       "max-width: 270px; line-height: 1.55; font-size: 12.5px; color: var(--text-secondary);";
-    desc.textContent =
-      "Please launch the Secure Vault Manager desktop application to connect and unlock your vault.";
+    desc.textContent = t(
+      "Please launch the Secure Vault Manager desktop application to connect and unlock your vault.",
+    );
 
     const actions = document.createElement("div");
     actions.style.cssText =
@@ -72,11 +74,11 @@ export function createLockView(props: LockViewProps): HTMLElement {
     launchBtn.className = "primaryBtn";
     launchBtn.style.cssText =
       "width: 100%; height: 38px; font-size: 13px; font-weight: 700; border-radius: 8px; display: flex; align-items: center; justify-content: center; gap: 8px; cursor: pointer;";
-    setButtonLabel(launchBtn, createDesktopIcon(15), "Open Secure Vault Manager");
+    setButtonLabel(launchBtn, createDesktopIcon(15), t("Open Secure Vault Manager"));
 
     launchBtn.addEventListener("click", async () => {
       launchBtn.disabled = true;
-      setButtonLabel(launchBtn, createSpinnerIcon(14), "Launching...");
+      setButtonLabel(launchBtn, createSpinnerIcon(14), t("Launching..."));
       try {
         await sendExtensionBridgeMessage("launch_desktop");
       } catch {
@@ -87,7 +89,7 @@ export function createLockView(props: LockViewProps): HTMLElement {
           props.onRefresh();
         }
         launchBtn.disabled = false;
-        setButtonLabel(launchBtn, createDesktopIcon(15), "Open Secure Vault Manager");
+        setButtonLabel(launchBtn, createDesktopIcon(15), t("Open Secure Vault Manager"));
       }, 1500);
     });
 
@@ -96,24 +98,24 @@ export function createLockView(props: LockViewProps): HTMLElement {
     refreshBtn.className = "secondaryBtn";
     refreshBtn.style.cssText =
       "width: 100%; height: 34px; font-size: 12px; font-weight: 600; border-radius: 8px; display: flex; align-items: center; justify-content: center; gap: 6px; cursor: pointer; background: var(--bg-surface1, rgba(255, 255, 255, 0.06)); border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.12)); color: var(--text-primary);";
-    setButtonLabel(refreshBtn, createRefreshIcon(13), "Check Connection");
+    setButtonLabel(refreshBtn, createRefreshIcon(13), t("Check Connection"));
 
     refreshBtn.addEventListener("click", () => {
       refreshBtn.disabled = true;
-      setButtonLabel(refreshBtn, createSpinnerIcon(13), "Checking...");
+      setButtonLabel(refreshBtn, createSpinnerIcon(13), t("Checking..."));
       if (props.onRefresh) {
         props.onRefresh();
       }
       setTimeout(() => {
         refreshBtn.disabled = false;
-        setButtonLabel(refreshBtn, createRefreshIcon(13), "Check Connection");
+        setButtonLabel(refreshBtn, createRefreshIcon(13), t("Check Connection"));
       }, 900);
     });
 
     const hint = document.createElement("div");
     hint.style.cssText =
       "font-size: 11px; color: var(--text-muted); text-align: center; margin-top: 2px;";
-    hint.textContent = "The extension will automatically sync when the app starts";
+    hint.textContent = t("The extension will automatically sync when the app starts");
 
     actions.appendChild(launchBtn);
     actions.appendChild(refreshBtn);
@@ -139,14 +141,15 @@ export function createLockView(props: LockViewProps): HTMLElement {
     heading.className = "stateTitle";
     heading.style.cssText =
       "font-size: 16px; font-weight: 700; color: var(--text-primary); letter-spacing: -0.2px;";
-    heading.textContent = "Vault Not Set Up";
+    heading.textContent = t("Vault Not Set Up");
 
     const desc = document.createElement("div");
     desc.className = "stateDesc";
     desc.style.cssText =
       "max-width: 270px; line-height: 1.55; font-size: 12.5px; color: var(--text-secondary);";
-    desc.textContent =
-      "Please complete vault setup and create your Master Password in the Desktop App to use the extension.";
+    desc.textContent = t(
+      "Please complete vault setup and create your Master Password in the Desktop App to use the extension.",
+    );
 
     const actions = document.createElement("div");
     actions.style.cssText =
@@ -157,7 +160,7 @@ export function createLockView(props: LockViewProps): HTMLElement {
     refreshBtn.className = "primaryBtn";
     refreshBtn.style.cssText =
       "width: 100%; height: 40px; font-size: 13px; font-weight: 700; border-radius: 8px; display: flex; align-items: center; justify-content: center; gap: 8px; cursor: pointer;";
-    setButtonLabel(refreshBtn, createRefreshIcon(15), "Check Status");
+    setButtonLabel(refreshBtn, createRefreshIcon(15), t("Check Status"));
 
     refreshBtn.addEventListener("click", () => {
       if (props.onRefresh) {
@@ -168,7 +171,7 @@ export function createLockView(props: LockViewProps): HTMLElement {
     const hint = document.createElement("div");
     hint.style.cssText =
       "font-size: 11px; color: var(--text-muted); text-align: center; margin-top: 2px;";
-    hint.textContent = "The extension will automatically update once setup is complete";
+    hint.textContent = t("The extension will automatically update once setup is complete");
 
     actions.appendChild(refreshBtn);
     actions.appendChild(hint);
@@ -193,13 +196,13 @@ export function createLockView(props: LockViewProps): HTMLElement {
   heading.className = "stateTitle";
   heading.style.cssText =
     "font-size: 16px; font-weight: 700; color: var(--text-primary); letter-spacing: -0.2px;";
-  heading.textContent = "Vault is Locked";
+  heading.textContent = t("Vault is Locked");
 
   const desc = document.createElement("div");
   desc.className = "stateDesc";
   desc.style.cssText =
     "max-width: 270px; line-height: 1.55; font-size: 12.5px; color: var(--text-secondary);";
-  desc.textContent = "Enter your Master Password to unlock your credentials.";
+  desc.textContent = t("Enter your Master Password to unlock your credentials.");
 
   // Khung nhập Password
   const inputContainer = document.createElement("div");
@@ -209,14 +212,14 @@ export function createLockView(props: LockViewProps): HTMLElement {
   const input = document.createElement("input");
   input.type = "password";
   input.className = "inputField";
-  input.placeholder = "Enter Master Password...";
+  input.placeholder = t("Enter Master Password...");
   input.style.cssText =
     "width: 100%; padding-right: 36px; padding-left: 12px; height: 38px; font-size: 13px; border-radius: 8px; background-color: var(--bg-mantle); color: var(--text-primary); border: 1px solid var(--border-subtle); outline: none;";
   input.autocomplete = "current-password";
 
   input.addEventListener("focus", () => {
     input.style.borderColor = "var(--accent-primary)";
-    input.style.boxShadow = "0 0 0 2px rgba(137, 180, 250, 0.25)";
+    input.style.boxShadow = "0 0 0 2px var(--ring-focus)";
   });
   input.addEventListener("blur", () => {
     input.style.borderColor = "var(--border-subtle)";
@@ -260,7 +263,7 @@ export function createLockView(props: LockViewProps): HTMLElement {
   unlockBtn.className = "primaryBtn";
   unlockBtn.style.cssText =
     "height: 38px; font-size: 13px; font-weight: 700; border-radius: 8px; cursor: pointer;";
-  unlockBtn.textContent = "Unlock";
+  unlockBtn.textContent = t("Unlock");
   unlockBtn.disabled = !input.value.trim();
 
   input.addEventListener("input", () => {
@@ -273,21 +276,21 @@ export function createLockView(props: LockViewProps): HTMLElement {
   const handleUnlock = async () => {
     const pw = input.value;
     if (!pw) {
-      errorLabel.textContent = "Please enter your Master Password";
+      errorLabel.textContent = t("Please enter your Master Password");
       errorLabel.style.display = "block";
       input.focus();
       return;
     }
 
     unlockBtn.disabled = true;
-    unlockBtn.textContent = "Unlocking...";
+    unlockBtn.textContent = t("Unlocking...");
     errorLabel.style.display = "none";
 
     const ok = await props.onUnlockPassword(pw);
     if (!ok) {
       unlockBtn.disabled = !input.value.trim();
-      unlockBtn.textContent = "Unlock";
-      errorLabel.textContent = "Incorrect Master Password";
+      unlockBtn.textContent = t("Unlock");
+      errorLabel.textContent = t("Incorrect Master Password");
       errorLabel.style.display = "block";
       input.select();
       input.focus();
@@ -312,14 +315,14 @@ export function createLockView(props: LockViewProps): HTMLElement {
     bioBtn.className = "iconBtn";
     bioBtn.style.cssText =
       "width: 100%; height: 36px; padding: 0 12px; gap: 8px; justify-content: center; font-size: 12px; font-weight: 600; border-radius: 8px; cursor: pointer;";
-    setButtonLabel(bioBtn, createFingerprintIcon(16), "Unlock with Biometrics");
+    setButtonLabel(bioBtn, createFingerprintIcon(16), t("Unlock with Biometrics"));
 
     bioBtn.addEventListener("click", async () => {
       bioBtn.disabled = true;
       const ok = await props.onUnlockBiometric();
       bioBtn.disabled = false;
       if (!ok) {
-        errorLabel.textContent = "Biometric authentication failed or was cancelled";
+        errorLabel.textContent = t("Biometric authentication failed or was cancelled");
         errorLabel.style.display = "block";
       }
     });
@@ -329,10 +332,11 @@ export function createLockView(props: LockViewProps): HTMLElement {
   const forgotHint = document.createElement("div");
   forgotHint.style.cssText =
     "font-size: 11.5px; color: var(--text-muted); text-align: center; margin-top: 6px; cursor: pointer; text-decoration: underline;";
-  forgotHint.textContent = "Forgot password or lost recovery key?";
+  forgotHint.textContent = t("Forgot password or lost recovery key?");
   forgotHint.addEventListener("click", () => {
-    errorLabel.textContent =
-      "Please open Secure Vault Manager on your desktop to recover or reset your vault.";
+    errorLabel.textContent = t(
+      "Please open Secure Vault Manager on your desktop to recover or reset your vault.",
+    );
     errorLabel.style.display = "block";
     errorLabel.style.color = "var(--accent-primary)";
   });

@@ -178,23 +178,6 @@ impl Default for VaultItem {
 }
 
 impl VaultItem {
-    /// Khởi tạo nhanh một mục thuộc danh mục `Category::Login`.
-    pub fn new_login(
-        title: impl Into<String>,
-        username: impl Into<String>,
-        password: impl Into<String>,
-        website_url: impl Into<String>,
-    ) -> Self {
-        Self {
-            title: title.into(),
-            category: Category::Login,
-            username: username.into(),
-            password: password.into(),
-            website_url: website_url.into(),
-            ..Default::default()
-        }
-    }
-
     /// Chuyển đổi `VaultItem` sang đối tượng `JsonValue`.
     pub fn to_json(&self) -> JsonValue {
         let mut obj = JsonValue::new_object();
@@ -204,10 +187,6 @@ impl VaultItem {
         obj.insert(
             "category",
             JsonValue::String(self.category.as_str().to_string()),
-        );
-        obj.insert(
-            "categoryIndex",
-            JsonValue::Number(self.category.to_index() as f64),
         );
         obj.insert("username", JsonValue::String(self.username.clone()));
         obj.insert("password", JsonValue::String(self.password.clone()));
@@ -276,7 +255,7 @@ impl VaultItem {
         obj
     }
 
-    /// Chuyển đổi `VaultItem` sang JSON tóm tắt dùng cho danh sách (`svm_items_list`),
+    /// Chuyển đổi `VaultItem` sang JSON tóm tắt dùng cho danh sách (`list_items`),
     /// ẩn toàn bộ trường nhạy cảm (`password`, `totpSecret`, `cardNumber`, `cardCvv`, `notes`, `customFields`).
     pub fn to_summary_json(&self) -> JsonValue {
         let mut obj = JsonValue::new_object();
@@ -286,10 +265,6 @@ impl VaultItem {
         obj.insert(
             "category",
             JsonValue::String(self.category.as_str().to_string()),
-        );
-        obj.insert(
-            "categoryIndex",
-            JsonValue::Number(self.category.to_index() as f64),
         );
         obj.insert("username", JsonValue::String(self.username.clone()));
         obj.insert("websiteUrl", JsonValue::String(self.website_url.clone()));
@@ -358,6 +333,7 @@ impl VaultItem {
         let category = if let Some(cat_str) = val.get("category").and_then(|v| v.as_str()) {
             Category::parse_str(cat_str)
         } else if let Some(cat_idx) = val
+            // Numeric index written by older versions.
             .get("categoryIndex")
             .or_else(|| val.get("category"))
             .and_then(|v| v.as_i64())

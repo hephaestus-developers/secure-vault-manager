@@ -11,8 +11,9 @@ import {
   createCopyIcon,
   createRefreshIcon,
 } from "../components/icons";
-import { copyText, showToast } from "../components/toast";
+import { copySecret, showToast } from "../components/toast";
 import { popupStore } from "../state";
+import { t } from "../../services/i18n";
 
 export async function generateNewPassword(): Promise<void> {
   const state = popupStore.getState();
@@ -32,7 +33,7 @@ export async function generateNewPassword(): Promise<void> {
     });
     updateGeneratorCardDom();
   } else {
-    showToast(resp.error?.message || "Failed to generate password");
+    showToast(resp.error?.message || t("Failed to generate password"));
   }
 }
 
@@ -47,11 +48,11 @@ export function buildGeneratorCardElement(onClose: () => void): HTMLElement {
   const header = document.createElement("div");
   header.className = "genHeader";
   const titleSpan = document.createElement("span");
-  titleSpan.textContent = "Password Generator";
+  titleSpan.textContent = t("Password Generator");
   const closeBtn = document.createElement("button");
   closeBtn.type = "button";
   closeBtn.className = "iconBtn";
-  closeBtn.title = "Close";
+  closeBtn.title = t("Close");
   closeBtn.appendChild(createCloseIcon(12));
   closeBtn.addEventListener("click", () => {
     if (activeGeneratorCloseHandler) {
@@ -66,7 +67,7 @@ export function buildGeneratorCardElement(onClose: () => void): HTMLElement {
 
   const pwdBox = document.createElement("div");
   pwdBox.className = "genPwdBox";
-  pwdBox.textContent = state.generatedPassword || "Generating password...";
+  pwdBox.textContent = state.generatedPassword || t("Generating password...");
   card.appendChild(pwdBox);
 
   const metaRow = document.createElement("div");
@@ -78,7 +79,8 @@ export function buildGeneratorCardElement(onClose: () => void): HTMLElement {
   fill.style.width = `${Math.min(100, Math.max(0, state.generatedPercent))}%`;
   bar.appendChild(fill);
   const feedback = document.createElement("span");
-  feedback.textContent = state.generatedFeedback || `${state.genLength} characters`;
+  feedback.textContent =
+    state.generatedFeedback || t("{count} characters", { count: state.genLength });
   metaRow.appendChild(bar);
   metaRow.appendChild(feedback);
   card.appendChild(metaRow);
@@ -86,7 +88,7 @@ export function buildGeneratorCardElement(onClose: () => void): HTMLElement {
   const lenRow = document.createElement("div");
   lenRow.className = "genControlsRow";
   const lenLabel = document.createElement("span");
-  lenLabel.textContent = `Length: ${state.genLength}`;
+  lenLabel.textContent = t("Length: {count}", { count: state.genLength });
   const lenSlider = document.createElement("input");
   lenSlider.type = "range";
   lenSlider.min = "8";
@@ -95,7 +97,7 @@ export function buildGeneratorCardElement(onClose: () => void): HTMLElement {
   lenSlider.addEventListener("input", () => {
     const val = Number.parseInt(lenSlider.value, 10) || 16;
     popupStore.setState({ genLength: val });
-    lenLabel.textContent = `Length: ${val}`;
+    lenLabel.textContent = t("Length: {count}", { count: val });
   });
   lenSlider.addEventListener("change", () => {
     void generateNewPassword();
@@ -139,7 +141,7 @@ export function buildGeneratorCardElement(onClose: () => void): HTMLElement {
   regenBtn.style.alignItems = "center";
   regenBtn.style.gap = "6px";
   regenBtn.appendChild(createRefreshIcon(13));
-  regenBtn.appendChild(document.createTextNode("Regenerate"));
+  regenBtn.appendChild(document.createTextNode(t("Regenerate")));
   regenBtn.addEventListener("click", () => void generateNewPassword());
 
   const copyBtn = document.createElement("button");
@@ -149,9 +151,9 @@ export function buildGeneratorCardElement(onClose: () => void): HTMLElement {
   copyBtn.style.alignItems = "center";
   copyBtn.style.gap = "6px";
   copyBtn.appendChild(createCopyIcon(13));
-  copyBtn.appendChild(document.createTextNode("Copy"));
+  copyBtn.appendChild(document.createTextNode(t("Copy")));
   copyBtn.addEventListener("click", () => {
-    void copyText(popupStore.getState().generatedPassword, "Generated password");
+    void copySecret({ text: popupStore.getState().generatedPassword }, t("Generated password"));
   });
 
   const fillBtn = document.createElement("button");
@@ -161,7 +163,7 @@ export function buildGeneratorCardElement(onClose: () => void): HTMLElement {
   fillBtn.style.alignItems = "center";
   fillBtn.style.gap = "6px";
   fillBtn.appendChild(createAutofillArrowIcon(13));
-  fillBtn.appendChild(document.createTextNode("Fill into Page"));
+  fillBtn.appendChild(document.createTextNode(t("Fill into Page")));
   fillBtn.addEventListener("click", () => {
     const currentPwd = popupStore.getState().generatedPassword;
     if (!currentPwd) return;
@@ -180,7 +182,7 @@ export function buildGeneratorCardElement(onClose: () => void): HTMLElement {
         },
       );
     }
-    showToast("Filled new password into page");
+    showToast(t("Filled new password into page"));
   });
 
   actions.appendChild(regenBtn);

@@ -3,6 +3,9 @@
 use ring::aead::{Aad, LessSafeKey, Nonce, UnboundKey, CHACHA20_POLY1305};
 use svm_domain::DomainError;
 
+/// ID thuật toán AEAD trên đĩa: ChaCha20-Poly1305 (RFC 8439), khóa 256-bit, nonce 96-bit.
+pub const AEAD_ID_CHACHA20_POLY1305: u8 = 1;
+
 fn aead_key(key: &[u8; 32]) -> LessSafeKey {
     // Khóa luôn dài đúng 32 byte nên `UnboundKey::new` không thể thất bại.
     LessSafeKey::new(UnboundKey::new(&CHACHA20_POLY1305, key).expect("32-byte ChaCha20 key"))

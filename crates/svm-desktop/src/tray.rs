@@ -1,4 +1,4 @@
-//! System tray icon with the Qt build's menu: open, lock/unlock, toggle
+//! System tray icon with a menu: open, lock/unlock, toggle
 //! theme, quit. Linux uses StatusNotifierItem (ksni); other platforms have
 //! no tray yet, so closing the window quits there.
 

@@ -15,6 +15,7 @@ import {
   createShieldIcon,
 } from "./icons";
 import { createShadowContainer } from "./shadow-container";
+import { t } from "../../services/i18n";
 
 const IGNORED_DOMAINS_KEY = "svm_ignored_domains";
 
@@ -82,9 +83,9 @@ const SAVE_PROMPT_CSS = `
     right: 16px;
     z-index: 2147483647;
     width: 360px;
-    background: #181825;
-    color: #cdd6f4;
-    border: 1px solid #313244;
+    background: #171e26;
+    color: #e4eaf0;
+    border: 1px solid #29333e;
     border-radius: 14px;
     padding: 16px 18px;
     box-shadow: 0 16px 40px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(255, 255, 255, 0.05);
@@ -98,7 +99,7 @@ const SAVE_PROMPT_CSS = `
     font-weight: 700;
     font-size: 14px;
     margin-bottom: 12px;
-    color: #89b4fa;
+    color: #5ec4cc;
   }
   .svm-header-brand {
     display: flex;
@@ -119,7 +120,7 @@ const SAVE_PROMPT_CSS = `
   .svm-label {
     font-size: 11.5px;
     font-weight: 600;
-    color: #a6adc8;
+    color: #97a5b3;
   }
   .svm-input-wrapper {
     position: relative;
@@ -134,7 +135,7 @@ const SAVE_PROMPT_CSS = `
     right: 8px;
     background: transparent;
     border: none;
-    color: #6c7086;
+    color: #8593a1;
     cursor: pointer;
     padding: 4px;
     display: flex;
@@ -142,10 +143,10 @@ const SAVE_PROMPT_CSS = `
     justify-content: center;
   }
   .svm-toggle-eye:hover {
-    color: #cdd6f4;
+    color: #e4eaf0;
   }
   .svm-sub {
-    color: #6c7086;
+    color: #8593a1;
     font-size: 11px;
     margin-top: 2px;
     overflow: hidden;
@@ -153,8 +154,8 @@ const SAVE_PROMPT_CSS = `
     white-space: nowrap;
   }
   .svm-unlock-box {
-    background: rgba(30, 30, 46, 0.9);
-    border: 1px solid #45475a;
+    background: rgba(27, 35, 44, 0.9);
+    border: 1px solid #374553;
     border-radius: 9px;
     padding: 10px 12px;
     margin-top: 4px;
@@ -169,17 +170,17 @@ const SAVE_PROMPT_CSS = `
     gap: 6px;
     font-size: 12px;
     font-weight: 600;
-    color: #f9e2af;
+    color: #f0b35a;
   }
   .svm-unlock-desc {
     font-size: 11.5px;
-    color: #a6adc8;
+    color: #97a5b3;
     line-height: 1.4;
   }
   .svm-toggle-pwd-link {
     background: transparent;
     border: none;
-    color: #89b4fa;
+    color: #5ec4cc;
     font-size: 11.5px;
     cursor: pointer;
     padding: 0;
@@ -187,36 +188,63 @@ const SAVE_PROMPT_CSS = `
     text-decoration: underline;
   }
   .svm-toggle-pwd-link:hover {
-    color: #b4befe;
+    color: #82d6dc;
   }
   .svm-error-text {
-    color: #f38ba8;
+    color: #ff8a8f;
     font-size: 11.5px;
     margin-top: 2px;
     display: none;
   }
   .svm-actions {
     display: flex;
-    align-items: center;
-    justify-content: flex-end;
+    flex-direction: column;
     gap: 8px;
-    margin-top: 6px;
+    margin-top: 4px;
+  }
+  /* Side by side when both labels fit, otherwise one full-width row each. */
+  .svm-actions-main {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .svm-actions-main > .svm-btn {
+    flex: 1 1 auto;
+    min-height: 34px;
+    max-width: 100%;
+  }
+  .svm-actions-sub {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .svm-actions-sub .svm-dismiss {
+    flex-shrink: 0;
+    padding: 5px 10px;
+    background: transparent;
+    border-color: transparent;
+    color: #97a5b3;
+  }
+  .svm-actions-sub .svm-dismiss:hover {
+    background: rgba(255, 255, 255, 0.06);
+    color: #e4eaf0;
   }
   .svm-dismiss {
-    background: #313244;
-    color: #cdd6f4;
-    border: 1px solid #45475a;
+    background: #29333e;
+    color: #e4eaf0;
+    border: 1px solid #374553;
   }
   .svm-dismiss:hover {
-    background: #45475a;
+    background: #374553;
   }
   .svm-save {
-    background: #60a5fa;
-    color: #05060f;
+    background: #5ec4cc;
+    color: #06181a;
     transition: opacity 0.15s ease, background 0.15s ease, filter 0.15s ease;
   }
   .svm-save:hover:not(:disabled) {
-    background: #93c5fd;
+    background: #82d6dc;
   }
   .svm-save:disabled {
     opacity: 0.45;
@@ -224,24 +252,26 @@ const SAVE_PROMPT_CSS = `
     cursor: not-allowed;
   }
   .svm-badge-offline {
-    background: rgba(159, 159, 169, 0.15);
-    color: #9f9fa9;
-    border: 1px solid rgba(159, 159, 169, 0.30);
+    background: rgba(151, 165, 179, 0.15);
+    color: #97a5b3;
+    border: 1px solid rgba(151, 165, 179, 0.30);
   }
   .svm-never-btn {
     background: transparent;
     border: none;
-    color: #8b93a7;
+    color: #97a5b3;
     font-size: 11px;
     font-weight: 500;
     cursor: pointer;
     padding: 4px 2px;
-    margin-right: auto;
+    min-width: 0;
+    text-align: left;
+    line-height: 1.3;
     text-decoration: underline;
     text-underline-offset: 2px;
   }
   .svm-never-btn:hover {
-    color: #e9edf5;
+    color: #e4eaf0;
   }
   .svm-toast {
     position: fixed;
@@ -249,9 +279,9 @@ const SAVE_PROMPT_CSS = `
     right: 16px;
     z-index: 2147483647;
     width: 340px;
-    background: #171a26;
-    color: #e9edf5;
-    border: 1px solid rgba(160, 180, 220, 0.18);
+    background: #171e26;
+    color: #e4eaf0;
+    border: 1px solid rgba(151, 165, 179, 0.18);
     border-radius: 12px;
     padding: 12px 14px;
     box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
@@ -276,43 +306,56 @@ const SAVE_PROMPT_CSS = `
     width: 28px;
     height: 28px;
     border-radius: 8px;
-    background: rgba(96, 165, 250, 0.14);
-    color: #60a5fa;
+    background: rgba(94, 196, 204, 0.14);
+    color: #5ec4cc;
     display: flex;
     align-items: center;
     justify-content: center;
     flex-shrink: 0;
   }
+  .svm-toast-info > div:last-child {
+    min-width: 0;
+  }
   .svm-toast-title {
     font-size: 12.5px;
     font-weight: 700;
-    color: #e9edf5;
+    color: #e4eaf0;
     line-height: 1.3;
   }
   .svm-toast-sub {
     font-size: 11.5px;
-    color: #8b93a7;
+    color: #97a5b3;
     line-height: 1.35;
     margin-top: 2px;
-    overflow: hidden;
-    text-overflow: ellipsis;
+    overflow-wrap: anywhere;
   }
   .svm-toast-actions {
     display: flex;
-    align-items: center;
-    justify-content: flex-end;
+    flex-direction: column;
+    align-items: flex-start;
     gap: 6px;
   }
+  .svm-toast-btns {
+    display: flex;
+    gap: 6px;
+    width: 100%;
+  }
+  .svm-toast-btns > .svm-toast-btn {
+    flex: 1 1 0;
+    min-width: 0;
+    justify-content: center;
+  }
   .svm-toast-btn {
-    height: 28px;
-    padding: 0 11px;
+    min-height: 30px;
+    padding: 4px 11px;
+    white-space: nowrap;
     border-radius: 7px;
     font-size: 11.5px;
     font-weight: 600;
     cursor: pointer;
-    border: 1px solid rgba(160, 180, 220, 0.16);
+    border: 1px solid rgba(151, 165, 179, 0.16);
     background: rgba(255, 255, 255, 0.06);
-    color: #e9edf5;
+    color: #e4eaf0;
     display: inline-flex;
     align-items: center;
     gap: 5px;
@@ -321,12 +364,12 @@ const SAVE_PROMPT_CSS = `
     background: rgba(255, 255, 255, 0.11);
   }
   .svm-toast-btn-primary {
-    background: #60a5fa;
-    color: #05060f;
-    border-color: #60a5fa;
+    background: #5ec4cc;
+    color: #06181a;
+    border-color: #5ec4cc;
   }
   .svm-toast-btn-primary:hover {
-    background: #93c5fd;
+    background: #82d6dc;
   }
   .svm-success-view {
     display: flex;
@@ -341,8 +384,8 @@ const SAVE_PROMPT_CSS = `
     width: 42px;
     height: 42px;
     border-radius: 50%;
-    background: rgba(166, 227, 161, 0.18);
-    color: #a6e3a1;
+    background: rgba(111, 207, 142, 0.18);
+    color: #6fcf8e;
     display: flex;
     align-items: center;
     justify-content: center;
@@ -350,34 +393,68 @@ const SAVE_PROMPT_CSS = `
   .svm-success-title {
     font-size: 14.5px;
     font-weight: 700;
-    color: #cdd6f4;
+    color: #e4eaf0;
   }
   .svm-success-desc {
     font-size: 12px;
-    color: #a6adc8;
+    color: #97a5b3;
   }
   @media (prefers-color-scheme: light) {
     .svm-prompt {
       background: #ffffff;
-      color: #1e1e2e;
-      border-color: #ccd0da;
-      box-shadow: 0 16px 40px rgba(30, 30, 46, 0.18), 0 0 0 1px rgba(0, 0, 0, 0.05);
+      color: #17212b;
+      border-color: #c9d1d9;
+      box-shadow: 0 16px 40px rgba(23, 33, 43, 0.18), 0 0 0 1px rgba(0, 0, 0, 0.05);
     }
-    .svm-header { color: #1e66f5; }
-    .svm-label { color: #5c5f77; }
+    .svm-header { color: #0d7480; }
+    .svm-label { color: #526070; }
     .svm-unlock-box {
-      background: #f4f5f8;
-      border-color: #ccd0da;
+      background: #f5f7f9;
+      border-color: #c9d1d9;
     }
-    .svm-unlock-header { color: #df8e1d; }
-    .svm-unlock-desc { color: #5c5f77; }
+    .svm-unlock-header { color: #8f5400; }
+    .svm-unlock-desc { color: #526070; }
     .svm-dismiss {
-      background: #e6e9ef;
-      color: #1e1e2e;
-      border-color: #ccd0da;
+      background: #eef1f4;
+      color: #17212b;
+      border-color: #c9d1d9;
     }
-    .svm-success-title { color: #1e1e2e; }
-    .svm-success-desc { color: #5c5f77; }
+    .svm-success-title { color: #17212b; }
+    .svm-success-desc { color: #526070; }
+    .svm-actions-sub .svm-dismiss {
+      background: transparent;
+      border-color: transparent;
+      color: #526070;
+    }
+    .svm-actions-sub .svm-dismiss:hover {
+      background: #eef1f4;
+      color: #17212b;
+    }
+    .svm-never-btn { color: #526070; }
+    .svm-never-btn:hover { color: #17212b; }
+    .svm-toast {
+      background: #ffffff;
+      color: #17212b;
+      border-color: #c9d1d9;
+      box-shadow: 0 12px 32px rgba(23, 33, 43, 0.18);
+    }
+    .svm-toast-icon { background: #e3f1f2; color: #0d7480; }
+    .svm-toast-title { color: #17212b; }
+    .svm-toast-sub { color: #526070; }
+    .svm-toast-btn {
+      background: #eef1f4;
+      border-color: #c9d1d9;
+      color: #17212b;
+    }
+    .svm-toast-btn:hover { background: #e1e6eb; }
+    .svm-toast-btn-primary {
+      background: #0d7480;
+      border-color: #0d7480;
+      color: #ffffff;
+    }
+    .svm-toast-btn-primary:hover { background: #0b646e; }
+    .svm-save { background: #0d7480; color: #ffffff; }
+    .svm-save:hover:not(:disabled) { background: #0b646e; }
   }
 `;
 
@@ -427,13 +504,15 @@ export function showCompactSaveStateToast(options: CompactSaveToastOptions): voi
   const textWrap = document.createElement("div");
   const titleEl = document.createElement("div");
   titleEl.className = "svm-toast-title";
-  titleEl.textContent = desktopRunning ? "Vault is Locked" : "Secure Vault App is not running";
+  titleEl.textContent = desktopRunning
+    ? t("Vault is Locked")
+    : t("Secure Vault App is not running");
 
   const subEl = document.createElement("div");
   subEl.className = "svm-toast-sub";
   subEl.textContent = desktopRunning
-    ? `Unlock to check & save login for ${options.username}`
-    : `Open app to check & save login for ${options.domain}`;
+    ? t("Unlock to check & save login for {name}", { name: options.username })
+    : t("Open app to check & save login for {name}", { name: options.domain });
 
   textWrap.appendChild(titleEl);
   textWrap.appendChild(subEl);
@@ -443,7 +522,7 @@ export function showCompactSaveStateToast(options: CompactSaveToastOptions): voi
   const closeBtn = document.createElement("button");
   closeBtn.type = "button";
   closeBtn.className = "svm-close-btn";
-  closeBtn.title = "Dismiss";
+  closeBtn.title = t("Dismiss");
   closeBtn.appendChild(createCloseIcon(12));
   closeBtn.addEventListener("click", cleanupToast);
 
@@ -456,12 +535,13 @@ export function showCompactSaveStateToast(options: CompactSaveToastOptions): voi
   const neverBtn = document.createElement("button");
   neverBtn.type = "button";
   neverBtn.className = "svm-never-btn";
-  neverBtn.textContent = "Never for this site";
+  neverBtn.textContent = t("Never for this site");
   neverBtn.addEventListener("click", async () => {
     await ignoreDomain(options.domain);
     cleanupToast();
   });
-  actions.appendChild(neverBtn);
+  const btnRow = document.createElement("div");
+  btnRow.className = "svm-toast-btns";
 
   const primaryBtn = document.createElement("button");
   primaryBtn.type = "button";
@@ -476,10 +556,12 @@ export function showCompactSaveStateToast(options: CompactSaveToastOptions): voi
           if (resp.payload.desktopRunning && !desktopRunning) {
             desktopRunning = true;
             iconBox.replaceChildren(createLockIcon(15));
-            titleEl.textContent = "Vault is Locked";
-            subEl.textContent = `Unlock to check & save login for ${options.username}`;
+            titleEl.textContent = t("Vault is Locked");
+            subEl.textContent = t("Unlock to check & save login for {name}", {
+              name: options.username,
+            });
             primaryBtn.disabled = false;
-            primaryBtn.textContent = "Unlock";
+            primaryBtn.textContent = t("Unlock");
           }
           if (resp.payload.desktopRunning && resp.payload.configured && resp.payload.unlocked) {
             cleanupToast();
@@ -494,10 +576,10 @@ export function showCompactSaveStateToast(options: CompactSaveToastOptions): voi
 
   if (!desktopRunning) {
     primaryBtn.appendChild(createDesktopIcon(13));
-    primaryBtn.appendChild(document.createTextNode("Open App"));
+    primaryBtn.appendChild(document.createTextNode(t("Open App")));
     primaryBtn.addEventListener("click", async () => {
       primaryBtn.disabled = true;
-      primaryBtn.textContent = "Opening...";
+      primaryBtn.textContent = t("Opening...");
       if (autoDismissTimer) {
         clearTimeout(autoDismissTimer);
         autoDismissTimer = null;
@@ -516,10 +598,10 @@ export function showCompactSaveStateToast(options: CompactSaveToastOptions): voi
       bioBtn.type = "button";
       bioBtn.className = "svm-toast-btn";
       bioBtn.appendChild(createFingerprintIcon(13));
-      bioBtn.appendChild(document.createTextNode("Biometrics"));
+      bioBtn.appendChild(document.createTextNode(t("Biometrics")));
       bioBtn.addEventListener("click", async () => {
         bioBtn.disabled = true;
-        bioBtn.textContent = "Authenticating...";
+        bioBtn.textContent = t("Authenticating...");
         const bioResp = await sendExtensionBridgeMessage<{ unlocked?: boolean }>(
           "unlock_vault_biometric",
         );
@@ -528,20 +610,25 @@ export function showCompactSaveStateToast(options: CompactSaveToastOptions): voi
           await options.onResolvedUnlocked();
         } else {
           bioBtn.disabled = false;
-          bioBtn.replaceChildren(createFingerprintIcon(13), document.createTextNode("Biometrics"));
+          bioBtn.replaceChildren(
+            createFingerprintIcon(13),
+            document.createTextNode(t("Biometrics")),
+          );
         }
       });
-      actions.appendChild(bioBtn);
+      btnRow.appendChild(bioBtn);
     }
 
-    primaryBtn.textContent = "Unlock";
+    primaryBtn.textContent = t("Unlock");
     primaryBtn.addEventListener("click", () => {
       cleanupToast();
       options.onManualUnlockRequested();
     });
   }
 
-  actions.appendChild(primaryBtn);
+  btnRow.appendChild(primaryBtn);
+  actions.appendChild(btnRow);
+  actions.appendChild(neverBtn);
   toast.appendChild(top);
   toast.appendChild(actions);
 
@@ -646,13 +733,17 @@ export async function showSaveCredentialPrompt(data: SavePromptOptions): Promise
   const shieldIcon = createShieldIcon(18);
 
   const titleSpan = document.createElement("span");
-  titleSpan.textContent = data.isUpdate ? "Update Password" : "Save to Secure Vault?";
+  titleSpan.textContent = data.isUpdate ? t("Update Password") : t("Save to Secure Vault?");
 
   const statusBadge = document.createElement("span");
   statusBadge.className = `svm-status-badge ${
     isUnlocked ? "svm-badge-unlocked" : desktopRunning ? "svm-badge-locked" : "svm-badge-offline"
   }`;
-  statusBadge.textContent = isUnlocked ? "Unlocked" : desktopRunning ? "Locked" : "Offline";
+  statusBadge.textContent = isUnlocked
+    ? t("Unlocked")
+    : desktopRunning
+      ? t("Locked")
+      : t("Offline");
 
   brand.appendChild(shieldIcon);
   brand.appendChild(titleSpan);
@@ -661,7 +752,7 @@ export async function showSaveCredentialPrompt(data: SavePromptOptions): Promise
   const closeBtn = document.createElement("button");
   closeBtn.type = "button";
   closeBtn.className = "svm-close-btn";
-  closeBtn.title = "Close";
+  closeBtn.title = t("Close");
   closeBtn.appendChild(createCloseIcon(12));
   closeBtn.addEventListener("click", cleanupPrompt);
 
@@ -677,7 +768,7 @@ export async function showSaveCredentialPrompt(data: SavePromptOptions): Promise
   titleRow.className = "svm-row";
   const titleLabel = document.createElement("label");
   titleLabel.className = "svm-label";
-  titleLabel.textContent = "Title";
+  titleLabel.textContent = t("Title");
   const titleWrapper = document.createElement("div");
   titleWrapper.className = "svm-input-wrapper";
   const titleInput = document.createElement("input");
@@ -695,7 +786,7 @@ export async function showSaveCredentialPrompt(data: SavePromptOptions): Promise
   userRow.className = "svm-row";
   const userLabel = document.createElement("label");
   userLabel.className = "svm-label";
-  userLabel.textContent = "Username / Email";
+  userLabel.textContent = t("Username / Email");
   const userWrapper = document.createElement("div");
   userWrapper.className = "svm-input-wrapper";
   const userInput = document.createElement("input");
@@ -713,7 +804,7 @@ export async function showSaveCredentialPrompt(data: SavePromptOptions): Promise
   pwdRow.className = "svm-row";
   const pwdLabel = document.createElement("label");
   pwdLabel.className = "svm-label";
-  pwdLabel.textContent = "Password";
+  pwdLabel.textContent = t("Password");
   const pwdWrapper = document.createElement("div");
   pwdWrapper.className = "svm-input-wrapper";
   const pwdInput = document.createElement("input");
@@ -725,7 +816,7 @@ export async function showSaveCredentialPrompt(data: SavePromptOptions): Promise
   const toggleEyeBtn = document.createElement("button");
   toggleEyeBtn.type = "button";
   toggleEyeBtn.className = "svm-toggle-eye";
-  toggleEyeBtn.title = "Show password";
+  toggleEyeBtn.title = t("Show password");
   let isPwdRevealed = false;
   let eyeIcon = createEyeIcon(16);
   toggleEyeBtn.appendChild(eyeIcon);
@@ -736,7 +827,7 @@ export async function showSaveCredentialPrompt(data: SavePromptOptions): Promise
     toggleEyeBtn.innerHTML = "";
     eyeIcon = isPwdRevealed ? createEyeOffIcon(16) : createEyeIcon(16);
     toggleEyeBtn.appendChild(eyeIcon);
-    toggleEyeBtn.title = isPwdRevealed ? "Hide password" : "Show password";
+    toggleEyeBtn.title = isPwdRevealed ? t("Hide password") : t("Show password");
   });
 
   pwdWrapper.appendChild(pwdInput);
@@ -758,14 +849,14 @@ export async function showSaveCredentialPrompt(data: SavePromptOptions): Promise
     vaultRow.className = "svm-row";
     const vaultLabel = document.createElement("label");
     vaultLabel.className = "svm-label";
-    vaultLabel.textContent = "Save to vault";
+    vaultLabel.textContent = t("Save to vault");
     const vaultSelect = document.createElement("select");
     vaultSelect.className = "svm-input";
     vaultSelect.id = "svm-save-vault";
     for (const v of availableVaults) {
       const opt = document.createElement("option");
       opt.value = v.id;
-      opt.textContent = v.name + (v.isDefault ? " (Default)" : "");
+      opt.textContent = v.name + (v.isDefault ? ` ${t("(Default)")}` : "");
       if (v.id === data.vaultId || (!data.vaultId && v.isDefault)) {
         opt.selected = true;
       }
@@ -785,17 +876,19 @@ export async function showSaveCredentialPrompt(data: SavePromptOptions): Promise
   unlockHeader.className = "svm-unlock-header";
   const lockIcon = createLockIcon(14);
   const unlockHeaderText = document.createElement("span");
-  unlockHeaderText.textContent = desktopRunning ? "Vault is Locked" : "Desktop App is not running";
+  unlockHeaderText.textContent = desktopRunning
+    ? t("Vault is Locked")
+    : t("Desktop App is not running");
   unlockHeader.appendChild(desktopRunning ? lockIcon : createDesktopIcon(14));
   unlockHeader.appendChild(unlockHeaderText);
 
   const unlockDesc = document.createElement("div");
   unlockDesc.className = "svm-unlock-desc";
   unlockDesc.textContent = !desktopRunning
-    ? "Launch Secure Vault Manager to connect and save this login."
+    ? t("Launch Secure Vault Manager to connect and save this login.")
     : biometricAvailable
-      ? "Authenticate with biometrics below or enter Master Password to unlock and save:"
-      : "Enter Master Password to unlock vault and save credentials:";
+      ? t("Authenticate with biometrics below or enter Master Password to unlock and save:")
+      : t("Enter Master Password to unlock vault and save credentials:");
 
   if (!desktopRunning && !isUnlocked) {
     unlockBox.style.display = "flex";
@@ -808,7 +901,7 @@ export async function showSaveCredentialPrompt(data: SavePromptOptions): Promise
   const masterPwdInput = document.createElement("input");
   masterPwdInput.type = "password";
   masterPwdInput.className = "svm-input";
-  masterPwdInput.placeholder = "Enter Master Password...";
+  masterPwdInput.placeholder = t("Enter Master Password...");
   masterPwdRow.appendChild(masterPwdInput);
 
   let togglePwdLink: HTMLButtonElement | null = null;
@@ -816,11 +909,11 @@ export async function showSaveCredentialPrompt(data: SavePromptOptions): Promise
     togglePwdLink = document.createElement("button");
     togglePwdLink.type = "button";
     togglePwdLink.className = "svm-toggle-pwd-link";
-    togglePwdLink.textContent = "Use Master Password";
+    togglePwdLink.textContent = t("Use Master Password");
     togglePwdLink.addEventListener("click", () => {
       const isHidden = masterPwdRow.style.display === "none";
       masterPwdRow.style.display = isHidden ? "flex" : "none";
-      togglePwdLink!.textContent = isHidden ? "Hide Master Password" : "Use Master Password";
+      togglePwdLink!.textContent = isHidden ? t("Hide Master Password") : t("Use Master Password");
       if (isHidden) {
         masterPwdInput.focus();
       }
@@ -845,7 +938,7 @@ export async function showSaveCredentialPrompt(data: SavePromptOptions): Promise
   const dismissBtn = document.createElement("button");
   dismissBtn.type = "button";
   dismissBtn.className = "svm-btn svm-dismiss";
-  dismissBtn.textContent = "Not Now";
+  dismissBtn.textContent = t("Not Now");
   dismissBtn.addEventListener("click", cleanupPrompt);
 
   let bioBtn: HTMLButtonElement | null = null;
@@ -854,7 +947,7 @@ export async function showSaveCredentialPrompt(data: SavePromptOptions): Promise
     bioBtn.type = "button";
     bioBtn.className = "svm-btn svm-btn-bio";
     bioBtn.appendChild(createFingerprintIcon(14));
-    bioBtn.appendChild(document.createTextNode("Biometrics & Save"));
+    bioBtn.appendChild(document.createTextNode(t("Biometrics & Save")));
     bioBtn.style.display = isUnlocked ? "none" : "inline-flex";
   }
 
@@ -863,11 +956,11 @@ export async function showSaveCredentialPrompt(data: SavePromptOptions): Promise
   saveBtn.className = "svm-btn svm-save";
   saveBtn.textContent = isUnlocked
     ? data.isUpdate
-      ? "Update"
-      : "Save Password"
+      ? t("Update")
+      : t("Save Password")
     : desktopRunning
-      ? "Unlock & Save"
-      : "Open App & Save";
+      ? t("Unlock & Save")
+      : t("Open App & Save");
   if (desktopRunning && !isUnlocked) {
     saveBtn.disabled = !masterPwdInput.value.trim();
   }
@@ -882,12 +975,12 @@ export async function showSaveCredentialPrompt(data: SavePromptOptions): Promise
   function updateUiToUnlocked(): void {
     isUnlocked = true;
     statusBadge.className = "svm-status-badge svm-badge-unlocked";
-    statusBadge.textContent = "Unlocked";
+    statusBadge.textContent = t("Unlocked");
     unlockBox.style.display = "none";
     if (bioBtn) {
       bioBtn.style.display = "none";
     }
-    saveBtn.textContent = data.isUpdate ? "Update" : "Save Password";
+    saveBtn.textContent = data.isUpdate ? t("Update") : t("Save Password");
     saveBtn.disabled = false;
     errorText.style.display = "none";
   }
@@ -910,8 +1003,8 @@ export async function showSaveCredentialPrompt(data: SavePromptOptions): Promise
     const successTitle = document.createElement("div");
     successTitle.className = "svm-success-title";
     successTitle.textContent = data.isUpdate
-      ? "Password updated securely!"
-      : "Saved to vault securely!";
+      ? t("Password updated securely!")
+      : t("Saved to vault securely!");
 
     const successDesc = document.createElement("div");
     successDesc.className = "svm-success-desc";
@@ -955,20 +1048,20 @@ export async function showSaveCredentialPrompt(data: SavePromptOptions): Promise
     if (resp.error?.code === "VAULT_LOCKED") {
       isUnlocked = false;
       statusBadge.className = "svm-status-badge svm-badge-locked";
-      statusBadge.textContent = "Locked";
+      statusBadge.textContent = t("Locked");
       unlockBox.style.display = "flex";
       if (bioBtn) {
         bioBtn.style.display = "inline-flex";
       }
-      saveBtn.textContent = "Unlock & Save";
+      saveBtn.textContent = t("Unlock & Save");
       saveBtn.disabled = !masterPwdInput.value.trim();
-      errorText.textContent = "Vault is locked. Please authenticate to save.";
+      errorText.textContent = t("Vault is locked. Please authenticate to save.");
       errorText.style.display = "block";
       startLockPolling();
       return false;
     }
 
-    errorText.textContent = resp.error?.message || "Failed to save password. Please try again.";
+    errorText.textContent = resp.error?.message || t("Failed to save password. Please try again.");
     errorText.style.display = "block";
     return false;
   }
@@ -976,7 +1069,7 @@ export async function showSaveCredentialPrompt(data: SavePromptOptions): Promise
   if (bioBtn) {
     bioBtn.addEventListener("click", async () => {
       bioBtn!.disabled = true;
-      bioBtn!.textContent = "Authenticating...";
+      bioBtn!.textContent = t("Authenticating...");
       saveBtn.disabled = true;
       errorText.style.display = "none";
 
@@ -985,21 +1078,22 @@ export async function showSaveCredentialPrompt(data: SavePromptOptions): Promise
       );
       if (bioResp.ok && bioResp.payload?.unlocked) {
         updateUiToUnlocked();
-        bioBtn!.textContent = "Saving...";
+        bioBtn!.textContent = t("Saving...");
         await executeSave();
       } else {
         bioBtn!.disabled = false;
         bioBtn!.replaceChildren(
           createFingerprintIcon(14),
-          document.createTextNode("Biometrics & Save"),
+          document.createTextNode(t("Biometrics & Save")),
         );
         saveBtn.disabled = !masterPwdInput.value.trim();
         errorText.textContent =
-          bioResp.error?.message || "Biometric authentication failed. Please try Master Password.";
+          bioResp.error?.message ||
+          t("Biometric authentication failed. Please try Master Password.");
         errorText.style.display = "block";
         masterPwdRow.style.display = "flex";
         if (togglePwdLink) {
-          togglePwdLink.textContent = "Hide Master Password";
+          togglePwdLink.textContent = t("Hide Master Password");
         }
         masterPwdInput.focus();
       }
@@ -1011,7 +1105,7 @@ export async function showSaveCredentialPrompt(data: SavePromptOptions): Promise
 
     if (!desktopRunning) {
       saveBtn.disabled = true;
-      saveBtn.textContent = "Opening App...";
+      saveBtn.textContent = t("Opening App...");
       try {
         await sendExtensionBridgeMessage("launch_desktop");
       } catch {
@@ -1026,9 +1120,9 @@ export async function showSaveCredentialPrompt(data: SavePromptOptions): Promise
       if (!masterPwd) {
         masterPwdRow.style.display = "flex";
         if (togglePwdLink) {
-          togglePwdLink.textContent = "Hide Master Password";
+          togglePwdLink.textContent = t("Hide Master Password");
         }
-        errorText.textContent = "Please enter Master Password to unlock vault.";
+        errorText.textContent = t("Please enter Master Password to unlock vault.");
         errorText.style.display = "block";
         masterPwdInput.focus();
         return;
@@ -1038,7 +1132,7 @@ export async function showSaveCredentialPrompt(data: SavePromptOptions): Promise
       if (bioBtn) {
         bioBtn.disabled = true;
       }
-      saveBtn.textContent = "Unlocking...";
+      saveBtn.textContent = t("Unlocking...");
 
       const unlockResp = await sendExtensionBridgeMessage<{ unlocked?: boolean }>("unlock_vault", {
         password: masterPwd,
@@ -1046,16 +1140,16 @@ export async function showSaveCredentialPrompt(data: SavePromptOptions): Promise
 
       if (unlockResp.ok && unlockResp.payload?.unlocked) {
         updateUiToUnlocked();
-        saveBtn.textContent = data.isUpdate ? "Updating..." : "Saving...";
+        saveBtn.textContent = data.isUpdate ? t("Updating...") : t("Saving...");
         await executeSave();
       } else {
         saveBtn.disabled = !masterPwdInput.value.trim();
         if (bioBtn) {
           bioBtn.disabled = false;
         }
-        saveBtn.textContent = "Unlock & Save";
+        saveBtn.textContent = t("Unlock & Save");
         errorText.textContent =
-          unlockResp.error?.message || "Incorrect Master Password. Please try again.";
+          unlockResp.error?.message || t("Incorrect Master Password. Please try again.");
         errorText.style.display = "block";
         masterPwdInput.focus();
         masterPwdInput.select();
@@ -1064,11 +1158,11 @@ export async function showSaveCredentialPrompt(data: SavePromptOptions): Promise
     }
 
     saveBtn.disabled = true;
-    saveBtn.textContent = data.isUpdate ? "Updating..." : "Saving...";
+    saveBtn.textContent = data.isUpdate ? t("Updating...") : t("Saving...");
     const success = await executeSave();
     if (!success) {
       saveBtn.disabled = false;
-      saveBtn.textContent = data.isUpdate ? "Update" : "Save Password";
+      saveBtn.textContent = data.isUpdate ? t("Update") : t("Save Password");
     }
   });
 
@@ -1090,14 +1184,14 @@ export async function showSaveCredentialPrompt(data: SavePromptOptions): Promise
           if (resp.payload.desktopRunning && !desktopRunning) {
             desktopRunning = true;
             statusBadge.className = "svm-status-badge svm-badge-locked";
-            statusBadge.textContent = "Locked";
+            statusBadge.textContent = t("Locked");
             unlockHeader.replaceChildren(createLockIcon(14), unlockHeaderText);
-            unlockHeaderText.textContent = "Vault is Locked";
+            unlockHeaderText.textContent = t("Vault is Locked");
             unlockDesc.textContent = biometricAvailable
-              ? "Authenticate with biometrics below or enter Master Password to unlock and save:"
-              : "Enter Master Password to unlock vault and save credentials:";
+              ? t("Authenticate with biometrics below or enter Master Password to unlock and save:")
+              : t("Enter Master Password to unlock vault and save credentials:");
             masterPwdRow.style.display = biometricAvailable ? "none" : "flex";
-            saveBtn.textContent = "Unlock & Save";
+            saveBtn.textContent = t("Unlock & Save");
             saveBtn.disabled = !masterPwdInput.value.trim();
           }
           if (resp.payload.desktopRunning && resp.payload.configured && resp.payload.unlocked) {
@@ -1121,7 +1215,7 @@ export async function showSaveCredentialPrompt(data: SavePromptOptions): Promise
   const neverSiteBtn = document.createElement("button");
   neverSiteBtn.type = "button";
   neverSiteBtn.className = "svm-never-btn";
-  neverSiteBtn.textContent = "Never for this site";
+  neverSiteBtn.textContent = t("Never for this site");
   neverSiteBtn.addEventListener("click", async () => {
     const targetDomain = data.websiteUrl
       ? new URL(data.websiteUrl).hostname
@@ -1129,13 +1223,23 @@ export async function showSaveCredentialPrompt(data: SavePromptOptions): Promise
     await ignoreDomain(targetDomain);
     cleanupPrompt();
   });
-  actions.appendChild(neverSiteBtn);
-
-  actions.appendChild(dismissBtn);
+  // Two tiers, so long labels (Vietnamese is ~30% longer) never overflow:
+  // the main actions share the full width, and below them the quiet
+  // "never for this site" link and "not now".
+  const mainRow = document.createElement("div");
+  mainRow.className = "svm-actions-main";
   if (bioBtn) {
-    actions.appendChild(bioBtn);
+    mainRow.appendChild(bioBtn);
   }
-  actions.appendChild(saveBtn);
+  mainRow.appendChild(saveBtn);
+
+  const subRow = document.createElement("div");
+  subRow.className = "svm-actions-sub";
+  subRow.appendChild(neverSiteBtn);
+  subRow.appendChild(dismissBtn);
+
+  actions.appendChild(mainRow);
+  actions.appendChild(subRow);
 
   container.appendChild(header);
   container.appendChild(formRows);

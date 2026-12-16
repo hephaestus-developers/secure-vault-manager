@@ -7,8 +7,10 @@ use std::{
 };
 
 use gpui_kit::component::button::Button;
+use gpui_kit::component::date_picker::{DatePicker, DatePickerState};
 use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
 use gpui_kit::component::menu::DropdownMenu as _;
+use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{h_flex, v_flex, Side, WindowExt as _};
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -23,7 +25,7 @@ use crate::{
     core::Attachment,
     i18n::{tr, tr_args},
     state::{AppEvent, AppState},
-    theme::Palette,
+    theme::{metrics, Palette},
     widgets::{self, Tone},
 };
 
@@ -42,7 +44,73 @@ struct CustomFieldEditor {
     id: String,
     kind: FieldKind,
     label: Entity<InputState>,
-    value: Entity<InputState>,
+    value: CustomValue,
+}
+
+/// The value control of a custom field, matching its kind.
+enum CustomValue {
+    /// Text and concealed fields, and date fields whose stored value is not
+    /// an ISO date (kept verbatim rather than dropped).
+    Text(Entity<InputState>),
+    /// Yes/no fields.
+    Flag(bool),
+    /// Date fields, stored as `YYYY-MM-DD`.
+    Date(Entity<DatePickerState>),
+}
+
+/// Stored representation of a yes/no custom field.
+fn flag_value(value: &str) -> bool {
+    matches!(
+        value.trim().to_ascii_lowercase().as_str(),
+        "true" | "1" | "yes" | "on"
+    )
+}
+
+/// Parses a stored `YYYY-MM-DD` custom-field date.
+fn parse_field_date(value: &str) -> Option<jiff::civil::Date> {
+    jiff::civil::Date::strptime("%Y-%m-%d", value.trim()).ok()
+}
+
+impl CustomValue {
+    fn new(kind: FieldKind, value: &str, window: &mut Window, cx: &mut App) -> Self {
+        let text = |masked: bool, window: &mut Window, cx: &mut App| {
+            let value = value.to_string();
+            cx.new(|cx| {
+                InputState::new(window, cx)
+                    .masked(masked)
+                    .placeholder(tr("Value"))
+                    .default_value(value)
+            })
+        };
+        match kind {
+            FieldKind::Boolean => Self::Flag(flag_value(value)),
+            FieldKind::Date if value.trim().is_empty() || parse_field_date(value).is_some() => {
+                let date = parse_field_date(value);
+                Self::Date(cx.new(|cx| {
+                    let mut state = DatePickerState::new(window, cx).date_format("%Y-%m-%d");
+                    if let Some(date) = date {
+                        state.set_date(date, window, cx);
+                    }
+                    state
+                }))
+            }
+            FieldKind::Concealed => Self::Text(text(true, window, cx)),
+            FieldKind::Text | FieldKind::Date => Self::Text(text(false, window, cx)),
+        }
+    }
+
+    fn value(&self, cx: &App) -> String {
+        match self {
+            Self::Text(input) => input.read(cx).value().to_string(),
+            Self::Flag(on) => on.to_string(),
+            Self::Date(picker) => match picker.read(cx).date() {
+                gpui_kit::component::calendar::Date::Single(Some(date)) => {
+                    date.strftime("%Y-%m-%d").to_string()
+                }
+                _ => String::new(),
+            },
+        }
+    }
 }
 
 struct Editor {
@@ -68,7 +136,7 @@ pub struct ItemDetail {
     _totp_task: Option<Task<()>>,
 }
 
-/// How long a revealed secret stays visible (as in the Qt build).
+/// How long a revealed secret stays visible.
 const REVEAL_DURATION: Duration = Duration::from_secs(10);
 
 impl EventEmitter<DetailEvent> for ItemDetail {}
@@ -274,7 +342,7 @@ impl ItemDetail {
     }
 
     /// Fills the 2FA secret from a QR code: an image on the clipboard, or
-    /// else an image file the user picks (as the Qt editor did).
+    /// else an image file the user picks.
     fn scan_qr(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some((_, input)) = self.editor.as_ref().and_then(|e| e.inputs.get(index)) else {
             return;
@@ -305,10 +373,7 @@ impl ItemDetail {
                     let Some(path) = paths.into_iter().next() else {
                         return;
                     };
-                    match std::fs::read(&path) {
-                        Ok(bytes) => bytes,
-                        Err(_) => Vec::new(),
-                    }
+                    std::fs::read(&path).unwrap_or_default()
                 }
                 (None, None) => return,
             };
@@ -548,13 +613,7 @@ impl ItemDetail {
                 id: f.id.clone(),
                 kind: f.kind,
                 label: text_input(f.label.clone(), "Label", false, window, cx),
-                value: text_input(
-                    f.value.clone(),
-                    "Value",
-                    f.kind == FieldKind::Concealed,
-                    window,
-                    cx,
-                ),
+                value: CustomValue::new(f.kind, &f.value, window, cx),
             })
             .collect();
         Editor {
@@ -605,10 +664,13 @@ impl ItemDetail {
             .map(|f| CustomField {
                 id: f.id.clone(),
                 label: f.label.read(cx).value().trim().to_string(),
-                value: f.value.read(cx).value().to_string(),
+                value: f.value.value(cx),
                 kind: f.kind,
             })
-            .filter(|f| !f.label.is_empty() || !f.value.is_empty())
+            // A yes/no field always has a value; keep it only once labelled.
+            .filter(|f| {
+                !f.label.is_empty() || (f.kind != FieldKind::Boolean && !f.value.is_empty())
+            })
             .collect();
         if item.category == Category::Passkey {
             item.has_passkey = true;
@@ -659,11 +721,7 @@ impl ItemDetail {
             raw.iter().map(|b| format!("{b:02x}")).collect::<String>()
         );
         let label = cx.new(|cx| InputState::new(window, cx).placeholder(tr("Label")));
-        let value = cx.new(|cx| {
-            InputState::new(window, cx)
-                .masked(kind == FieldKind::Concealed)
-                .placeholder(tr("Value"))
-        });
+        let value = CustomValue::new(kind, "", window, cx);
         label.update(cx, |input, cx| input.focus(window, cx));
         editor.custom.push(CustomFieldEditor {
             id,
@@ -723,6 +781,8 @@ impl ItemDetail {
         let is_url = field == Field::Website
             && (value.starts_with("https://") || value.starts_with("http://"));
         let row_id = format!("{field:?}");
+        // Scored on save (1-49 = weak); see `VaultService::upsert_item`.
+        let weak = field == Field::Password && (1..50).contains(&item.password_strength_score);
 
         Some(
             h_flex()
@@ -734,11 +794,13 @@ impl ItemDetail {
                         .min_w_0()
                         .gap_0p5()
                         .child(
-                            div()
-                                .text_xs()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(p.muted_foreground)
-                                .child(tr(spec.label).to_uppercase()),
+                            h_flex()
+                                .gap(metrics::SPACE_SM)
+                                .items_center()
+                                .child(widgets::field_label(tr(spec.label), cx))
+                                .when(weak, |el| {
+                                    el.child(widgets::tag(tr("Weak"), p.warning, p.warning_bg))
+                                }),
                         )
                         .child(
                             div()
@@ -756,13 +818,13 @@ impl ItemDetail {
                             if revealed { "eye_off" } else { "eye" },
                             if revealed { tr("Hide") } else { tr("Reveal") },
                         )
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if !this.revealed.remove(&field) {
-                                    this.revealed.insert(field);
-                                    this.schedule_hide(Some(field), None, cx);
-                                }
-                                cx.notify();
-                            })),
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if !this.revealed.remove(&field) {
+                                this.revealed.insert(field);
+                                this.schedule_hide(Some(field), None, cx);
+                            }
+                            cx.notify();
+                        })),
                     )
                 })
                 .when(is_url, |el| {
@@ -773,7 +835,7 @@ impl ItemDetail {
                             "external_link",
                             tr("Open Website"),
                         )
-                            .on_click(move |_, _, cx| cx.open_url(&url)),
+                        .on_click(move |_, _, cx| cx.open_url(&url)),
                     )
                 })
                 .when(!spec.read_only || spec.mono, |el| {
@@ -784,9 +846,11 @@ impl ItemDetail {
                             "copy",
                             tr("Copy"),
                         )
-                            .on_click(cx.listener(move |this, _, window, cx| {
+                        .on_click(cx.listener(
+                            move |this, _, window, cx| {
                                 this.copy(value.clone(), sensitive, window, cx)
-                            })),
+                            },
+                        )),
                     )
                 })
                 .into_any_element(),
@@ -816,13 +880,7 @@ impl ItemDetail {
                 h_flex()
                     .justify_between()
                     .items_center()
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(p.muted_foreground)
-                            .child(tr("One-Time Code (2FA)").to_uppercase()),
-                    )
+                    .child(widgets::field_label(tr("One-Time Code (2FA)"), cx))
                     .child(
                         h_flex()
                             .flex_wrap()
@@ -892,8 +950,9 @@ impl ItemDetail {
             .bg(tone.opacity(0.14))
             .child(match favicon {
                 Some(image) => gpui_kit::img(image).size(px(30.)).into_any_element(),
-                None => widgets::icon(fields::category_icon(category), px(28.), tone)
-                    .into_any_element(),
+                None => {
+                    widgets::icon(fields::category_icon(category), px(28.), tone).into_any_element()
+                }
             })
     }
 
@@ -930,17 +989,11 @@ impl ItemDetail {
                                     .flex_wrap()
                                     .gap_2()
                                     .items_center()
-                                    .child(
-                                        div()
-                                            .px_2()
-                                            .py_0p5()
-                                            .rounded(px(4.))
-                                            .bg(p.info_bg)
-                                            .text_color(p.info)
-                                            .text_xs()
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .child(tr(fields::category_label(item.category))),
-                                    )
+                                    .child(widgets::tag(
+                                        tr(fields::category_label(item.category)),
+                                        tone,
+                                        tone.opacity(0.14),
+                                    ))
                                     .when(!updated.is_empty(), |el| {
                                         el.child(
                                             div()
@@ -954,7 +1007,7 @@ impl ItemDetail {
             )
             .child(if item.trashed {
                 h_flex()
-                    .gap_2()
+                    .gap(metrics::SPACE_SM)
                     .child(
                         widgets::secondary_button("restore", tr("Restore"))
                             .on_click(cx.listener(|this, _, _, cx| this.trash(cx))),
@@ -973,9 +1026,9 @@ impl ItemDetail {
                     .into_any_element()
             } else {
                 h_flex()
-                    .gap_2()
+                    .gap(metrics::SPACE_SM)
                     .child(
-                        widgets::outlined_icon_button(
+                        widgets::action_icon_button(
                             "favorite",
                             if item.favorite { "star_filled" } else { "star" },
                             if item.favorite {
@@ -987,14 +1040,12 @@ impl ItemDetail {
                         .on_click(cx.listener(|this, _, _, cx| this.toggle_favorite(cx))),
                     )
                     .child(
-                        widgets::outlined_icon_button(
+                        widgets::action_icon_button(
                             "history",
                             "sort_time",
                             tr("Revision History..."),
                         )
-                        .on_click(
-                            cx.listener(|this, _, window, cx| this.open_history(window, cx)),
-                        ),
+                        .on_click(cx.listener(|this, _, window, cx| this.open_history(window, cx))),
                     )
                     .child(
                         widgets::primary_button("edit", tr("Edit"))
@@ -1002,7 +1053,7 @@ impl ItemDetail {
                             .on_click(cx.listener(|this, _, window, cx| this.edit(window, cx))),
                     )
                     .child(
-                        widgets::outlined_icon_button("trash", "trash", tr("Move to Trash"))
+                        widgets::action_icon_button("trash", "trash", tr("Move to Trash"))
                             .on_click(cx.listener(|this, _, _, cx| this.trash(cx))),
                     )
                     .into_any_element()
@@ -1019,16 +1070,19 @@ impl ItemDetail {
             .map(|f| self.render_custom_row(f, cx))
             .collect();
 
-        let notes_title = if item.category == Category::SecureNote {
-            tr("SECURE NOTE CONTENT")
+        let is_note = item.category == Category::SecureNote;
+        let notes_title = if is_note {
+            tr("Secure Note Content")
         } else {
-            tr("NOTES")
+            tr("Notes")
         };
         let notes_text = item.notes.clone();
         let notes_empty = notes_text.trim().is_empty();
+        // An empty Notes group is noise; a secure note always shows its body.
+        let show_notes = is_note || !notes_empty;
 
         v_flex()
-            .gap_4()
+            .gap(metrics::SPACE_LG)
             .child(header)
             .when_some(self.error.clone(), |el, err| {
                 el.child(widgets::banner(Tone::Danger, err, cx))
@@ -1045,50 +1099,60 @@ impl ItemDetail {
                         .children(interleave_dividers(custom_rows, p.border)),
                 )
             })
-            .child(
-                Self::card(notes_title, cx).child(
-                    h_flex()
-                        .gap_2()
-                        .items_start()
-                        .child(v_flex().flex_1().min_w_0().child(if notes_empty {
-                            div()
-                                .text_sm()
-                                .italic()
-                                .text_color(p.muted_foreground)
-                                .child(tr("(empty)"))
-                        } else {
-                            div()
-                                .text_sm()
-                                .whitespace_normal()
-                                .child(notes_text.clone())
-                        }))
-                        .when(!notes_empty, |el| {
-                            el.child(
-                                widgets::row_icon_button("copy-notes", "copy", tr("Copy Notes"))
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.copy(notes_text.clone(), false, window, cx)
-                                    })),
-                            )
-                        }),
-                ),
-            )
+            .when(show_notes, |el| {
+                el.child(
+                    Self::card(notes_title, cx).child(
+                        h_flex()
+                            .gap_2()
+                            .items_start()
+                            .child(v_flex().flex_1().min_w_0().child(if notes_empty {
+                                div()
+                                    .text_sm()
+                                    .italic()
+                                    .text_color(p.muted_foreground)
+                                    .child(tr("(empty)"))
+                            } else {
+                                div()
+                                    .text_sm()
+                                    .whitespace_normal()
+                                    .child(notes_text.clone())
+                            }))
+                            .when(!notes_empty, |el| {
+                                el.child(
+                                    widgets::row_icon_button(
+                                        "copy-notes",
+                                        "copy",
+                                        tr("Copy Notes"),
+                                    )
+                                    .on_click(cx.listener(
+                                        move |this, _, window, cx| {
+                                            this.copy(notes_text.clone(), false, window, cx)
+                                        },
+                                    )),
+                                )
+                            }),
+                    ),
+                )
+            })
             .child(self.render_attachments(item.trashed, cx))
             .into_any_element()
     }
 
     fn render_attachments(&self, trashed: bool, cx: &mut Context<Self>) -> AnyElement {
         let p = *Palette::get(cx);
+        // Same outline group as the other sections; with nothing attached it
+        // collapses to its heading row and the Attach action.
         let mut card = v_flex()
-            .gap_3()
-            .p_4()
-            .rounded(px(8.))
+            .gap(metrics::SPACE_MD)
+            .p(metrics::SPACE_LG)
+            .rounded(metrics::RADIUS_LG)
             .border_1()
             .border_color(p.border)
-            .bg(p.surface)
             .child(
                 h_flex()
                     .justify_between()
-                    .child(widgets::caption(tr("ATTACHMENTS"), cx))
+                    .items_center()
+                    .child(widgets::section_title(tr("Attachments"), cx))
                     .when(!trashed, |el| {
                         el.child(
                             widgets::toolbar_icon_button("attach", "plus", tr("Attach File..."))
@@ -1098,14 +1162,6 @@ impl ItemDetail {
                         )
                     }),
             );
-        if self.attachments.is_empty() {
-            card = card.child(
-                div()
-                    .text_xs()
-                    .text_color(p.muted_foreground)
-                    .child(tr("No encrypted attachments")),
-            );
-        }
         for (ix, attachment) in self.attachments.iter().enumerate() {
             let (export, delete) = (attachment.clone(), attachment.clone());
             card = card.child(
@@ -1113,7 +1169,7 @@ impl ItemDetail {
                     .gap_2()
                     .px_2()
                     .py_1()
-                    .rounded(px(6.))
+                    .rounded(metrics::RADIUS_MD)
                     .bg(p.field)
                     .child(widgets::icon("folder_empty", px(14.), p.muted_foreground))
                     .child(
@@ -1136,9 +1192,11 @@ impl ItemDetail {
                             "external_link",
                             tr("Export Attachment"),
                         )
-                            .on_click(cx.listener(move |this, _, window, cx| {
+                        .on_click(cx.listener(
+                            move |this, _, window, cx| {
                                 this.export_attachment(export.clone(), window, cx)
-                            })),
+                            },
+                        )),
                     )
                     .when(!trashed, |el| {
                         el.child(
@@ -1154,13 +1212,12 @@ impl ItemDetail {
     }
 
     fn render_custom_row(&self, f: &CustomField, cx: &mut Context<Self>) -> AnyElement {
-        let p = *Palette::get(cx);
         let concealed = f.kind == FieldKind::Concealed;
         let revealed = self.revealed_custom.contains(&f.id);
         let shown: SharedString = match f.kind {
             FieldKind::Concealed if !revealed => widgets::masked(&f.value),
             FieldKind::Boolean => {
-                if matches!(f.value.as_str(), "true" | "1" | "yes") {
+                if flag_value(&f.value) {
                     tr("Yes")
                 } else {
                     tr("No")
@@ -1176,12 +1233,7 @@ impl ItemDetail {
                     .flex_1()
                     .min_w_0()
                     .gap_0p5()
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(p.muted_foreground)
-                            .child(f.label.clone()),
-                    )
+                    .child(widgets::field_label(f.label.clone(), cx))
                     .child(
                         div()
                             .text_sm()
@@ -1197,13 +1249,13 @@ impl ItemDetail {
                         if revealed { "eye_off" } else { "eye" },
                         if revealed { tr("Hide") } else { tr("Reveal") },
                     )
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if !this.revealed_custom.remove(&id) {
-                                this.revealed_custom.insert(id.clone());
-                                this.schedule_hide(None, Some(id.clone()), cx);
-                            }
-                            cx.notify();
-                        })),
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if !this.revealed_custom.remove(&id) {
+                            this.revealed_custom.insert(id.clone());
+                            this.schedule_hide(None, Some(id.clone()), cx);
+                        }
+                        cx.notify();
+                    })),
                 )
             })
             .child(
@@ -1212,9 +1264,9 @@ impl ItemDetail {
                     "copy",
                     tr("Copy"),
                 )
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.copy(value.clone(), concealed, window, cx)
-                    })),
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.copy(value.clone(), concealed, window, cx)
+                })),
             )
             .into_any_element()
     }
@@ -1231,9 +1283,9 @@ impl ItemDetail {
                 .child(
                     div()
                         .text_xs()
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .font_weight(FontWeight::MEDIUM)
                         .text_color(p.muted_foreground)
-                        .child(label.to_uppercase()),
+                        .child(label),
                 )
                 .child(field)
         };
@@ -1269,16 +1321,12 @@ impl ItemDetail {
                 })
                 .into_any_element()
         } else {
-            div()
-                .px_2()
-                .py_0p5()
-                .rounded(px(4.))
-                .bg(p.info_bg)
-                .text_color(p.info)
-                .text_xs()
-                .font_weight(FontWeight::MEDIUM)
-                .child(tr(fields::category_label(current_cat)))
-                .into_any_element()
+            widgets::tag(
+                tr(fields::category_label(current_cat)),
+                tone,
+                tone.opacity(0.14),
+            )
+            .into_any_element()
         };
 
         let edit_url = editor
@@ -1374,21 +1422,47 @@ impl ItemDetail {
                     .gap_2()
                     .child(div().w(px(160.)).child(Input::new(&f.label)))
                     .child(
-                        div().flex_1().min_w_0().child(
-                            Input::new(&f.value)
-                                .when(f.kind == FieldKind::Concealed, |el| el.mask_toggle()),
-                        ),
+                        div().flex_1().min_w_0().child(match &f.value {
+                            CustomValue::Text(input) => Input::new(input)
+                                .when(f.kind == FieldKind::Concealed, |el| el.mask_toggle())
+                                .into_any_element(),
+                            CustomValue::Date(picker) => DatePicker::new(picker)
+                                .placeholder(tr("Pick a date"))
+                                .cleanable(true)
+                                .into_any_element(),
+                            CustomValue::Flag(on) => h_flex()
+                                .h(px(32.))
+                                .items_center()
+                                .gap_2()
+                                .child(Switch::new(("cf-flag", i)).checked(*on).on_click(
+                                    cx.listener(move |this, on: &bool, _, cx| {
+                                        if let Some(field) =
+                                            this.editor.as_mut().and_then(|e| e.custom.get_mut(i))
+                                        {
+                                            field.value = CustomValue::Flag(*on);
+                                        }
+                                        cx.notify();
+                                    }),
+                                ))
+                                .child(div().text_sm().child(if *on {
+                                    tr("Yes")
+                                } else {
+                                    tr("No")
+                                }))
+                                .into_any_element(),
+                        }),
                     )
                     .child(
-                        widgets::icon_button(("remove-cf", i), "trash", tr("Delete"))
-                            .on_click(cx.listener(move |this, _, _, cx| {
+                        widgets::icon_button(("remove-cf", i), "trash", tr("Delete")).on_click(
+                            cx.listener(move |this, _, _, cx| {
                                 if let Some(editor) = &mut this.editor {
                                     if i < editor.custom.len() {
                                         editor.custom.remove(i);
                                     }
                                 }
                                 cx.notify();
-                            })),
+                            }),
+                        ),
                     )
                     .into_any_element()
             })
@@ -1423,10 +1497,16 @@ impl ItemDetail {
                         h_flex()
                             .gap_2()
                             .child(
-                                widgets::toolbar_icon_button("add-text-field", "plus", tr("Text Field"))
-                                    .on_click(cx.listener(|this, _, window, cx| {
+                                widgets::toolbar_icon_button(
+                                    "add-text-field",
+                                    "plus",
+                                    tr("Text Field"),
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, window, cx| {
                                         this.add_custom_field(FieldKind::Text, window, cx)
-                                    })),
+                                    },
+                                )),
                             )
                             .child(
                                 widgets::toolbar_icon_button(
@@ -1434,18 +1514,44 @@ impl ItemDetail {
                                     "plus",
                                     tr("Hidden Field"),
                                 )
-                                    .on_click(cx.listener(|this, _, window, cx| {
+                                .on_click(cx.listener(
+                                    |this, _, window, cx| {
                                         this.add_custom_field(FieldKind::Concealed, window, cx)
-                                    })),
+                                    },
+                                )),
+                            )
+                            .child(
+                                widgets::toolbar_icon_button(
+                                    "add-flag-field",
+                                    "plus",
+                                    tr("Yes/No Field"),
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, window, cx| {
+                                        this.add_custom_field(FieldKind::Boolean, window, cx)
+                                    },
+                                )),
+                            )
+                            .child(
+                                widgets::toolbar_icon_button(
+                                    "add-date-field",
+                                    "plus",
+                                    tr("Date Field"),
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, window, cx| {
+                                        this.add_custom_field(FieldKind::Date, window, cx)
+                                    },
+                                )),
                             ),
                     ),
             )
             .child(
                 Self::card(
                     if editor.category == Category::SecureNote {
-                        tr("SECURE NOTE CONTENT")
+                        tr("Secure Note Content")
                     } else {
-                        tr("NOTES")
+                        tr("Notes")
                     },
                     cx,
                 )
@@ -1476,7 +1582,13 @@ impl Render for ItemDetail {
                 .id("detail-scroll")
                 .size_full()
                 .overflow_y_scroll()
-                .child(div().w_full().p_6().child(body)),
+                .child(
+                    div()
+                        .w_full()
+                        .max_w(metrics::INSPECTOR_MAX_W)
+                        .p(metrics::SPACE_XL)
+                        .child(body),
+                ),
         )
     }
 }
@@ -1506,5 +1618,24 @@ fn format_size(bytes: u64) -> String {
         format!("{bytes} B")
     } else {
         format!("{size:.1} {}", UNITS[unit])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn custom_flag_and_date_values_parse() {
+        for yes in ["true", "1", "yes", "On", " TRUE "] {
+            assert!(flag_value(yes), "{yes}");
+        }
+        for no in ["false", "0", "", "no", "maybe"] {
+            assert!(!flag_value(no), "{no}");
+        }
+        let date = parse_field_date("2026-12-16").expect("iso date");
+        assert_eq!(date.strftime("%Y-%m-%d").to_string(), "2026-12-16");
+        assert!(parse_field_date("16/12/2026").is_none());
+        assert!(parse_field_date("2026-02-30").is_none());
     }
 }

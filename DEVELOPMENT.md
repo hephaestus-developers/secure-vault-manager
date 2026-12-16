@@ -78,7 +78,7 @@ flowchart TD
 | **`svm-bridge`** | Bộ định tuyến cầu nối trình duyệt: Xử lý các action Native Messaging từ extension, ghép nối client và cài đặt External Extensions vào Chromium/Windows Registry. |
 | **`svm-transfer`** | Chuyển đổi dữ liệu: Trình nhập dữ liệu từ Bitwarden JSON, 1Password `.1pux`, KeePass XML, trình duyệt CSV; trình xuất file `.svm` mã hóa. |
 | **`svm-system`** | Tích hợp hệ điều hành: Tương tác với Keyring hệ thống (Secret Service / Keychain / Credential Manager), phát hiện sleep/wake để auto-lock. |
-| **`svm-core`** | Lõi ứng dụng: `FfiContext` gom vault, SSH agent, browser bridge, cài đặt và sự kiện thành một API Rust (trả về JSON theo `docs/04. FFI Contract.md`). Vẫn giữ lớp C-ABI cũ (`svm_*`). |
+| **`svm-core`** | Lõi ứng dụng: `FfiContext` gom vault, SSH agent, browser bridge, cài đặt và sự kiện thành một API Rust (trả về JSON theo `docs/04. FFI Contract.md`). |
 | **`svm-desktop`** | Ứng dụng máy tính (binary `svm`) viết bằng GPUI Kit: màn hình khóa, onboarding, danh sách/chi tiết mục, cài đặt, khay hệ thống, chạy một instance. Tài nguyên (icon SVG, bản dịch) nằm trong `crates/svm-desktop/resources/`. |
 | **`svm-native-host`** | Binary trung gian (Relay Host): Đọc/ghi luồng `stdio` chuẩn Native Messaging của trình duyệt và chuyển tiếp đến IPC server của ứng dụng Desktop. |
 | **`svm-cli`** | Công cụ dòng lệnh: Cung cấp giao diện CLI quản lý kho, nhập/xuất, sinh mật khẩu và kiểm tra hệ thống. |
@@ -333,7 +333,7 @@ pnpm lint
 
 ## 7. Giao Tiếp Giữa Ứng Dụng Desktop Và Lõi Rust
 
-Ứng dụng `svm-desktop` liên kết trực tiếp crate `svm-core`; không còn ranh giới C++ hay cxx bridge:
+Ứng dụng `svm-desktop` liên kết trực tiếp crate `svm-core`:
 
 - **Lõi:** `svm_core::FfiContext` ([`crates/svm-core/src/bridge.rs`](crates/svm-core/src/bridge.rs)) trả về các struct kết quả (`FfiStringResult`, `FfiBoolResult`...) với payload JSON theo [04. FFI Contract](docs/04.%20FFI%20Contract.md).
 - **Desktop:** [`crates/svm-desktop/src/core.rs`](crates/svm-desktop/src/core.rs) bọc `FfiContext` thành API có kiểu (`Core`), và chuyển sự kiện của lõi (khóa/mở khóa, mục thay đổi, yêu cầu ký SSH...) thành `CoreEvent` cho `AppState`.
@@ -343,7 +343,6 @@ pnpm lint
 1. Thêm method vào `FfiContext` trong `svm-core`, giữ đúng định dạng JSON đã đặc tả (cập nhật docs/04 nếu đổi hợp đồng).
 2. Bọc method đó trong `Core` (`svm-desktop/src/core.rs`) và parse JSON thành kiểu Rust tại đây, để các view không xử lý JSON thô.
 3. Các lệnh có thể chạy KDF lâu (mở khóa, đổi mật khẩu, nhập/xuất) phải chạy trên background executor, không chặn luồng giao diện.
-4. Lớp C-ABI cũ (`svm_*`, `extern "C"`) vẫn còn trong `svm-core`: mọi hàm `extern "C"` phải bọc `catch_unwind` và giải phóng bộ nhớ qua `svm_free_*`.
 
 ---
 
@@ -403,7 +402,7 @@ docs(dev): add comprehensive developer guide and architecture diagrams
 | [01. BRD](docs/01.%20BRD%20-%20Business%20Requirements%20Document.md) | Yêu cầu nghiệp vụ, mục tiêu chiến lược và phạm vi của hệ thống. |
 | [02. SRS](docs/02.%20SRS%20-%20System%20Requirements%20Specification.md) | Đặc tả chi tiết các yêu cầu chức năng (FR) và phi chức năng (NFR). |
 | [03. SAD](docs/03.%20SAD%20-%20Software%20Architecture%20Document.md) | Kiến trúc phân tầng, phân rã 14 crates, mô hình luồng và xử lý đồng thời. |
-| [04. FFI Contract](docs/04.%20FFI%20Contract.md) | Hợp đồng JSON giữa lõi và ứng dụng, kèm đặc tả lớp C-ABI cũ (sở hữu bộ nhớ, xử lý lỗi). |
+| [04. FFI Contract](docs/04.%20FFI%20Contract.md) | API lõi `FfiContext`: kiểu kết quả, sự kiện và danh mục method. |
 | [05. Vault File Format](docs/05.%20Vault%20File%20Format.md) | Cấu trúc nhị phân tệp `vault.svm` (Header `SVM1`), tệp `biometric.env` (`SVMB`), và chunk `SVMA`. |
 | [06. Extension Bridge Protocol](docs/06.%20Extension%20Bridge%20Protocol.md) | Giao thức Native Messaging và danh mục 15+ action JSON giữa Extension và Desktop. |
 | [07. Passkey Implementation](docs/07.%20Passkey%20Implementation.md) | Kiến trúc Virtual Authenticator FIDO2/WebAuthn, can thiệp MAIN world và Shadow DOM modal. |

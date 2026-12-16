@@ -50,9 +50,9 @@ fn build_chunk_aad_with_id(attachment_id: &str, chunk_idx: u64) -> Vec<u8> {
 }
 
 use svm_crypto::{
-    chacha20_poly1305_decrypt, chacha20_poly1305_encrypt, derive_kek, hex_decode, hex_encode,
+    chacha20_poly1305_decrypt, chacha20_poly1305_encrypt, derive_key, hex_decode, hex_encode,
     is_valid_kdf_iterations, normalize_recovery_key, random_bytes, sha256, zeroize_slice,
-    zeroize_string, LEGACY_KDF_ITERATIONS,
+    zeroize_string, KdfParams, AEAD_ID_CHACHA20_POLY1305, LEGACY_KDF_ITERATIONS,
 };
 use svm_domain::{DomainError, JsonValue};
 use svm_system::{keystore_delete_secret, keystore_get_secret, keystore_set_secret};
@@ -62,8 +62,48 @@ use crate::atomic::{
 };
 use crate::header::{
     VaultHeader, AAD_ATTACHMENT, AAD_ATTACHMENT_V2, AAD_BIOMETRIC, AAD_MASTER_DEK, AAD_PAYLOAD,
-    AAD_RECOVERY_DEK, HEADER_LEN, HEADER_LEN_V1, VAULT_MAGIC, VAULT_VERSION, VAULT_VERSION_V1,
+    AAD_RECOVERY_DEK, HEADER_LEN, HEADER_LEN_V1, HEADER_LEN_V2, HEADER_PREFIX_LEN, VAULT_MAGIC,
+    VAULT_VERSION, VAULT_VERSION_V1, VAULT_VERSION_V2,
 };
+
+/// Phong bì `vault.svm` đã tách: header, Payload Nonce, Payload mã hóa và AAD tương ứng phiên bản.
+struct RawEnvelope {
+    header: VaultHeader,
+    payload_nonce: [u8; 12],
+    encrypted_payload: Vec<u8>,
+    payload_aad: Vec<u8>,
+}
+
+impl RawEnvelope {
+    fn decrypt_payload(&self, dek: &[u8; 32]) -> Result<String, DomainError> {
+        let plain_bytes = chacha20_poly1305_decrypt(
+            dek,
+            &self.payload_nonce,
+            &self.payload_aad,
+            &self.encrypted_payload,
+        )?;
+        String::from_utf8(plain_bytes).map_err(|e| DomainError::Parse(e.to_string()))
+    }
+}
+
+/// Thử mở khe khóa: dẫn xuất KEK theo tham số của khe rồi giải bọc DEK.
+fn unwrap_slot(
+    secret: &str,
+    kdf: &KdfParams,
+    salt: &[u8; 16],
+    nonce: &[u8; 12],
+    aad: &[u8],
+    wrapped: &[u8; 48],
+) -> Result<[u8; 32], DomainError> {
+    let mut kek = derive_key(secret, salt, kdf)?;
+    let res = chacha20_poly1305_decrypt(&kek, nonce, aad, wrapped);
+    zeroize_slice(&mut kek);
+    let mut dek_vec = res.map_err(|_| DomainError::WrongPassword)?;
+    let mut dek = [0u8; 32];
+    dek.copy_from_slice(&dek_vec[..32]);
+    zeroize_slice(&mut dek_vec);
+    Ok(dek)
+}
 
 /// Bộ quản lý hệ thống tệp lưu trữ của kho dữ liệu.
 #[derive(Debug, Clone)]
@@ -209,28 +249,25 @@ impl VaultStorage {
         let mut payload_nonce = [0u8; 12];
         random_bytes(&mut payload_nonce);
 
-        let encrypted_payload =
-            chacha20_poly1305_encrypt(dek, &payload_nonce, AAD_PAYLOAD, payload_json.as_bytes());
+        // Luôn ghi định dạng mới nhất; header nằm trong AAD nên không thể bị sửa lén.
+        let header_bytes = header.to_bytes_v3();
+        let encrypted_payload = chacha20_poly1305_encrypt(
+            dek,
+            &payload_nonce,
+            &header.payload_aad_v3(),
+            payload_json.as_bytes(),
+        );
 
         let mut file_bytes = Vec::with_capacity(HEADER_LEN + encrypted_payload.len());
-        file_bytes.extend_from_slice(VAULT_MAGIC);
-        file_bytes.push(VAULT_VERSION);
-        file_bytes.extend_from_slice(&header.master_iterations.to_le_bytes());
-        file_bytes.extend_from_slice(&header.recovery_iterations.to_le_bytes());
-        file_bytes.extend_from_slice(&header.master_salt);
-        file_bytes.extend_from_slice(&header.master_nonce);
-        file_bytes.extend_from_slice(&header.master_wrapped_dek);
-        file_bytes.extend_from_slice(&header.recovery_salt);
-        file_bytes.extend_from_slice(&header.recovery_nonce);
-        file_bytes.extend_from_slice(&header.recovery_wrapped_dek);
+        file_bytes.extend_from_slice(&header_bytes);
         file_bytes.extend_from_slice(&payload_nonce);
         file_bytes.extend_from_slice(&encrypted_payload);
 
         Self::atomic_write(&self.vault_file_path(), &file_bytes)
     }
 
-    /// Đọc tệp `vault.svm` và tách `VaultHeader`, `payload_nonce`, cùng `encrypted_payload`.
-    fn read_raw_envelope(&self) -> Result<(VaultHeader, [u8; 12], Vec<u8>), DomainError> {
+    /// Đọc tệp `vault.svm` (v1, v2 hoặc v3) và tách header, Payload Nonce, Payload mã hóa.
+    fn read_raw_envelope(&self) -> Result<RawEnvelope, DomainError> {
         let path = self.vault_file_path();
         let bytes = fs::read(&path).map_err(|e| DomainError::Io(e.to_string()))?;
         let too_short = || DomainError::Parse("Corrupted vault.svm file (too short)".to_string());
@@ -242,10 +279,28 @@ impl VaultStorage {
                 "Invalid vault.svm magic or version".to_string(),
             ));
         }
+
+        if bytes[4] == VAULT_VERSION {
+            if bytes.len() < HEADER_LEN + 16 {
+                return Err(too_short());
+            }
+            let header = VaultHeader::from_bytes_v3(&bytes[..HEADER_PREFIX_LEN])?;
+            let mut payload_nonce = [0u8; 12];
+            payload_nonce.copy_from_slice(&bytes[HEADER_PREFIX_LEN..HEADER_LEN]);
+            let payload_aad = header.payload_aad_v3();
+            return Ok(RawEnvelope {
+                header,
+                payload_nonce,
+                encrypted_payload: bytes[HEADER_LEN..].to_vec(),
+                payload_aad,
+            });
+        }
+
+        // Định dạng cũ v1/v2: PBKDF2, AAD Payload cố định. Chỉ đọc, lần ghi sau sẽ thành v3.
         let (master_iterations, recovery_iterations, mut pos) = match bytes[4] {
             VAULT_VERSION_V1 => (LEGACY_KDF_ITERATIONS, LEGACY_KDF_ITERATIONS, 5),
-            VAULT_VERSION => {
-                if bytes.len() < HEADER_LEN + 16 {
+            VAULT_VERSION_V2 => {
+                if bytes.len() < HEADER_LEN_V2 + 16 {
                     return Err(too_short());
                 }
                 let read_u32 = |at: usize| {
@@ -286,12 +341,11 @@ impl VaultStorage {
         let mut payload_nonce = [0u8; 12];
         take(&mut payload_nonce);
 
-        let encrypted_payload = bytes[pos..].to_vec();
-
-        Ok((
-            VaultHeader {
-                master_iterations,
-                recovery_iterations,
+        Ok(RawEnvelope {
+            header: VaultHeader {
+                aead_id: AEAD_ID_CHACHA20_POLY1305,
+                master_kdf: KdfParams::pbkdf2(master_iterations),
+                recovery_kdf: KdfParams::pbkdf2(recovery_iterations),
                 master_salt,
                 master_nonce,
                 master_wrapped_dek,
@@ -300,8 +354,17 @@ impl VaultStorage {
                 recovery_wrapped_dek,
             },
             payload_nonce,
-            encrypted_payload,
-        ))
+            encrypted_payload: bytes[pos..].to_vec(),
+            payload_aad: AAD_PAYLOAD.to_vec(),
+        })
+    }
+
+    /// Phiên bản định dạng của tệp `vault.svm` trên đĩa (None nếu chưa có hoặc không đọc được).
+    pub fn vault_format_version(&self) -> Option<u8> {
+        let mut f = File::open(self.vault_file_path()).ok()?;
+        let mut head = [0u8; 5];
+        f.read_exact(&mut head).ok()?;
+        (&head[0..4] == VAULT_MAGIC).then_some(head[4])
     }
 
     /// Mở khóa và giải mã tệp `vault.svm` bằng Master Password.
@@ -309,26 +372,23 @@ impl VaultStorage {
         &self,
         password: &str,
     ) -> Result<(VaultHeader, [u8; 32], String), DomainError> {
-        let (header, payload_nonce, encrypted_payload) = self.read_raw_envelope()?;
-        let mut master_kek = derive_kek(password, &header.master_salt, header.master_iterations);
-        let mut dek_vec = chacha20_poly1305_decrypt(
-            &master_kek,
-            &header.master_nonce,
+        let env = self.read_raw_envelope()?;
+        let h = &env.header;
+        let mut dek = unwrap_slot(
+            password,
+            &h.master_kdf,
+            &h.master_salt,
+            &h.master_nonce,
             AAD_MASTER_DEK,
-            &header.master_wrapped_dek,
-        )
-        .map_err(|_| DomainError::WrongPassword)?;
-        zeroize_slice(&mut master_kek);
-
-        let mut dek = [0u8; 32];
-        dek.copy_from_slice(&dek_vec[..32]);
-        zeroize_slice(&mut dek_vec);
-
-        let plain_bytes =
-            chacha20_poly1305_decrypt(&dek, &payload_nonce, AAD_PAYLOAD, &encrypted_payload)?;
-        let json_str =
-            String::from_utf8(plain_bytes).map_err(|e| DomainError::Parse(e.to_string()))?;
-        Ok((header, dek, json_str))
+            &h.master_wrapped_dek,
+        )?;
+        match env.decrypt_payload(&dek) {
+            Ok(json_str) => Ok((env.header, dek, json_str)),
+            Err(e) => {
+                zeroize_slice(&mut dek);
+                Err(e)
+            }
+        }
     }
 
     /// Mở khóa và giải mã tệp `vault.svm` bằng Emergency Recovery Key.
@@ -336,48 +396,38 @@ impl VaultStorage {
         &self,
         recovery_key: &str,
     ) -> Result<(VaultHeader, [u8; 32], String), DomainError> {
-        let (header, payload_nonce, encrypted_payload) = self.read_raw_envelope()?;
+        let env = self.read_raw_envelope()?;
+        let h = &env.header;
+        let try_key = |secret: &str| {
+            unwrap_slot(
+                secret,
+                &h.recovery_kdf,
+                &h.recovery_salt,
+                &h.recovery_nonce,
+                AAD_RECOVERY_DEK,
+                &h.recovery_wrapped_dek,
+            )
+        };
         let norm_rec = normalize_recovery_key(recovery_key);
-        let mut recovery_kek =
-            derive_kek(&norm_rec, &header.recovery_salt, header.recovery_iterations);
-        let dek_res = chacha20_poly1305_decrypt(
-            &recovery_kek,
-            &header.recovery_nonce,
-            AAD_RECOVERY_DEK,
-            &header.recovery_wrapped_dek,
-        );
-        zeroize_slice(&mut recovery_kek);
-
-        let mut dek_vec = match dek_res {
-            Ok(v) => v,
-            Err(_) => {
+        let mut dek = match try_key(&norm_rec) {
+            Ok(dek) => dek,
+            Err(DomainError::WrongPassword) => {
+                // Khóa khôi phục cũ có thể được tạo trước khi chuẩn hóa định dạng.
                 let raw_norm = recovery_key.trim().to_uppercase();
-                if raw_norm != norm_rec {
-                    let mut fallback_kek =
-                        derive_kek(&raw_norm, &header.recovery_salt, header.recovery_iterations);
-                    let res = chacha20_poly1305_decrypt(
-                        &fallback_kek,
-                        &header.recovery_nonce,
-                        AAD_RECOVERY_DEK,
-                        &header.recovery_wrapped_dek,
-                    );
-                    zeroize_slice(&mut fallback_kek);
-                    res.map_err(|_| DomainError::WrongPassword)?
-                } else {
+                if raw_norm == norm_rec {
                     return Err(DomainError::WrongPassword);
                 }
+                try_key(&raw_norm)?
             }
+            Err(e) => return Err(e),
         };
-
-        let mut dek = [0u8; 32];
-        dek.copy_from_slice(&dek_vec[..32]);
-        zeroize_slice(&mut dek_vec);
-
-        let plain_bytes =
-            chacha20_poly1305_decrypt(&dek, &payload_nonce, AAD_PAYLOAD, &encrypted_payload)?;
-        let json_str =
-            String::from_utf8(plain_bytes).map_err(|e| DomainError::Parse(e.to_string()))?;
-        Ok((header, dek, json_str))
+        match env.decrypt_payload(&dek) {
+            Ok(json_str) => Ok((env.header, dek, json_str)),
+            Err(e) => {
+                zeroize_slice(&mut dek);
+                Err(e)
+            }
+        }
     }
 
     /// Lưu khóa bọc sinh trắc học vào `biometric.env` kết hợp khóa ngẫu nhiên lưu trong OS Keystore.
@@ -449,12 +499,14 @@ impl VaultStorage {
         dek.copy_from_slice(&dek_vec[..32]);
         zeroize_slice(&mut dek_vec);
 
-        let (header, payload_nonce, encrypted_payload) = self.read_raw_envelope()?;
-        let plain_bytes =
-            chacha20_poly1305_decrypt(&dek, &payload_nonce, AAD_PAYLOAD, &encrypted_payload)?;
-        let json_str =
-            String::from_utf8(plain_bytes).map_err(|e| DomainError::Parse(e.to_string()))?;
-        Ok((header, dek, json_str))
+        let env = self.read_raw_envelope()?;
+        match env.decrypt_payload(&dek) {
+            Ok(json_str) => Ok((env.header, dek, json_str)),
+            Err(e) => {
+                zeroize_slice(&mut dek);
+                Err(e)
+            }
+        }
     }
 
     /// Kiểm tra định danh tệp đính kèm chỉ chứa ký tự an toàn `[a-zA-Z0-9_-]` để chống Path Traversal.
@@ -762,7 +814,8 @@ impl VaultStorage {
         let mut def = JsonValue::new_object();
         def.insert("version", JsonValue::Number(1.0));
         def.insert("theme", JsonValue::String("dark".to_string()));
-        def.insert("language", JsonValue::String("en".to_string()));
+        // First launch shows Vietnamese; the user's choice is saved over it.
+        def.insert("language", JsonValue::String("vi".to_string()));
         def.insert("list_density", JsonValue::String("comfortable".to_string()));
         def.insert("auto_lock_minutes", JsonValue::Number(15.0));
         def.insert("clipboard_clear_seconds", JsonValue::Number(30.0));
@@ -784,6 +837,17 @@ impl VaultStorage {
         def.insert("vaults", JsonValue::new_array());
 
         def
+    }
+
+    /// The interface language and theme the user chose in the desktop app
+    /// (`("vi" | "en", "dark" | "light")`), for the browser extension to match.
+    pub fn ui_preferences(&self) -> (String, String) {
+        let settings =
+            JsonValue::parse(&self.load_settings()).unwrap_or_else(|_| JsonValue::new_object());
+        (
+            settings.get_str_or("language", "vi").to_string(),
+            settings.get_str_or("theme", "dark").to_string(),
+        )
     }
 
     /// Đọc cấu hình `settings.json` từ đĩa (hợp nhất với mặc định nếu thiếu trường).
