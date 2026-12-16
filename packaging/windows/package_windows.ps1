@@ -23,16 +23,29 @@ param(
     [ValidateSet("All", "Inno", "Msi", "Portable")]
     [string]$Target = "All",
 
-    [switch]$SkipBuild = $false
+    [switch]$SkipBuild = $false,
+
+    # Phiên bản đóng gói. Mặc định đọc từ [workspace.package] trong Cargo.toml.
+    [string]$Version = "",
+
+    # Báo lỗi (thay vì bỏ qua) khi thiếu Inno Setup / WiX. Dùng trong CI.
+    [switch]$Strict = $false
 )
 
 $ErrorActionPreference = "Stop"
 
 $AppName = "secure-vault-manager"
 $PkgBaseName = "SecureVaultManager"
-$Version = "2026.12.0"
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $ProjectRoot = (Resolve-Path "$ScriptDir\..\..").Path
+if (-not $Version) {
+    $VersionLine = Select-String -Path (Join-Path $ProjectRoot "Cargo.toml") -Pattern '^version = "(.+)"' | Select-Object -First 1
+    if (-not $VersionLine) { throw "Cannot read version from Cargo.toml" }
+    $Version = $VersionLine.Matches[0].Groups[1].Value
+}
+# MSI ProductVersion: major <= 255, nên 2026.12.0 -> 26.12.0.
+$VersionParts = $Version.Split("-")[0].Split(".")
+$MsiVersion = "{0}.{1}.{2}" -f ([int]$VersionParts[0] % 100), [int]$VersionParts[1], [int]$VersionParts[2]
 $DistDir = Join-Path $ProjectRoot "dist"
 $BundleDir = Join-Path $DistDir "$AppName-$Version-windows-x64"
 
@@ -86,24 +99,18 @@ if (Test-Path $HostBin) { Copy-Item $HostBin -Destination $BundleDir }
 Copy-Item (Join-Path $ScriptDir "svm.ico") -Destination $BundleDir -ErrorAction SilentlyContinue
 Copy-Item (Join-Path $ProjectRoot "README.md") -Destination $BundleDir -ErrorAction SilentlyContinue
 
-# Generate Native Messaging manifests
-$ChromeJson = @{
-    name = "io.hephaestus.secure_vault_manager"
-    description = "Secure Vault Manager Native Messaging Host"
-    path = "svm-native-host.exe"
-    type = "stdio"
-    allowed_origins = @("chrome-extension://jfgmpgpijiloaglplchmjomeboglioec/")
-} | ConvertTo-Json -Depth 4
-Set-Content -Path (Join-Path $BundleDir "native-messaging\chrome.json") -Value $ChromeJson
-
-$FirefoxJson = @{
-    name = "io.hephaestus.secure_vault_manager"
-    description = "Secure Vault Manager Native Messaging Host"
-    path = "svm-native-host.exe"
-    type = "stdio"
-    allowed_extensions = @("svm@hephaestus.io")
-} | ConvertTo-Json -Depth 4
-Set-Content -Path (Join-Path $BundleDir "native-messaging\firefox.json") -Value $FirefoxJson
+# Generate Native Messaging manifests from the shared templates.
+# Trên Windows, "path" tương đối được tính từ thư mục chứa manifest (native-messaging\),
+# nên host nằm ở thư mục cha.
+$NmDir = Join-Path $ProjectRoot "packaging\native-messaging"
+$Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+foreach ($Browser in @("chrome", "firefox")) {
+    $Template = [System.IO.File]::ReadAllText((Join-Path $NmDir "$Browser.json.in"))
+    $Manifest = $Template.Replace("@SVM_NATIVE_HOST_PATH@", "..\\svm-native-host.exe")
+    [System.IO.File]::WriteAllText((Join-Path $BundleDir "native-messaging\$Browser.json"), $Manifest, $Utf8NoBom)
+}
+Copy-Item (Join-Path $ProjectRoot "LICENSE") -Destination (Join-Path $BundleDir "LICENSE.txt") -ErrorAction SilentlyContinue
+Copy-Item (Join-Path $ProjectRoot "packaging\THIRD-PARTY-NOTICES.txt") -Destination $BundleDir -ErrorAction SilentlyContinue
 
 # -----------------------------------------------------------------------------
 # 4. Build Inno Setup Installer (.exe)
@@ -117,8 +124,11 @@ if ($Target -eq "All" -or $Target -eq "Inno") {
 
     if ($IsccCmd) {
         $IssFile = Join-Path $ScriptDir "svm.iss"
-        & $IsccCmd "/Q" "/DSourceBundleDir=$BundleDir" $IssFile
+        & $IsccCmd "/Q" "/DSourceBundleDir=$BundleDir" "/DMyAppVersion=$Version" "/DOutputDir=$DistDir" $IssFile
+        if ($LASTEXITCODE -ne 0) { throw "Inno Setup compilation failed" }
         Write-Host "       ✓ Generated: $DistDir\$PkgBaseName-$Version-Setup.exe" -ForegroundColor Green
+    } elseif ($Strict) {
+        throw "Inno Setup (ISCC.exe) not found"
     } else {
         Write-Host "   [!] Inno Setup (ISCC.exe) not found. Skipping .exe installer." -ForegroundColor DarkYellow
     }
@@ -133,15 +143,15 @@ if ($Target -eq "All" -or $Target -eq "Msi") {
     $WxsFile = Join-Path $ScriptDir "svm.wxs"
 
     if (Get-Command wix -ErrorAction SilentlyContinue) {
-        & wix build -arch x64 $WxsFile -d SourceDir="$BundleDir" -o $MsiOutput
+        # svm.wxs dùng schema WiX v4+ (wix build); WiX v3 (candle/light) không còn được hỗ trợ.
+        & wix build -arch x64 $WxsFile -d "SourceDir=$BundleDir" -d "ProductVersion=$MsiVersion" -o $MsiOutput
+        if ($LASTEXITCODE -ne 0) { throw "WiX build failed" }
+        Remove-Item ($MsiOutput -replace '\.msi$', '.wixpdb') -Force -ErrorAction SilentlyContinue
         Write-Host "       ✓ Generated: $MsiOutput" -ForegroundColor Green
-    } elseif (Get-Command candle -ErrorAction SilentlyContinue) {
-        & candle -arch x64 -dSourceDir="$BundleDir" $WxsFile -out "$ScriptDir\"
-        & light -ext WixUIExtension "$ScriptDir\svm.wixobj" -out $MsiOutput
-        Remove-Item "$ScriptDir\*.wixobj", "$ScriptDir\*.wixpdb" -Force -ErrorAction SilentlyContinue
-        Write-Host "       ✓ Generated: $MsiOutput" -ForegroundColor Green
+    } elseif ($Strict) {
+        throw "WiX Toolset v4+ (wix) not found"
     } else {
-        Write-Host "   [!] WiX Toolset not found. Skipping .msi installer." -ForegroundColor DarkYellow
+        Write-Host "   [!] WiX Toolset v4+ (wix) not found. Skipping .msi installer." -ForegroundColor DarkYellow
     }
 }
 

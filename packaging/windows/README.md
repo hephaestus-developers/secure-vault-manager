@@ -9,7 +9,7 @@ Tài liệu hướng dẫn biên dịch và đóng gói Secure Vault Manager tr�
 - Visual Studio 2022 C++ Build Tools (MSVC linker cho Rust).
 - Rust toolchain (`stable-x86_64-pc-windows-msvc`).
 - Inno Setup 6 (để build file `Setup.exe` qua lệnh `iscc`).
-- WiX Toolset v3.11+ (để build file Enterprise `.msi` qua `candle` & `light`).
+- WiX Toolset v5 (để build file Enterprise `.msi` qua lệnh `wix build`): `dotnet tool install --global wix --version 5.0.2`.
 
 ---
 
@@ -68,3 +68,15 @@ Toàn bộ sản phẩm phân phối xuất xưởng sẽ được tập trung t
 - **Bản Debug**:
   - `SecureVaultManager-2026.12.0-debug-Setup.exe` (Inno Setup)
   - `SecureVaultManager-2026.12.0-debug-x64.msi` (Enterprise MSI)
+
+---
+
+## 4. Phát hành tự động (GitHub Actions)
+
+Workflow `.github/workflows/release.yml` tự build `.deb` (Ubuntu 22.04) và `Setup.exe` / `.msi` / portable `.zip` (Windows), rồi tạo GitHub Release kèm `SHA256SUMS` khi đẩy tag:
+
+```bash
+git tag v2026.12.0 && git push origin v2026.12.0
+```
+
+Tag phải khớp `version` trong `Cargo.toml` (cho phép hậu tố pre-release như `v2026.12.0-rc1`, được đánh dấu là pre-release). Chạy tay workflow (Run workflow) chỉ build và tải artifact lên, không tạo Release.

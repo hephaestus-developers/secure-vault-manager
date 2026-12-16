@@ -1,0 +1,165 @@
+name: Release
+
+# Phát hành bộ cài đặt khi đẩy tag phiên bản (vd: v2026.12.0).
+# Chạy tay (workflow_dispatch) chỉ build và tải artifact lên, không tạo GitHub Release.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  WIX_VERSION: "5.0.2"
+
+jobs:
+  version:
+    name: Resolve version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      prerelease: ${{ steps.v.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: v
+        shell: bash
+        run: |
+          cargo_version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)"
+          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            version="${GITHUB_REF_NAME#v}"
+            # Tag phải khớp phiên bản workspace (bỏ hậu tố pre-release như -rc1).
+            if [[ "${version%%-*}" != "${cargo_version}" ]]; then
+              echo "::error::Tag ${GITHUB_REF_NAME} không khớp version ${cargo_version} trong Cargo.toml"
+              exit 1
+            fi
+          else
+            version="${cargo_version}"
+          fi
+          prerelease=false
+          [[ "${version}" == *-* ]] && prerelease=true
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+          echo "prerelease=${prerelease}" >> "$GITHUB_OUTPUT"
+          echo "Version: ${version} (prerelease=${prerelease})"
+
+  linux-deb:
+    name: Debian / Ubuntu (.deb)
+    needs: version
+    # Build trên bản Ubuntu cũ nhất còn hỗ trợ để gói chạy được trên nhiều distro (glibc thấp).
+    runs-on: ubuntu-22.04
+    env:
+      SVM_VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build dependencies
+        run: >-
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends
+          pkg-config libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libx11-xcb-dev
+          libwayland-dev libfontconfig-dev libfreetype-dev dpkg-dev binutils
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-linux
+      - name: Build .deb
+        run: bash packaging/linux/build-deb.sh --release
+      - name: Inspect package
+        run: |
+          deb="build/packages/secure-vault-manager_${SVM_VERSION}_amd64.deb"
+          dpkg-deb --info "$deb"
+          dpkg-deb --contents "$deb"
+      - name: Smoke test install
+        run: |
+          sudo apt-get install -y "./build/packages/secure-vault-manager_${SVM_VERSION}_amd64.deb"
+          test -x /opt/secure-vault-manager/bin/svm
+          svm-cli --version || svm-cli --help
+          sudo apt-get remove -y secure-vault-manager
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-deb
+          path: build/packages/*.deb
+          if-no-files-found: error
+
+  windows:
+    name: Windows (.exe / .msi)
+    needs: version
+    runs-on: windows-latest
+    env:
+      SVM_VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-windows
+      - name: Install Inno Setup
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress }
+          if (-not (Test-Path $iscc)) { throw "Inno Setup installation failed" }
+          Split-Path $iscc | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+      - name: Install WiX Toolset
+        shell: pwsh
+        run: |
+          dotnet tool install --global wix --version $env:WIX_VERSION
+          $tools = Join-Path $env:USERPROFILE ".dotnet\tools"
+          $env:PATH = "$tools;$env:PATH"
+          $tools | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+          wix --version
+      - name: Build installers
+        shell: pwsh
+        run: ./packaging/windows/package_windows.ps1 -Configuration Release -Target All -Version $env:SVM_VERSION -Strict
+      - name: Verify outputs
+        shell: pwsh
+        run: |
+          $expected = @(
+            "dist/SecureVaultManager-$env:SVM_VERSION-Setup.exe",
+            "dist/SecureVaultManager-$env:SVM_VERSION-windows-x64.msi",
+            "dist/SecureVaultManager-$env:SVM_VERSION-windows-x64-portable.zip"
+          )
+          foreach ($f in $expected) { if (-not (Test-Path $f)) { throw "Missing $f" } }
+          Get-ChildItem dist -File | Select-Object Name, Length
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-installers
+          path: |
+            dist/*-Setup.exe
+            dist/*.msi
+            dist/*-portable.zip
+          if-no-files-found: error
+
+  publish:
+    name: Publish GitHub Release
+    needs: [version, linux-deb, windows]
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release
+          merge-multiple: true
+      - name: Generate checksums
+        working-directory: release
+        run: |
+          sha256sum -- * > SHA256SUMS
+          cat SHA256SUMS
+      - uses: softprops/action-gh-release@v2
+        with:
+          name: Secure Vault Manager ${{ needs.version.outputs.version }}
+          tag_name: ${{ github.ref_name }}
+          prerelease: ${{ needs.version.outputs.prerelease == 'true' }}
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          files: |
+            release/*.deb
+            release/*.exe
+            release/*.msi
+            release/*.zip
+            release/SHA256SUMS

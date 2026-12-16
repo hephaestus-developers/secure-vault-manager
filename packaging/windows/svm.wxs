@@ -1,44 +1,48 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+<!--
+  WiX Toolset v4/v5 source for the Secure Vault Manager MSI.
+  Build: wix build -arch x64 svm.wxs -d SourceDir=<bundle dir> -d ProductVersion=26.12.0 -o out.msi
+  ProductVersion phải theo dạng MSI (major <= 255): 2026.12.0 -> 26.12.0.
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
   <?ifndef SourceDir?>
     <?define SourceDir = "..\..\dist\secure-vault-manager-2026.12.0-windows-x64"?>
   <?endif?>
+  <?ifndef ProductVersion?>
+    <?define ProductVersion = "26.12.0"?>
+  <?endif?>
 
-  <Product Id="*" 
-           Name="Secure Vault Manager" 
-           Language="1033" 
-           Version="26.11.0.0" 
-           Manufacturer="Hephaestus Developers" 
-           UpgradeCode="9D86F972-35F9-4BFB-A6AE-E6930AE46E4C">
-           
-    <Package InstallerVersion="500" 
-             Compressed="yes" 
-             InstallScope="perMachine" 
-             Platform="x64" 
-             Description="Secure Vault Manager Enterprise Installer" />
+  <Package Name="Secure Vault Manager"
+           Language="1033"
+           Version="$(var.ProductVersion)"
+           Manufacturer="Hephaestus Developers"
+           UpgradeCode="9D86F972-35F9-4BFB-A6AE-E6930AE46E4C"
+           InstallerVersion="500"
+           Compressed="yes"
+           Scope="perMachine">
+    <SummaryInformation Description="Secure Vault Manager Enterprise Installer" />
 
     <MajorUpgrade DowngradeErrorMessage="A newer version of [ProductName] is already installed." />
     <MediaTemplate EmbedCab="yes" />
 
     <Icon Id="svm.ico" SourceFile="svm.ico" />
     <Property Id="ARPPRODUCTICON" Value="svm.ico" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/hephaestus-developers/secure-vault-manager" />
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="Secure Vault Manager">
+        <Directory Id="NATIVEMSGFOLDER" Name="native-messaging" />
+      </Directory>
+    </StandardDirectory>
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Directory Id="ApplicationProgramsFolder" Name="Secure Vault Manager" />
+    </StandardDirectory>
 
     <Feature Id="ProductFeature" Title="Secure Vault Manager" Level="1">
       <ComponentGroupRef Id="ProductComponents" />
       <ComponentRef Id="ApplicationShortcut" />
     </Feature>
-  </Product>
-
-  <Fragment>
-    <Directory Id="TARGETDIR" Name="SourceDir">
-      <Directory Id="ProgramFiles64Folder">
-        <Directory Id="INSTALLFOLDER" Name="Secure Vault Manager" />
-      </Directory>
-      <Directory Id="ProgramMenuFolder">
-        <Directory Id="ApplicationProgramsFolder" Name="Secure Vault Manager" />
-      </Directory>
-    </Directory>
-  </Fragment>
+  </Package>
 
   <Fragment>
     <DirectoryRef Id="ApplicationProgramsFolder">
@@ -56,21 +60,29 @@
   </Fragment>
 
   <Fragment>
-    <ComponentGroup Id="ProductComponents" Directory="INSTALLFOLDER">
-      <Component Id="svm.exe" Guid="08C1BD82-BF20-410A-8A46-BF38EBE96734" Win64="yes">
+    <ComponentGroup Id="ProductComponents">
+      <Component Id="svm.exe" Directory="INSTALLFOLDER" Guid="08C1BD82-BF20-410A-8A46-BF38EBE96734">
         <File Id="svm.exe" Source="$(var.SourceDir)\svm.exe" KeyPath="yes" />
       </Component>
-      <Component Id="svm_cli.exe" Guid="C6B2BD91-8AF2-498A-824A-735914C2361B" Win64="yes">
+      <Component Id="svm_cli.exe" Directory="INSTALLFOLDER" Guid="C6B2BD91-8AF2-498A-824A-735914C2361B">
         <File Id="svm_cli.exe" Source="$(var.SourceDir)\svm-cli.exe" KeyPath="yes" />
       </Component>
-      <Component Id="svm_native_host.exe" Guid="84E1DE8F-5F84-48FE-98B2-9F1B2B3C4D5E" Win64="yes">
+      <Component Id="svm_native_host.exe" Directory="INSTALLFOLDER" Guid="84E1DE8F-5F84-48FE-98B2-9F1B2B3C4D5E">
         <File Id="svm_native_host.exe" Source="$(var.SourceDir)\svm-native-host.exe" KeyPath="yes" />
       </Component>
-      <Component Id="svm_native_manifests" Guid="A7D2C9E4-1B3F-4E8A-9D2C-5F6B7A8C9E0D" Win64="yes">
-        <RegistryValue Root="HKLM" Key="Software\Google\Chrome\NativeMessagingHosts\io.hephaestus.secure_vault_manager" Type="string" Value="[INSTALLFOLDER]native-messaging\chrome.json" Action="write" KeyPath="yes" />
-        <RegistryValue Root="HKLM" Key="Software\Microsoft\Edge\NativeMessagingHosts\io.hephaestus.secure_vault_manager" Type="string" Value="[INSTALLFOLDER]native-messaging\chrome.json" Action="write" />
-        <RegistryValue Root="HKLM" Key="Software\BraveSoftware\Brave-Browser\NativeMessagingHosts\io.hephaestus.secure_vault_manager" Type="string" Value="[INSTALLFOLDER]native-messaging\chrome.json" Action="write" />
-        <RegistryValue Root="HKLM" Key="Software\Mozilla\NativeMessagingHosts\io.hephaestus.secure_vault_manager" Type="string" Value="[INSTALLFOLDER]native-messaging\firefox.json" Action="write" />
+      <Component Id="svm_docs" Directory="INSTALLFOLDER" Guid="3F0B6C51-9E2A-4D7B-8C14-6A5E2F7D9B03">
+        <File Id="LICENSE.txt" Source="$(var.SourceDir)\LICENSE.txt" KeyPath="yes" />
+        <File Id="THIRD_PARTY_NOTICES.txt" Source="$(var.SourceDir)\THIRD-PARTY-NOTICES.txt" />
+      </Component>
+      <Component Id="svm_native_manifest_files" Directory="NATIVEMSGFOLDER" Guid="5B7E1A2C-4D3F-4F60-A9B8-1C2D3E4F5A6B">
+        <File Id="chrome.json" Source="$(var.SourceDir)\native-messaging\chrome.json" KeyPath="yes" />
+        <File Id="firefox.json" Source="$(var.SourceDir)\native-messaging\firefox.json" />
+      </Component>
+      <Component Id="svm_native_manifests" Directory="INSTALLFOLDER" Guid="A7D2C9E4-1B3F-4E8A-9D2C-5F6B7A8C9E0D">
+        <RegistryValue Root="HKLM" Key="Software\Google\Chrome\NativeMessagingHosts\io.hephaestus.secure_vault_manager" Type="string" Value="[NATIVEMSGFOLDER]chrome.json" KeyPath="yes" />
+        <RegistryValue Root="HKLM" Key="Software\Microsoft\Edge\NativeMessagingHosts\io.hephaestus.secure_vault_manager" Type="string" Value="[NATIVEMSGFOLDER]chrome.json" />
+        <RegistryValue Root="HKLM" Key="Software\BraveSoftware\Brave-Browser\NativeMessagingHosts\io.hephaestus.secure_vault_manager" Type="string" Value="[NATIVEMSGFOLDER]chrome.json" />
+        <RegistryValue Root="HKLM" Key="Software\Mozilla\NativeMessagingHosts\io.hephaestus.secure_vault_manager" Type="string" Value="[NATIVEMSGFOLDER]firefox.json" />
       </Component>
     </ComponentGroup>
   </Fragment>

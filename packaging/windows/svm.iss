@@ -1,12 +1,18 @@
 ; Inno Setup Script for Secure Vault Manager
 #define MyAppName "Secure Vault Manager"
-#define MyAppVersion "2026.12.0"
+#ifndef MyAppVersion
+  #define MyAppVersion "2026.12.0"
+#endif
 #define MyAppPublisher "Hephaestus Developers"
 #define MyAppURL "https://github.com/hephaestus-developers/secure-vault-manager"
 #define MyAppExeName "svm.exe"
 
 #ifndef SourceBundleDir
-  #define SourceBundleDir "..\..\dist\secure-vault-manager-2026.12.0-windows-x64"
+  #define SourceBundleDir "..\..\dist\secure-vault-manager-" + MyAppVersion + "-windows-x64"
+#endif
+
+#ifndef OutputDir
+  #define OutputDir "..\..\dist"
 #endif
 
 [Setup]
@@ -19,14 +25,16 @@ AppSupportURL={#MyAppURL}
 AppUpdatesURL={#MyAppURL}
 DefaultDirName={autopf}\{#MyAppName}
 DisableProgramGroupPage=yes
-LicenseFile=..\LICENSE.LGPLv3
-OutputDir=..\..\dist
+LicenseFile=..\..\LICENSE
+OutputDir={#OutputDir}
 OutputBaseFilename=SecureVaultManager-{#MyAppVersion}-Setup
 SetupIconFile=svm.ico
 Compression=lzma2/ultra64
 SolidCompression=yes
 WizardStyle=modern
-ArchitecturesInstallIn64BitMode=x64
+ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
+UninstallDisplayIcon={app}\{#MyAppExeName}
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"

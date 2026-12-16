@@ -12,7 +12,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 
 PKG_BASE_NAME="secure-vault-manager"
-PKG_VERSION="2026.12.0"
+# Phiên bản: ưu tiên biến môi trường SVM_VERSION (CI truyền từ tag), mặc định đọc từ Cargo.toml.
+PKG_VERSION="${SVM_VERSION:-$(sed -n 's/^version = "\(.*\)"/\1/p' "${ROOT_DIR}/Cargo.toml" | head -n1)}"
 PKG_ARCH="amd64"
 BUILD_MODE="release"
 
@@ -170,8 +171,12 @@ if [[ "${BUILD_MODE}" == "debug" ]]; then
     PROVIDES_LINE="Provides: secure-vault-manager"
 fi
 
+# Phiên bản glibc tối thiểu: lấy symbol GLIBC_x.y cao nhất mà các binary thực sự tham chiếu.
+GLIBC_MIN="$(objdump -T "${OPT_DIR}/bin/"* 2>/dev/null | grep -o 'GLIBC_[0-9][0-9.]*' | sed 's/GLIBC_//' | sort -uV | tail -n1 || true)"
+GLIBC_MIN="${GLIBC_MIN:-2.31}"
+
 # svm links libxcb / libxkbcommon and loads Vulkan (or EGL) and Wayland at runtime.
-DEPENDS_LIST="libc6 (>= 2.31), libxcb1, libxkbcommon0, libxkbcommon-x11-0, libvulkan1 | libegl1"
+DEPENDS_LIST="libc6 (>= ${GLIBC_MIN}), libxcb1, libxkbcommon0, libxkbcommon-x11-0, libvulkan1 | libegl1"
 
 cat << EOF > "${STAGING_DIR}/DEBIAN/control"
 Package: ${PKG_NAME}
