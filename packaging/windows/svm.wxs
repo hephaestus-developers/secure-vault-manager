@@ -25,7 +25,7 @@
     <MajorUpgrade DowngradeErrorMessage="A newer version of [ProductName] is already installed." />
     <MediaTemplate EmbedCab="yes" />
 
-    <Icon Id="svm.ico" SourceFile="svm.ico" />
+    <Icon Id="svm.ico" SourceFile="$(var.SourceDir)\svm.ico" />
     <Property Id="ARPPRODUCTICON" Value="svm.ico" />
     <Property Id="ARPURLINFOABOUT" Value="https://github.com/hephaestus-developers/secure-vault-manager" />
 
