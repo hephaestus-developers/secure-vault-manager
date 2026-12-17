@@ -194,7 +194,11 @@ mod imp {
         let Some(svg) = crate::assets::resource("icons/brand/app_logo.svg") else {
             return Vec::new();
         };
-        let Ok(tree) = resvg::usvg::Tree::from_data(svg, &resvg::usvg::Options::default()) else {
+        let Ok(tree) = resvg::usvg::Tree::from_data(
+            svg,
+            &resvg::usvg::Options::default(),
+            &resvg::usvg::Resolvers::default(),
+        ) else {
             return Vec::new();
         };
         [22u32, 32, 48, 64]

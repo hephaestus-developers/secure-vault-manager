@@ -1,7 +1,7 @@
 //! OS integration the toolkit does not provide: launch at login, session
 //! lock / sleep notifications, and detection of installed browsers.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use futures::channel::mpsc::{unbounded, UnboundedReceiver};
 
@@ -509,7 +509,7 @@ fn chromium_user_data_dirs(browser_id: &str) -> Vec<PathBuf> {
     dirs
 }
 
-fn has_svm_store_extension_dir(extensions_dir: &PathBuf) -> bool {
+fn has_svm_store_extension_dir(extensions_dir: &Path) -> bool {
     let ext_dir = extensions_dir.join("jfgmpgpijiloaglplchmjomeboglioec");
     let Ok(versions) = std::fs::read_dir(ext_dir) else {
         return false;
@@ -519,7 +519,7 @@ fn has_svm_store_extension_dir(extensions_dir: &PathBuf) -> bool {
         .any(|v| v.path().join("manifest.json").is_file())
 }
 
-fn has_svm_in_chromium_prefs(pref_path: &PathBuf) -> bool {
+fn has_svm_in_chromium_prefs(pref_path: &Path) -> bool {
     let Ok(content) = std::fs::read_to_string(pref_path) else {
         return false;
     };
