@@ -105,15 +105,17 @@ secure-vault-manager/
 │   ├── scripts/             # build.mjs, post-build.js
 │   └── dist/                # Thư mục đích sau khi build (chrome/, firefox/, .zip)
 ├── packaging/               # Cấu hình đóng gói hệ thống (.deb, .rpm, AppImage, .iss, .wxs)
-├── scripts/                 # Bộ script chuẩn hóa quy trình phát triển
-│   ├── build.sh             # Biên dịch workspace bằng Cargo (Debug/Release)
-│   ├── run.sh               # Chạy ứng dụng Desktop, CLI hoặc Native Host
-│   ├── build-extension.sh   # Biên dịch & đóng gói Browser Extension
-│   ├── install-native-host.sh # Cài đặt manifest Native Host cục bộ cho dev
-│   ├── test.sh              # Chạy toàn bộ bộ kiểm thử Cargo (unit + doc)
-│   ├── lint.sh              # Kiểm tra chất lượng mã (Clippy, Rustdoc, oxlint)
-│   ├── format.sh            # Định dạng mã nguồn (rustfmt, prettier)
-│   └── clean.sh             # Dọn dẹp build artifacts
+├── scripts/                 # Bộ script chuẩn hóa quy trình phát triển (.sh cho Linux/macOS, .ps1 cho Windows)
+│   ├── build.{sh,ps1}       # Biên dịch workspace bằng Cargo (Debug/Release)
+│   ├── run.{sh,ps1}         # Chạy ứng dụng Desktop, CLI hoặc Native Host
+│   ├── build-extension.{sh,ps1} # Biên dịch & đóng gói Browser Extension
+│   ├── install-native-host.{sh,ps1} # Cài đặt manifest Native Host cục bộ cho dev
+│   ├── test.{sh,ps1}        # Chạy toàn bộ bộ kiểm thử Cargo (unit + doc)
+│   ├── lint.{sh,ps1}        # Kiểm tra chất lượng mã (Clippy, Rustdoc, oxlint)
+│   ├── format.{sh,ps1}      # Định dạng mã nguồn (rustfmt, prettier)
+│   ├── clean.{sh,ps1}       # Dọn dẹp build artifacts
+│   ├── package.{sh,ps1}     # Đóng gói phân phối theo hệ điều hành
+│   └── generate-manifest.{sh,ps1} # Sinh SHA256SUMS và release-manifest.json
 └── docs/                    # 12 tài liệu đặc tả kiến trúc & kỹ thuật chi tiết
 ```
 
@@ -178,57 +180,86 @@ curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
 
 </details>
 
+<details>
+<summary><b>Windows (PowerShell)</b></summary>
+
+1. Cài đặt **Visual Studio Build Tools** (hoặc Visual Studio) với workload **Desktop development with C++** (MSVC toolchain + Windows SDK).
+2. Cài đặt Rust và Node.js/pnpm:
+
+```powershell
+# Cài đặt Rust qua winget (hoặc tải rustup-init.exe từ https://rustup.rs)
+winget install Rustlang.Rustup
+rustup component add rustfmt clippy
+
+# Cài đặt Node.js LTS và kích hoạt pnpm
+winget install OpenJS.NodeJS.LTS
+corepack enable
+corepack prepare pnpm@latest --activate
+```
+
+> **Lưu ý PowerShell Execution Policy:** Nếu lần đầu chạy script `.ps1` bị chặn, hãy mở khóa cho user hiện tại bằng lệnh:
+> `Set-ExecutionPolicy -ExecutionPolicy RemoteSigned -Scope CurrentUser`
+
+</details>
+
 ---
 
 ## 4. Quy Trình Biên Dịch & Khởi Chạy (Build & Run)
 
-Tất cả các thao tác chính đều được tự động hóa thông qua các script trong thư mục `scripts/`:
+Tất cả các thao tác chính đều được tự động hóa thông qua các script trong thư mục `scripts/` (hỗ trợ cả `.sh` trên Linux/macOS và `.ps1` trên Windows PowerShell):
 
-### 4.1. Biên Dịch Dự Án (`scripts/build.sh`)
+### 4.1. Biên Dịch Dự Án (`scripts/build.sh` / `scripts/build.ps1`)
 
 ```bash
-# Biên dịch toàn bộ workspace ở chế độ Debug (mặc định, kết quả ở target/debug)
-./scripts/build.sh
-
-# Biên dịch toàn bộ ở chế độ tối ưu Release (kết quả ở target/release)
-./scripts/build.sh --release
-
-# Chỉ biên dịch ứng dụng Desktop (binary svm)
-./scripts/build.sh --app-only
-
-# Chỉ biên dịch lõi svm-core
-./scripts/build.sh --core-only
-
-# Chỉ biên dịch công cụ dòng lệnh svm-cli
-./scripts/build.sh --cli-only
+# Linux/macOS (Bash)
+./scripts/build.sh              # Debug (mặc định, kết quả ở target/debug)
+./scripts/build.sh --release    # Release (kết quả ở target/release)
+./scripts/build.sh --app-only   # Chỉ biên dịch ứng dụng Desktop (svm)
+./scripts/build.sh --core-only  # Chỉ biên dịch lõi svm-core
+./scripts/build.sh --cli-only   # Chỉ biên dịch svm-cli
 ```
 
-### 4.2. Khởi Chạy Ứng Dụng (`scripts/run.sh`)
+```powershell
+# Windows (PowerShell)
+.\scripts\build.ps1             # Debug
+.\scripts\build.ps1 -Release    # Release
+.\scripts\build.ps1 -AppOnly    # Chỉ biên dịch ứng dụng Desktop (svm.exe)
+.\scripts\build.ps1 -CoreOnly   # Chỉ biên dịch lõi svm-core
+.\scripts\build.ps1 -CliOnly    # Chỉ biên dịch svm-cli.exe
+```
+
+### 4.2. Khởi Chạy Ứng Dụng (`scripts/run.sh` / `scripts/run.ps1`)
 
 ```bash
-# Khởi chạy ứng dụng Desktop (tương đương: cargo run -p svm-desktop)
+# Linux/macOS (Bash)
 ./scripts/run.sh --app
-
-# Chạy thử với thư mục dữ liệu riêng, không đụng tới kho thật
 SVM_DATA_DIR=/tmp/svm-test ./scripts/run.sh --app
-
-# Khởi chạy bản dựng Release của ứng dụng Desktop
 ./scripts/run.sh --app -r
-
-# Khởi chạy công cụ dòng lệnh CLI
 ./scripts/run.sh --cli -- --help
 ./scripts/run.sh --cli -- vault list
-
-# Chạy thử nghiệm tiến trình Native Messaging Host
 ./scripts/run.sh --host
 ```
 
-### 4.3. Đóng Gói Browser Extension (`scripts/build-extension.sh`)
+```powershell
+# Windows (PowerShell)
+.\scripts\run.ps1 -App
+$env:SVM_DATA_DIR = "$env:TEMP\svm-test"; .\scripts\run.ps1 -App
+.\scripts\run.ps1 -App -Release
+.\scripts\run.ps1 -Cli -- --help
+.\scripts\run.ps1 -Cli -- vault list
+.\scripts\run.ps1 -NativeHost
+```
+
+### 4.3. Đóng Gói Browser Extension (`scripts/build-extension.sh` / `scripts/build-extension.ps1`)
 
 Script này sẽ build TypeScript, đồng bộ assets, tạo bản phân phối cho cả Chrome và Firefox, đồng thời nén thành các tệp `.zip`:
 
 ```bash
 ./scripts/build-extension.sh
+```
+
+```powershell
+.\scripts\build-extension.ps1
 ```
 
 Kết quả xuất ra tại `extension/dist/`:
@@ -239,13 +270,18 @@ Kết quả xuất ra tại `extension/dist/`:
 - `extension/dist/secure-vault-manager-firefox.zip`: Gói nén nộp Mozilla AMO.
 - `extension/dist/extension-source-code.zip`: Gói mã nguồn phục vụ Mozilla Code Review.
 
-### 4.4. Cài Đặt Native Host Manifest Cục Bộ (`scripts/install-native-host.sh`)
+### 4.4. Cài Đặt Native Host Manifest Cục Bộ (`scripts/install-native-host.sh` / `scripts/install-native-host.ps1`)
 
 Để Extension trên trình duyệt có thể kết nối với binary `svm-native-host` trong quá trình phát triển trên máy của bạn:
 
 ```bash
-# Cấu hình Native Messaging Host cho tất cả trình duyệt đã cài đặt trên máy
+# Linux/macOS
 ./scripts/install-native-host.sh
+```
+
+```powershell
+# Windows (tạo manifest JSON và đăng ký HKCU Registry cho Chrome/Edge/Brave/Firefox)
+.\scripts\install-native-host.ps1
 ```
 
 ---
@@ -254,7 +290,7 @@ Kết quả xuất ra tại `extension/dist/`:
 
 Dự án áp dụng bộ quy chuẩn kiểm thử nghiêm ngặt đa tầng.
 
-### 5.1. Chạy Toàn Bộ Kiểm Thử (`scripts/test.sh`)
+### 5.1. Chạy Toàn Bộ Kiểm Thử (`scripts/test.sh` / `scripts/test.ps1`)
 
 Script này chạy:
 
@@ -265,10 +301,18 @@ Script này chạy:
 ./scripts/test.sh
 ```
 
-### 5.2. Kiểm Tra Chất Lượng Mã Nguồn (`scripts/lint.sh`)
+```powershell
+.\scripts\test.ps1
+```
+
+### 5.2. Kiểm Tra Chất Lượng Mã Nguồn (`scripts/lint.sh` / `scripts/lint.ps1`)
 
 ```bash
 ./scripts/lint.sh
+```
+
+```powershell
+.\scripts\lint.ps1
 ```
 
 Script sẽ kiểm tra:
@@ -278,14 +322,18 @@ Script sẽ kiểm tra:
 - `cargo deny`: Kiểm tra giấy phép mã nguồn và lỗ hổng bảo mật của dependencies bên thứ ba.
 - `oxlint`: Kiểm tra lỗi tĩnh cho toàn bộ mã nguồn TypeScript của Browser Extension.
 
-### 5.3. Định Dạng Mã Nguồn Chuẩn Hóa (`scripts/format.sh`)
+### 5.3. Định Dạng Mã Nguồn Chuẩn Hóa (`scripts/format.sh` / `scripts/format.ps1`)
 
 ```bash
-# Tự động format toàn bộ mã nguồn trong repo (Rust, TypeScript, JSON, Markdown)
+# Linux/macOS: Tự động format toàn bộ mã nguồn hoặc kiểm tra trong CI/CD
 ./scripts/format.sh
-
-# Kiểm tra định dạng trong CI/CD mà không chỉnh sửa file
 ./scripts/format.sh --check
+```
+
+```powershell
+# Windows (PowerShell)
+.\scripts\format.ps1
+.\scripts\format.ps1 -Check
 ```
 
 Công cụ format tương ứng từng loại tệp:
@@ -386,9 +434,9 @@ docs(dev): add comprehensive developer guide and architecture diagrams
 
 ### Checklist Bắt Buộc Trước Khi Commit / Tạo Pull Request
 
-- [ ] Chạy `./scripts/format.sh` để format chuẩn toàn bộ file.
-- [ ] Chạy `./scripts/lint.sh` đạt 0 lỗi cảnh báo (Clippy, Oxlint).
-- [ ] Chạy `./scripts/test.sh` 100% bài test vượt qua thành công.
+- [ ] Chạy `./scripts/format.sh` (hoặc `.\scripts\format.ps1`) để format chuẩn toàn bộ file.
+- [ ] Chạy `./scripts/lint.sh` (hoặc `.\scripts\lint.ps1`) đạt 0 lỗi cảnh báo (Clippy, Oxlint).
+- [ ] Chạy `./scripts/test.sh` (hoặc `.\scripts\test.ps1`) 100% bài test vượt qua thành công.
 
 ---
 
