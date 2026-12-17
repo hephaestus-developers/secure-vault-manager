@@ -507,5 +507,7 @@
   "Read the 2FA secret from a QR code image (clipboard or file)": "Đọc khóa bí mật 2FA từ ảnh mã QR (bộ nhớ tạm hoặc tệp)",
   "No custom fields yet.": "Chưa có trường tùy chỉnh nào.",
   "Scan QR": "Quét QR",
-  "Copy Notes": "Sao chép ghi chú"
+  "Copy Notes": "Sao chép ghi chú",
+  "Biometric authentication failed or was cancelled. Please try again.": "Xác thực sinh trắc học thất bại hoặc đã bị hủy. Vui lòng thử lại.",
+  "Not Installed": "Chưa cài đặt tiện ích"
 }

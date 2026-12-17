@@ -121,9 +121,13 @@ impl LockScreen {
         if self.recovery_mode {
             let key = normalize_recovery_key(&raw);
             match self.validate_recovery(&key, cx) {
-                Ok(new_pw) => self.run_unlock(window, cx, core, move |core: Core| {
-                    core.unlock_with_recovery(&key, &new_pw)
-                }),
+                Ok(new_pw) => self.run_unlock(
+                    window,
+                    cx,
+                    core,
+                    tr("Invalid Recovery Key. Please check and try again."),
+                    move |core: Core| core.unlock_with_recovery(&key, &new_pw),
+                ),
                 Err(err) => {
                     self.error = Some(err);
                     cx.notify();
@@ -133,15 +137,25 @@ impl LockScreen {
             self.error = Some(tr("Please enter your master password."));
             cx.notify();
         } else {
-            self.run_unlock(window, cx, core, move |core: Core| {
-                core.unlock(&vault, &raw)
-            });
+            self.run_unlock(
+                window,
+                cx,
+                core,
+                tr("Incorrect master password. Please try again."),
+                move |core: Core| core.unlock(&vault, &raw),
+            );
         }
     }
 
     fn unlock_biometric(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let core = self.state.read(cx).core.clone();
-        self.run_unlock(window, cx, core, |core: Core| core.unlock_biometric());
+        self.run_unlock(
+            window,
+            cx,
+            core,
+            tr("Biometric authentication failed or was cancelled. Please try again."),
+            |core: Core| core.unlock_biometric(),
+        );
     }
 
     fn run_unlock(
@@ -149,12 +163,12 @@ impl LockScreen {
         window: &mut Window,
         cx: &mut Context<Self>,
         core: Core,
+        failure_message: SharedString,
         op: impl FnOnce(Core) -> Result<(), String> + Send + 'static,
     ) {
         self.busy = true;
         self.error = None;
         cx.notify();
-        let recovery = self.recovery_mode;
         cx.spawn_in(window, async move |this, cx| {
             // Unlocking runs the KDF: keep it off the UI thread.
             let result = cx.background_spawn(async move { op(core) }).await;
@@ -166,11 +180,7 @@ impl LockScreen {
                         this.state.update(cx, |s, cx| s.mark_unlocked(cx));
                     }
                     Err(_) => {
-                        this.error = Some(if recovery {
-                            tr("Invalid Recovery Key. Please check and try again.")
-                        } else {
-                            tr("Incorrect master password. Please try again.")
-                        });
+                        this.error = Some(failure_message);
                         this.input.update(cx, |input, cx| {
                             input.set_value("", window, cx);
                             input.focus(window, cx);

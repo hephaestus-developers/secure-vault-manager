@@ -8,12 +8,15 @@ pub mod format;
 pub mod importers;
 
 pub use exporters::{
-    export_items_sealed_to_bytes, export_items_sealed_to_file, export_items_to_bytes,
-    export_items_to_file,
+    export_bundle_sealed_to_bytes, export_bundle_sealed_to_file, export_bundle_to_bytes,
+    export_bundle_to_file, export_items_sealed_to_bytes, export_items_sealed_to_file,
+    export_items_to_bytes, export_items_to_file,
 };
 pub use format::{is_sealed_backup, is_svm_backup, TransferFormat};
 pub use importers::{
-    parse_import_bytes, parse_import_file, parse_import_file_with_identity, parse_sealed_backup,
+    parse_import_bundle_bytes, parse_import_bundle_with_identity, parse_import_bytes,
+    parse_import_file, parse_import_file_with_identity, parse_sealed_backup,
+    parse_sealed_backup_bundle, ImportBundle,
 };
 
 #[cfg(test)]
@@ -254,5 +257,58 @@ mod tests {
                 ("Card", "4111111111111111", FieldKind::Concealed),
             ]
         );
+    }
+
+    #[test]
+    fn test_svm_multi_vault_bundle_roundtrip() {
+        use svm_domain::VaultProfile;
+
+        let vaults = vec![
+            VaultProfile {
+                id: "personal".to_string(),
+                name: "Personal".to_string(),
+                icon_name: "vault_personal".to_string(),
+                description: String::new(),
+                item_count: 1,
+                is_default: true,
+                created_at: 1_700_000_000_000,
+            },
+            VaultProfile {
+                id: "work-uuid".to_string(),
+                name: "Work".to_string(),
+                icon_name: "vault_work".to_string(),
+                description: String::new(),
+                item_count: 1,
+                is_default: false,
+                created_at: 1_700_000_000_000,
+            },
+        ];
+        let items = vec![
+            VaultItem {
+                id: "item-1".to_string(),
+                vault_id: "personal".to_string(),
+                title: "Personal Email".to_string(),
+                ..Default::default()
+            },
+            VaultItem {
+                id: "item-2".to_string(),
+                vault_id: "work-uuid".to_string(),
+                title: "Work VPN".to_string(),
+                ..Default::default()
+            },
+        ];
+
+        let bytes = export_bundle_to_bytes(TransferFormat::Svm, &items, &vaults, "Backup#2026")
+            .expect("export bundle");
+        let bundle = parse_import_bundle_bytes(TransferFormat::Svm, &bytes, "Backup#2026")
+            .expect("import bundle");
+
+        assert_eq!(bundle.vaults.len(), 2);
+        assert_eq!(bundle.vaults[0].id, "personal");
+        assert_eq!(bundle.vaults[1].id, "work-uuid");
+        assert_eq!(bundle.vaults[1].name, "Work");
+        assert_eq!(bundle.items.len(), 2);
+        assert_eq!(bundle.items[0].vault_id, "personal");
+        assert_eq!(bundle.items[1].vault_id, "work-uuid");
     }
 }

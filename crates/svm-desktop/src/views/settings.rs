@@ -575,7 +575,8 @@ impl SettingsView {
             );
         }
         for browser in installed {
-            let connected = browser.is_connected(&clients);
+            let ext_installed = browser.has_extension_installed();
+            let connected = ext_installed && browser.is_connected(&clients);
             let description = if !browser.supported {
                 tr("Browser integration is not yet supported for this browser")
             } else if connected && enabled {
@@ -589,8 +590,10 @@ impl SettingsView {
                 (tr("Integration Off"), p.warning)
             } else if connected {
                 (tr("Active"), p.success)
-            } else {
+            } else if ext_installed {
                 (tr("Not Connected"), p.muted_foreground)
+            } else {
+                (tr("Not Installed"), p.muted_foreground)
             };
             let store = browser.store_url;
             let icon: AnyElement = if browser.icon.starts_with("browser_") {

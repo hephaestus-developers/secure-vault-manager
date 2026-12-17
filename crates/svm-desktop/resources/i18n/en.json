@@ -451,5 +451,7 @@
   "Read the 2FA secret from a QR code image (clipboard or file)": "Read the 2FA secret from a QR code image (clipboard or file)",
   "No custom fields yet.": "No custom fields yet.",
   "Scan QR": "Scan QR",
-  "Copy Notes": "Copy Notes"
+  "Copy Notes": "Copy Notes",
+  "Biometric authentication failed or was cancelled. Please try again.": "Biometric authentication failed or was cancelled. Please try again.",
+  "Not Installed": "Not Installed"
 }

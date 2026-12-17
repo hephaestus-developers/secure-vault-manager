@@ -210,120 +210,241 @@ $.exit(ok ? 0 : 1);
     }
     #[cfg(target_os = "windows")]
     {
-        use windows_sys::Win32::Foundation::{CloseHandle, ERROR_SUCCESS, HANDLE};
-        use windows_sys::Win32::Security::Credentials::{
-            CredUIPromptForWindowsCredentialsW, CredUnPackAuthenticationBufferW, CREDUIWIN_GENERIC,
-            CREDUI_INFOW,
-        };
-        use windows_sys::Win32::Security::{
-            LogonUserW, LOGON32_LOGON_INTERACTIVE, LOGON32_PROVIDER_DEFAULT,
-        };
-        use windows_sys::Win32::System::Com::CoTaskMemFree;
-
-        let mut caption: Vec<u16> = "Secure Vault Manager"
-            .encode_utf16()
-            .chain(std::iter::once(0))
-            .collect();
         let msg_text = if reason.trim().is_empty() {
             "Authenticate to unlock Secure Vault Manager"
         } else {
             reason
         };
-        let mut message: Vec<u16> = msg_text.encode_utf16().chain(std::iter::once(0)).collect();
 
-        let mut info: CREDUI_INFOW = unsafe { core::mem::zeroed() };
-        info.cbSize = core::mem::size_of::<CREDUI_INFOW>() as u32;
-        info.pszCaptionText = caption.as_mut_ptr();
-        info.pszMessageText = message.as_mut_ptr();
-
-        let mut auth_package: u32 = 0;
-        let mut out_buf: *mut core::ffi::c_void = core::ptr::null_mut();
-        let mut out_size: u32 = 0;
-        let mut save: i32 = 0;
-
-        let rc = unsafe {
-            CredUIPromptForWindowsCredentialsW(
-                &info,
-                0,
-                &mut auth_package,
-                core::ptr::null(),
-                0,
-                &mut out_buf,
-                &mut out_size,
-                &mut save,
-                CREDUIWIN_GENERIC,
-            )
-        };
-
-        let mut authenticated = false;
-        if rc == ERROR_SUCCESS && !out_buf.is_null() && out_size > 0 {
-            let mut user_buf = [0u16; 256];
-            let mut domain_buf = [0u16; 256];
-            let mut pass_buf = [0u16; 256];
-            let mut user_len = user_buf.len() as u32;
-            let mut domain_len = domain_buf.len() as u32;
-            let mut pass_len = pass_buf.len() as u32;
-
-            let unpacked = unsafe {
-                CredUnPackAuthenticationBufferW(
-                    0,
-                    out_buf,
-                    out_size,
-                    user_buf.as_mut_ptr(),
-                    &mut user_len,
-                    domain_buf.as_mut_ptr(),
-                    &mut domain_len,
-                    pass_buf.as_mut_ptr(),
-                    &mut pass_len,
-                )
-            };
-
-            if unpacked != 0 {
-                let domain_ptr = if domain_buf[0] == 0 {
-                    core::ptr::null()
-                } else {
-                    domain_buf.as_ptr()
-                };
-                let mut token: HANDLE = core::ptr::null_mut();
-                let logon_ok = unsafe {
-                    LogonUserW(
-                        user_buf.as_ptr(),
-                        domain_ptr,
-                        pass_buf.as_ptr(),
-                        LOGON32_LOGON_INTERACTIVE,
-                        LOGON32_PROVIDER_DEFAULT,
-                        &mut token,
-                    )
-                };
-                if logon_ok != 0 && !token.is_null() {
-                    authenticated = true;
-                    unsafe {
-                        CloseHandle(token);
-                    }
-                }
-            }
-
-            unsafe {
-                core::ptr::write_bytes(user_buf.as_mut_ptr(), 0, user_buf.len());
-                core::ptr::write_bytes(domain_buf.as_mut_ptr(), 0, domain_buf.len());
-                core::ptr::write_bytes(pass_buf.as_mut_ptr(), 0, pass_buf.len());
-                core::ptr::write_bytes(out_buf as *mut u8, 0, out_size as usize);
-                CoTaskMemFree(out_buf);
-            }
-        } else if !out_buf.is_null() {
-            unsafe {
-                if out_size > 0 {
-                    core::ptr::write_bytes(out_buf as *mut u8, 0, out_size as usize);
-                }
-                CoTaskMemFree(out_buf);
-            }
+        // Ưu tiên Windows Hello (Vân tay / Khuôn mặt / PIN) qua WinRT UserConsentVerifier.
+        if let Some(verified) = authenticate_windows_hello(msg_text) {
+            return verified;
         }
 
-        authenticated
+        // Fallback sang CredUI khi máy chưa cấu hình Windows Hello.
+        authenticate_windows_credui(msg_text)
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
     {
         let _ = reason;
         false
     }
+}
+
+#[cfg(target_os = "windows")]
+fn authenticate_windows_hello(reason: &str) -> Option<bool> {
+    use windows::core::{factory, HSTRING};
+    use windows::Security::Credentials::UI::{
+        UserConsentVerificationResult, UserConsentVerifier, UserConsentVerifierAvailability,
+    };
+    use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, WAIT_OBJECT_0};
+    use windows::Win32::System::Threading::{CreateEventW, SetEvent, INFINITE};
+    use windows::Win32::System::WinRT::{
+        IUserConsentVerifierInterop, RoInitialize, RoUninitialize, RO_INIT_SINGLETHREADED,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        DispatchMessageW, GetForegroundWindow, MsgWaitForMultipleObjects, PeekMessageW,
+        TranslateMessage, MSG, PM_REMOVE, QS_ALLINPUT,
+    };
+    use windows_future::{AsyncOperationCompletedHandler, IAsyncOperation};
+
+    // Lấy HWND cửa sổ đang focus trước khi chuyển sang luồng STA WinRT riêng.
+    let hwnd = unsafe { GetForegroundWindow() };
+    if hwnd.0.is_null() {
+        return None;
+    }
+    let hwnd_raw = hwnd.0 as usize;
+
+    fn wait_sta<T: windows::core::RuntimeType>(op: &IAsyncOperation<T>) -> Option<T> {
+        struct EventGuard(HANDLE);
+        impl Drop for EventGuard {
+            fn drop(&mut self) {
+                if !self.0.is_invalid() {
+                    unsafe {
+                        let _ = CloseHandle(self.0);
+                    }
+                }
+            }
+        }
+
+        let event = unsafe { CreateEventW(None, true, false, None).ok()? };
+        let _guard = EventGuard(event);
+        let event_raw = event.0 as usize;
+
+        let handler = AsyncOperationCompletedHandler::new(move |_, _| {
+            unsafe {
+                let _ = SetEvent(HANDLE(event_raw as *mut core::ffi::c_void));
+            }
+            Ok(())
+        });
+        op.SetCompleted(&handler).ok()?;
+
+        loop {
+            let wait_rc =
+                unsafe { MsgWaitForMultipleObjects(Some(&[event]), false, INFINITE, QS_ALLINPUT) };
+            if wait_rc == WAIT_OBJECT_0 {
+                break;
+            }
+            if wait_rc.0 == WAIT_OBJECT_0.0 + 1 {
+                let mut msg = MSG::default();
+                unsafe {
+                    while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                        let _ = TranslateMessage(&msg);
+                        DispatchMessageW(&msg);
+                    }
+                }
+            } else {
+                return None;
+            }
+        }
+
+        op.GetResults().ok()
+    }
+
+    let reason_owned = reason.to_string();
+    std::thread::spawn(move || {
+        let hwnd = HWND(hwnd_raw as *mut core::ffi::c_void);
+        struct RoGuard(bool);
+        impl Drop for RoGuard {
+            fn drop(&mut self) {
+                if self.0 {
+                    unsafe { RoUninitialize() };
+                }
+            }
+        }
+
+        // Khởi tạo STA (RO_INIT_SINGLETHREADED) vì IUserConsentVerifierInterop hiển thị modal UI gắn với HWND.
+        let ro_init = unsafe { RoInitialize(RO_INIT_SINGLETHREADED) };
+        let _guard = RoGuard(ro_init.is_ok());
+
+        let avail_op = UserConsentVerifier::CheckAvailabilityAsync().ok()?;
+        let availability = wait_sta(&avail_op)?;
+        match availability {
+            UserConsentVerifierAvailability::Available
+            | UserConsentVerifierAvailability::DeviceBusy => {}
+            _ => return None,
+        }
+
+        let interop: IUserConsentVerifierInterop =
+            factory::<UserConsentVerifier, IUserConsentVerifierInterop>().ok()?;
+        let req_op: IAsyncOperation<UserConsentVerificationResult> = unsafe {
+            interop
+                .RequestVerificationForWindowAsync(hwnd, &HSTRING::from(reason_owned))
+                .ok()?
+        };
+        let result = wait_sta(&req_op)?;
+        Some(result == UserConsentVerificationResult::Verified)
+    })
+    .join()
+    .ok()
+    .flatten()
+}
+
+#[cfg(target_os = "windows")]
+fn authenticate_windows_credui(msg_text: &str) -> bool {
+    use windows_sys::Win32::Foundation::{CloseHandle, ERROR_SUCCESS, HANDLE};
+    use windows_sys::Win32::Security::Credentials::{
+        CredUIPromptForWindowsCredentialsW, CredUnPackAuthenticationBufferW,
+        CREDUIWIN_ENUMERATE_CURRENT_USER, CREDUI_INFOW,
+    };
+    use windows_sys::Win32::Security::{
+        LogonUserW, LOGON32_LOGON_INTERACTIVE, LOGON32_PROVIDER_DEFAULT,
+    };
+    use windows_sys::Win32::System::Com::CoTaskMemFree;
+
+    let mut caption: Vec<u16> = "Secure Vault Manager"
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let mut message: Vec<u16> = msg_text.encode_utf16().chain(std::iter::once(0)).collect();
+
+    let mut info: CREDUI_INFOW = unsafe { core::mem::zeroed() };
+    info.cbSize = core::mem::size_of::<CREDUI_INFOW>() as u32;
+    info.pszCaptionText = caption.as_mut_ptr();
+    info.pszMessageText = message.as_mut_ptr();
+
+    let mut auth_package: u32 = 0;
+    let mut out_buf: *mut core::ffi::c_void = core::ptr::null_mut();
+    let mut out_size: u32 = 0;
+    let mut save: i32 = 0;
+
+    let rc = unsafe {
+        CredUIPromptForWindowsCredentialsW(
+            &info,
+            0,
+            &mut auth_package,
+            core::ptr::null(),
+            0,
+            &mut out_buf,
+            &mut out_size,
+            &mut save,
+            CREDUIWIN_ENUMERATE_CURRENT_USER,
+        )
+    };
+
+    let mut authenticated = false;
+    if rc == ERROR_SUCCESS && !out_buf.is_null() && out_size > 0 {
+        let mut user_buf = [0u16; 256];
+        let mut domain_buf = [0u16; 256];
+        let mut pass_buf = [0u16; 256];
+        let mut user_len = user_buf.len() as u32;
+        let mut domain_len = domain_buf.len() as u32;
+        let mut pass_len = pass_buf.len() as u32;
+
+        let unpacked = unsafe {
+            CredUnPackAuthenticationBufferW(
+                0,
+                out_buf,
+                out_size,
+                user_buf.as_mut_ptr(),
+                &mut user_len,
+                domain_buf.as_mut_ptr(),
+                &mut domain_len,
+                pass_buf.as_mut_ptr(),
+                &mut pass_len,
+            )
+        };
+
+        if unpacked != 0 {
+            let domain_ptr = if domain_buf[0] == 0 {
+                core::ptr::null()
+            } else {
+                domain_buf.as_ptr()
+            };
+            let mut token: HANDLE = core::ptr::null_mut();
+            let logon_ok = unsafe {
+                LogonUserW(
+                    user_buf.as_ptr(),
+                    domain_ptr,
+                    pass_buf.as_ptr(),
+                    LOGON32_LOGON_INTERACTIVE,
+                    LOGON32_PROVIDER_DEFAULT,
+                    &mut token,
+                )
+            };
+            if logon_ok != 0 && !token.is_null() {
+                authenticated = true;
+                unsafe {
+                    CloseHandle(token);
+                }
+            }
+        }
+
+        unsafe {
+            core::ptr::write_bytes(user_buf.as_mut_ptr(), 0, user_buf.len());
+            core::ptr::write_bytes(domain_buf.as_mut_ptr(), 0, domain_buf.len());
+            core::ptr::write_bytes(pass_buf.as_mut_ptr(), 0, pass_buf.len());
+            core::ptr::write_bytes(out_buf as *mut u8, 0, out_size as usize);
+            CoTaskMemFree(out_buf);
+        }
+    } else if !out_buf.is_null() {
+        unsafe {
+            if out_size > 0 {
+                core::ptr::write_bytes(out_buf as *mut u8, 0, out_size as usize);
+            }
+            CoTaskMemFree(out_buf);
+        }
+    }
+
+    authenticated
 }

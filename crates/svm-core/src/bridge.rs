@@ -1,6 +1,7 @@
 //! The core API used by the desktop front-end: a vault context ([`FfiContext`])
 //! with typed result payloads.
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
@@ -8,13 +9,13 @@ use svm_bridge::BridgeServer;
 use svm_crypto::{
     generate_password as crypto_generate_password, generate_uuid_v4, HybridPublicKey,
 };
-use svm_domain::{Category, JsonValue, VaultItem};
+use svm_domain::{Category, JsonValue, VaultItem, VaultProfile};
 use svm_ssh_agent::{generate_ssh_keypair, SshAgentServer};
 use svm_storage::VaultStorage;
 use svm_totp::generate_totp as totp_generate;
 use svm_transfer::{
-    export_items_sealed_to_file, export_items_to_file, is_sealed_backup,
-    parse_import_file_with_identity, TransferFormat,
+    export_bundle_sealed_to_file, export_bundle_to_file, is_sealed_backup,
+    parse_import_bundle_with_identity, TransferFormat,
 };
 use svm_vault::VaultService;
 
@@ -180,11 +181,30 @@ impl FfiContext {
     }
 
     pub fn unlock_biometric(&mut self) -> ffi::FfiBoolResult {
+        {
+            let Ok(rt) = self.inner.runtime.lock() else {
+                return ffi_bool_err("Runtime mutex poisoned");
+            };
+            if !rt.vault_service.is_biometric_enabled() {
+                return ffi_bool_err("Biometric unlock is not enabled");
+            }
+        }
+
+        // Không giữ mutex runtime trong lúc chờ hộp thoại sinh trắc học của hệ điều hành,
+        // tránh deadlock với luồng giao diện (UI thread).
+        if !svm_system::authenticate_os_user("Unlock Secure Vault Manager") {
+            return ffi_bool_err("Biometric or OS authentication failed or cancelled");
+        }
+
+        self.unlock_biometric_verified()
+    }
+
+    pub fn unlock_biometric_verified(&mut self) -> ffi::FfiBoolResult {
         let Ok(mut rt) = self.inner.runtime.lock() else {
             return ffi_bool_err("Runtime mutex poisoned");
         };
 
-        match rt.vault_service.unlock_biometric() {
+        match rt.vault_service.unlock_biometric_verified() {
             Ok(()) => {
                 self.inner.unlocked.store(true, Ordering::Release);
                 rt.sync_ssh_keys();
@@ -561,16 +581,18 @@ impl FfiContext {
         } else {
             None
         };
-        match parse_import_file_with_identity(tf, file_path, password, identity.as_ref()) {
-            Ok(items) => {
+        match parse_import_bundle_with_identity(tf, file_path, password, identity.as_ref()) {
+            Ok(bundle) => {
                 let preview_id = format!("prev-{}", generate_uuid_v4());
-                let count = items.len();
+                let count = bundle.items.len();
+                let vaults_count = bundle.vaults.len();
                 rt.clear_import_previews();
-                rt.import_previews.push((preview_id.clone(), items));
+                rt.import_previews.push((preview_id.clone(), bundle));
 
                 let mut obj = JsonValue::new_object();
                 obj.insert("preview_id", JsonValue::String(preview_id));
                 obj.insert("items_count", JsonValue::Number(count as f64));
+                obj.insert("vaults_count", JsonValue::Number(vaults_count as f64));
                 ffi_str_ok(obj.to_json_string())
             }
             Err(e) => ffi_str_err(e.message()),
@@ -590,18 +612,41 @@ impl FfiContext {
             return ffi_str_err("Import preview session not found or expired");
         };
 
-        let (_, items) = rt.import_previews.remove(idx);
+        let (_, bundle) = rt.import_previews.remove(idx);
+        let mut vault_id_map: HashMap<String, String> = HashMap::new();
+        let created_vaults = !bundle.vaults.is_empty();
+        for vp in bundle.vaults {
+            let old_id = vp.id.clone();
+            if let Ok(target_id) = rt.vault_service.ensure_imported_vault(vp) {
+                vault_id_map.insert(old_id, target_id);
+            }
+        }
+
         let mut imported = 0usize;
         let mut failed = 0usize;
+        let default_vid = rt.vault_service.default_vault_id();
 
-        for item in items {
+        for mut item in bundle.items {
+            if let Some(mapped) = vault_id_map.get(&item.vault_id) {
+                item.vault_id = mapped.clone();
+            } else if !item.vault_id.trim().is_empty()
+                && rt
+                    .vault_service
+                    .vaults()
+                    .iter()
+                    .all(|v| v.id != item.vault_id)
+            {
+                // Tương thích ngược với tệp backup cũ không lưu metadata `vaults`:
+                // đưa các mục mồ côi về vault mặc định để không bị ẩn khỏi giao diện.
+                item.vault_id = default_vid.clone();
+            }
             match rt.vault_service.upsert_item(item) {
                 Ok(_) => imported += 1,
                 Err(_) => failed += 1,
             }
         }
 
-        if imported > 0 {
+        if imported > 0 || created_vaults {
             let is_unlocked = rt.vault_service.is_unlocked();
             let items = rt.vault_service.items();
             let ssh_prompt = rt.vault_service.ssh_prompt_approval();
@@ -650,6 +695,13 @@ impl FfiContext {
         if !rt.vault_service.is_unlocked() {
             return ffi_bool_err("Vault is locked");
         }
+        let vaults: Vec<VaultProfile> = rt
+            .vault_service
+            .vaults()
+            .iter()
+            .filter(|v| vault_ids.is_empty() || vault_ids.iter().any(|id| id == &v.id))
+            .cloned()
+            .collect();
         let items: Vec<VaultItem> = rt
             .vault_service
             .items()
@@ -657,7 +709,7 @@ impl FfiContext {
             .filter(|it| vault_ids.is_empty() || vault_ids.iter().any(|v| v == &it.vault_id))
             .cloned()
             .collect();
-        match export_items_sealed_to_file(&items, &recipient, file_path) {
+        match export_bundle_sealed_to_file(&items, &vaults, &recipient, file_path) {
             Ok(()) => ffi_bool_ok(true),
             Err(e) => ffi_bool_err(e.message()),
         }
@@ -679,6 +731,13 @@ impl FfiContext {
             return ffi_bool_err("Vault is locked");
         }
         let tf = TransferFormat::from_code(format);
+        let vaults: Vec<VaultProfile> = rt
+            .vault_service
+            .vaults()
+            .iter()
+            .filter(|v| vault_ids.is_empty() || vault_ids.iter().any(|id| id == &v.id))
+            .cloned()
+            .collect();
         let items: Vec<VaultItem> = if vault_ids.is_empty() {
             rt.vault_service.items().to_vec()
         } else {
@@ -689,7 +748,7 @@ impl FfiContext {
                 .cloned()
                 .collect()
         };
-        match export_items_to_file(tf, &items, file_path, password) {
+        match export_bundle_to_file(tf, &items, &vaults, file_path, password) {
             Ok(()) => ffi_bool_ok(true),
             Err(e) => ffi_bool_err(e.message()),
         }

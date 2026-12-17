@@ -228,7 +228,15 @@ impl Core {
     }
 
     pub fn unlock_biometric(&self) -> CoreResult<()> {
-        bool_result(self.lock().unlock_biometric())
+        if !self.is_biometric_enabled() {
+            return Err("Biometric unlock is not enabled".into());
+        }
+        // Không giữ mutex `self.ctx` khi gọi Windows Hello / OS auth,
+        // vì LockScreen::render() trên UI thread cũng gọi `is_biometric_enabled()`.
+        if !svm_core::authenticate_os_user("Unlock Secure Vault Manager") {
+            return Err("Biometric or OS authentication failed or cancelled".into());
+        }
+        bool_result(self.lock().unlock_biometric_verified())
     }
 
     pub fn enable_biometric(&self, password: &str) -> CoreResult<()> {

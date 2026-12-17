@@ -481,7 +481,7 @@ impl BridgeServer {
             "dkmcefgkjjfkhdlnodfkblffchgajhgn".to_string(),
         ];
 
-        let candidate_prefs = [
+        let mut candidate_prefs = vec![
             format!("{home}/.config/google-chrome/Default/Preferences"),
             format!("{home}/.config/google-chrome/Profile 1/Preferences"),
             format!("{home}/.config/google-chrome/Profile 2/Preferences"),
@@ -491,7 +491,26 @@ impl BridgeServer {
             format!("{home}/.var/app/com.google.Chrome/config/google-chrome/Default/Preferences"),
             format!("{home}/.var/app/com.brave.Browser/config/BraveSoftware/Brave-Browser/Default/Preferences"),
             format!("{home}/snap/chromium/current/.config/chromium/Default/Preferences"),
+            format!("{home}/Library/Application Support/Google/Chrome/Default/Preferences"),
+            format!("{home}/Library/Application Support/Google/Chrome/Profile 1/Preferences"),
+            format!("{home}/Library/Application Support/Chromium/Default/Preferences"),
+            format!("{home}/Library/Application Support/BraveSoftware/Brave-Browser/Default/Preferences"),
+            format!("{home}/Library/Application Support/Microsoft Edge/Default/Preferences"),
         ];
+
+        if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
+            for rel in [
+                r"Google\Chrome\User Data\Default\Preferences",
+                r"Google\Chrome\User Data\Profile 1\Preferences",
+                r"Google\Chrome\User Data\Profile 2\Preferences",
+                r"Microsoft\Edge\User Data\Default\Preferences",
+                r"Microsoft\Edge\User Data\Profile 1\Preferences",
+                r"BraveSoftware\Brave-Browser\User Data\Default\Preferences",
+                r"Chromium\User Data\Default\Preferences",
+            ] {
+                candidate_prefs.push(format!("{local_app_data}\\{rel}"));
+            }
+        }
 
         for pref_file in &candidate_prefs {
             if let Ok(content) = fs::read_to_string(pref_file) {
@@ -510,7 +529,9 @@ impl BridgeServer {
                                     .to_lowercase();
                                 let is_svm_extension = path_str.contains("secure-vault-manager")
                                     || path_str.contains("dist/chrome")
+                                    || path_str.contains(r"dist\chrome")
                                     || path_str.contains("dist/firefox")
+                                    || path_str.contains(r"dist\firefox")
                                     || name_str.contains("secure vault manager");
                                 if is_svm_extension
                                     && ext_id.len() == 32

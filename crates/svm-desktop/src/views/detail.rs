@@ -861,7 +861,7 @@ impl ItemDetail {
         let p = *Palette::get(cx);
         let (code, remaining) = self.totp.clone().unwrap_or_else(|| ("--- ---".into(), 30));
         let display = if code.len() == 6 {
-            format!("{}  {}", &code[..3], &code[3..])
+            format!("{} {}", &code[..3], &code[3..])
         } else {
             code.clone()
         };
@@ -1582,13 +1582,7 @@ impl Render for ItemDetail {
                 .id("detail-scroll")
                 .size_full()
                 .overflow_y_scroll()
-                .child(
-                    div()
-                        .w_full()
-                        .max_w(metrics::INSPECTOR_MAX_W)
-                        .p(metrics::SPACE_XL)
-                        .child(body),
-                ),
+                .child(div().w_full().p(metrics::SPACE_XL).child(body)),
         )
     }
 }

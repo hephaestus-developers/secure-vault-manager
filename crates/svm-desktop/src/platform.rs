@@ -9,9 +9,26 @@ use futures::channel::mpsc::{unbounded, UnboundedReceiver};
 
 /// Registers (or removes) the app to start minimized at login.
 pub fn set_launch_on_startup(enable: bool) -> std::io::Result<()> {
-    let exe = std::env::current_exe()?;
-    let exe = exe.to_string_lossy();
+    let exe = resolve_startup_exe()?;
     imp::set_launch_on_startup(enable, &exe)
+}
+
+fn resolve_startup_exe() -> std::io::Result<String> {
+    #[cfg(target_os = "linux")]
+    if let Some(appimage) = std::env::var_os("APPIMAGE") {
+        let p = PathBuf::from(&appimage);
+        if !appimage.is_empty() && p.is_file() {
+            return Ok(p.to_string_lossy().into_owned());
+        }
+    }
+
+    let exe = std::env::current_exe()?;
+    let exe_str = exe.to_string_lossy().into_owned();
+    #[cfg(windows)]
+    if let Some(stripped) = exe_str.strip_prefix(r"\\?\") {
+        return Ok(stripped.to_string());
+    }
+    Ok(exe_str)
 }
 
 #[cfg(target_os = "linux")]
@@ -85,28 +102,45 @@ mod imp {
 
 #[cfg(windows)]
 mod imp {
-    use std::process::Command;
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
 
     const RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
     pub fn set_launch_on_startup(enable: bool, exe: &str) -> std::io::Result<()> {
         let mut cmd = Command::new("reg");
+        cmd.creation_flags(CREATE_NO_WINDOW)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
         if enable {
-            cmd.args([
-                "add",
-                RUN_KEY,
-                "/v",
-                "SecureVaultManager",
-                "/t",
-                "REG_SZ",
-                "/f",
-                "/d",
-            ])
-            .arg(format!("\"{exe}\" --minimized"));
+            let status = cmd
+                .args([
+                    "add",
+                    RUN_KEY,
+                    "/v",
+                    "SecureVaultManager",
+                    "/t",
+                    "REG_SZ",
+                    "/f",
+                    "/d",
+                ])
+                .arg(format!("\"{exe}\" --minimized"))
+                .status()?;
+            if !status.success() {
+                return Err(std::io::Error::other(format!(
+                    "reg add exited with status {status}"
+                )));
+            }
+            Ok(())
         } else {
-            cmd.args(["delete", RUN_KEY, "/v", "SecureVaultManager", "/f"]);
+            // `reg delete` trả về mã lỗi 1 nếu value chưa tồn tại; bỏ qua trường hợp này.
+            let _ = cmd
+                .args(["delete", RUN_KEY, "/v", "SecureVaultManager", "/f"])
+                .status()?;
+            Ok(())
         }
-        cmd.status().map(|_| ())
     }
 }
 
@@ -189,9 +223,13 @@ pub struct BrowserInfo {
     pub supported: bool,
     binaries: &'static [&'static str],
     desktop_files: &'static [&'static str],
+    windows_paths: &'static [&'static str],
+    windows_app_paths: &'static [&'static str],
+    macos_apps: &'static [&'static str],
 }
 
-const CHROME_STORE: &str = "https://chromewebstore.google.com/";
+const CHROME_STORE: &str =
+    "https://chromewebstore.google.com/detail/secure-vault-manager/jfgmpgpijiloaglplchmjomeboglioec";
 
 /// Browsers the settings page knows about.
 pub const BROWSERS: &[BrowserInfo] = &[
@@ -204,6 +242,9 @@ pub const BROWSERS: &[BrowserInfo] = &[
         supported: true,
         binaries: &["google-chrome-stable", "google-chrome", "chrome"],
         desktop_files: &["google-chrome.desktop", "com.google.Chrome.desktop"],
+        windows_paths: &[r"Google\Chrome\Application\chrome.exe"],
+        windows_app_paths: &["chrome.exe"],
+        macos_apps: &["Google Chrome.app"],
     },
     BrowserInfo {
         id: "firefox",
@@ -218,6 +259,9 @@ pub const BROWSERS: &[BrowserInfo] = &[
             "firefox-esr.desktop",
             "org.mozilla.firefox.desktop",
         ],
+        windows_paths: &[r"Mozilla Firefox\firefox.exe"],
+        windows_app_paths: &["firefox.exe"],
+        macos_apps: &["Firefox.app"],
     },
     BrowserInfo {
         id: "brave",
@@ -228,16 +272,22 @@ pub const BROWSERS: &[BrowserInfo] = &[
         supported: true,
         binaries: &["brave-browser", "brave"],
         desktop_files: &["brave-browser.desktop", "com.brave.Browser.desktop"],
+        windows_paths: &[r"BraveSoftware\Brave-Browser\Application\brave.exe"],
+        windows_app_paths: &["brave.exe"],
+        macos_apps: &["Brave Browser.app"],
     },
     BrowserInfo {
         id: "edge",
         name: "Microsoft Edge",
         description: "Modern cross-platform browser - Deep system integration",
         icon: "browser_edge",
-        store_url: "https://microsoftedge.microsoft.com/addons/",
+        store_url: CHROME_STORE,
         supported: true,
         binaries: &["microsoft-edge", "microsoft-edge-stable", "msedge"],
         desktop_files: &["microsoft-edge.desktop", "com.microsoft.Edge.desktop"],
+        windows_paths: &[r"Microsoft\Edge\Application\msedge.exe"],
+        windows_app_paths: &["msedge.exe"],
+        macos_apps: &["Microsoft Edge.app"],
     },
     BrowserInfo {
         id: "chromium",
@@ -252,6 +302,9 @@ pub const BROWSERS: &[BrowserInfo] = &[
             "chromium-browser.desktop",
             "org.chromium.Chromium.desktop",
         ],
+        windows_paths: &[r"Chromium\Application\chrome.exe"],
+        windows_app_paths: &["chromium.exe"],
+        macos_apps: &["Chromium.app"],
     },
     BrowserInfo {
         id: "opera",
@@ -262,6 +315,15 @@ pub const BROWSERS: &[BrowserInfo] = &[
         supported: true,
         binaries: &["opera", "opera-stable"],
         desktop_files: &["opera.desktop", "com.opera.Opera.desktop"],
+        windows_paths: &[
+            r"Opera\opera.exe",
+            r"Opera\launcher.exe",
+            r"Programs\Opera\opera.exe",
+            r"Programs\Opera\launcher.exe",
+            r"Programs\Opera GX\opera.exe",
+        ],
+        windows_app_paths: &["opera.exe"],
+        macos_apps: &["Opera.app"],
     },
     BrowserInfo {
         id: "vivaldi",
@@ -272,6 +334,9 @@ pub const BROWSERS: &[BrowserInfo] = &[
         supported: true,
         binaries: &["vivaldi", "vivaldi-stable"],
         desktop_files: &["vivaldi-stable.desktop", "com.vivaldi.Vivaldi.desktop"],
+        windows_paths: &[r"Vivaldi\Application\vivaldi.exe"],
+        windows_app_paths: &["vivaldi.exe"],
+        macos_apps: &["Vivaldi.app"],
     },
     BrowserInfo {
         id: "epiphany",
@@ -282,6 +347,9 @@ pub const BROWSERS: &[BrowserInfo] = &[
         supported: false,
         binaries: &["epiphany", "epiphany-browser"],
         desktop_files: &["org.gnome.Epiphany.desktop"],
+        windows_paths: &[],
+        windows_app_paths: &[],
+        macos_apps: &[],
     },
     BrowserInfo {
         id: "falkon",
@@ -292,6 +360,9 @@ pub const BROWSERS: &[BrowserInfo] = &[
         supported: false,
         binaries: &["falkon"],
         desktop_files: &["org.kde.falkon.desktop"],
+        windows_paths: &[r"Falkon\falkon.exe"],
+        windows_app_paths: &["falkon.exe"],
+        macos_apps: &["Falkon.app"],
     },
     BrowserInfo {
         id: "tor",
@@ -302,6 +373,9 @@ pub const BROWSERS: &[BrowserInfo] = &[
         supported: false,
         binaries: &["tor-browser", "torbrowser-launcher"],
         desktop_files: &["torbrowser.desktop"],
+        windows_paths: &[r"Tor Browser\Browser\firefox.exe"],
+        windows_app_paths: &[],
+        macos_apps: &["Tor Browser.app"],
     },
 ];
 
@@ -311,6 +385,8 @@ impl BrowserInfo {
             || desktop_dirs()
                 .iter()
                 .any(|dir| self.desktop_files.iter().any(|f| dir.join(f).exists()))
+            || is_installed_windows(self.windows_paths, self.windows_app_paths)
+            || is_installed_macos(self.macos_apps)
     }
 
     /// Whether one of the connected extension clients is this browser.
@@ -319,6 +395,304 @@ impl BrowserInfo {
             .iter()
             .any(|c| c.contains(self.id) || (self.id == "chrome" && c.contains("chromium")))
     }
+
+    /// Checks whether the SVM browser extension is currently installed (and enabled)
+    /// in any profile of this browser on disk.
+    pub fn has_extension_installed(&self) -> bool {
+        if self.id == "firefox" {
+            return has_firefox_extension_installed();
+        }
+        let user_data_dirs = chromium_user_data_dirs(self.id);
+        for dir in user_data_dirs {
+            if !dir.exists() {
+                continue;
+            }
+            let mut profile_dirs = vec![dir.clone()];
+            if let Ok(entries) = std::fs::read_dir(&dir) {
+                for entry in entries.flatten() {
+                    let p = entry.path();
+                    if p.is_dir() {
+                        let name = entry.file_name();
+                        let name = name.to_string_lossy();
+                        if name == "Default"
+                            || name.starts_with("Profile ")
+                            || name == "Guest Profile"
+                        {
+                            profile_dirs.push(p);
+                        }
+                    }
+                }
+            }
+            for profile_dir in &profile_dirs {
+                if has_svm_in_chromium_prefs(&profile_dir.join("Preferences"))
+                    || has_svm_in_chromium_prefs(&profile_dir.join("Secure Preferences"))
+                    || has_svm_store_extension_dir(&profile_dir.join("Extensions"))
+                {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+}
+
+fn chromium_user_data_dirs(browser_id: &str) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    #[cfg(windows)]
+    {
+        if let Some(local) = std::env::var_os("LOCALAPPDATA").map(PathBuf::from) {
+            let rel = match browser_id {
+                "chrome" => Some(r"Google\Chrome\User Data"),
+                "edge" => Some(r"Microsoft\Edge\User Data"),
+                "brave" => Some(r"BraveSoftware\Brave-Browser\User Data"),
+                "chromium" => Some(r"Chromium\User Data"),
+                "vivaldi" => Some(r"Vivaldi\User Data"),
+                _ => None,
+            };
+            if let Some(r) = rel {
+                dirs.push(local.join(r));
+            }
+        }
+        if browser_id == "opera" {
+            if let Some(roaming) = std::env::var_os("APPDATA").map(PathBuf::from) {
+                dirs.push(roaming.join(r"Opera Software\Opera Stable"));
+                dirs.push(roaming.join(r"Opera Software\Opera GX Stable"));
+            }
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+            match browser_id {
+                "chrome" => {
+                    dirs.push(home.join(".config/google-chrome"));
+                    dirs.push(home.join(".var/app/com.google.Chrome/config/google-chrome"));
+                }
+                "edge" => {
+                    dirs.push(home.join(".config/microsoft-edge"));
+                    dirs.push(home.join(".var/app/com.microsoft.Edge/config/microsoft-edge"));
+                }
+                "brave" => {
+                    dirs.push(home.join(".config/BraveSoftware/Brave-Browser"));
+                    dirs.push(
+                        home.join(".var/app/com.brave.Browser/config/BraveSoftware/Brave-Browser"),
+                    );
+                }
+                "chromium" => {
+                    dirs.push(home.join(".config/chromium"));
+                    dirs.push(home.join("snap/chromium/current/.config/chromium"));
+                }
+                "vivaldi" => dirs.push(home.join(".config/vivaldi")),
+                "opera" => dirs.push(home.join(".config/opera")),
+                _ => {}
+            }
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+            let app_support = home.join("Library/Application Support");
+            let rel = match browser_id {
+                "chrome" => Some("Google/Chrome"),
+                "edge" => Some("Microsoft Edge"),
+                "brave" => Some("BraveSoftware/Brave-Browser"),
+                "chromium" => Some("Chromium"),
+                "vivaldi" => Some("Vivaldi"),
+                "opera" => Some("com.operasoftware.Opera"),
+                _ => None,
+            };
+            if let Some(r) = rel {
+                dirs.push(app_support.join(r));
+            }
+        }
+    }
+    dirs
+}
+
+fn has_svm_store_extension_dir(extensions_dir: &PathBuf) -> bool {
+    let ext_dir = extensions_dir.join("jfgmpgpijiloaglplchmjomeboglioec");
+    let Ok(versions) = std::fs::read_dir(ext_dir) else {
+        return false;
+    };
+    versions
+        .flatten()
+        .any(|v| v.path().join("manifest.json").is_file())
+}
+
+fn has_svm_in_chromium_prefs(pref_path: &PathBuf) -> bool {
+    let Ok(content) = std::fs::read_to_string(pref_path) else {
+        return false;
+    };
+    let Ok(json) = svm_domain::JsonValue::parse(&content) else {
+        return false;
+    };
+    let Some(obj) = json
+        .get("extensions")
+        .and_then(|e| e.get("settings"))
+        .and_then(|s| s.as_object())
+    else {
+        return false;
+    };
+
+    const KNOWN_IDS: &[&str] = &[
+        "jfgmpgpijiloaglplchmjomeboglioec",
+        "nhkjlnifnoicniecninomjjckhnbkmem",
+        "cblgnkccngfnmepkgkgljklmjgfkcfhd",
+        "dkmcefgkjjfkhdlnodfkblffchgajhgn",
+    ];
+
+    for (ext_id, val) in obj {
+        let path_str = val.get_str_or("path", "").to_lowercase();
+        let name_str = val
+            .get("manifest")
+            .and_then(|m| m.get("name"))
+            .and_then(|n| n.as_str())
+            .unwrap_or("")
+            .to_lowercase();
+        let matches = KNOWN_IDS.contains(&ext_id.as_str())
+            || path_str.contains("secure-vault-manager")
+            || path_str.contains("dist/chrome")
+            || path_str.contains(r"dist\chrome")
+            || name_str.contains("secure vault manager");
+        if !matches {
+            continue;
+        }
+        if val.get_bool_or("external_uninstall", false) {
+            continue;
+        }
+        let state = val.get_i64_or("state", -1);
+        if state == 0 {
+            continue;
+        }
+        // Chấp nhận nếu `state == 1` (kể cả khi `manifest` nằm ở tệp Preferences/Secure Preferences kia)
+        // hoặc có `manifest` / `path` hợp lệ và không bị tắt.
+        if state == 1 || val.get("manifest").is_some() || !path_str.is_empty() {
+            return true;
+        }
+    }
+    false
+}
+
+fn has_firefox_extension_installed() -> bool {
+    let mut profile_roots = Vec::new();
+    #[cfg(windows)]
+    if let Some(roaming) = std::env::var_os("APPDATA").map(PathBuf::from) {
+        profile_roots.push(roaming.join(r"Mozilla\Firefox\Profiles"));
+    }
+    #[cfg(target_os = "linux")]
+    if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+        profile_roots.push(home.join(".mozilla/firefox"));
+    }
+    #[cfg(target_os = "macos")]
+    if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+        profile_roots.push(home.join("Library/Application Support/Firefox/Profiles"));
+    }
+
+    for root in profile_roots {
+        let Ok(entries) = std::fs::read_dir(root) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let ext_json = entry.path().join("extensions.json");
+            let Ok(content) = std::fs::read_to_string(&ext_json) else {
+                continue;
+            };
+            let Ok(json) = svm_domain::JsonValue::parse(&content) else {
+                continue;
+            };
+            if let Some(addons) = json.get("addons").and_then(|a| a.as_array()) {
+                for addon in addons {
+                    if addon.get_str_or("id", "") == "secure-vault-manager-extension@hephaestus.dev"
+                        && addon.get_bool_or("active", false)
+                    {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+#[cfg(windows)]
+fn is_installed_windows(rel_paths: &[&str], app_paths: &[&str]) -> bool {
+    let base_dirs: Vec<PathBuf> = [
+        "ProgramFiles",
+        "ProgramFiles(x86)",
+        "LOCALAPPDATA",
+        "ProgramW6432",
+    ]
+    .iter()
+    .filter_map(|var| std::env::var_os(var).map(PathBuf::from))
+    .collect();
+
+    if base_dirs
+        .iter()
+        .any(|base| rel_paths.iter().any(|rel| base.join(rel).is_file()))
+    {
+        return true;
+    }
+
+    if let Some(user_profile) = std::env::var_os("USERPROFILE").map(PathBuf::from) {
+        let desktop_dir = user_profile.join("Desktop");
+        if rel_paths.iter().any(|rel| desktop_dir.join(rel).is_file()) {
+            return true;
+        }
+    }
+
+    app_paths.iter().any(|exe| has_windows_app_path(exe))
+}
+
+#[cfg(not(windows))]
+fn is_installed_windows(_rel_paths: &[&str], _app_paths: &[&str]) -> bool {
+    false
+}
+
+#[cfg(windows)]
+fn has_windows_app_path(exe_name: &str) -> bool {
+    use std::os::windows::process::CommandExt;
+    use std::process::Command;
+
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    for hive in ["HKLM", "HKCU"] {
+        let key = format!(r"{hive}\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\{exe_name}");
+        let Ok(out) = Command::new("reg")
+            .args(["query", &key, "/ve"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+        else {
+            continue;
+        };
+        if out.status.success() {
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            for line in stdout.lines() {
+                if let Some((_, val)) = line.split_once("REG_SZ") {
+                    let path_str = val.trim().trim_matches('"');
+                    if !path_str.is_empty() && PathBuf::from(path_str).is_file() {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+#[cfg(target_os = "macos")]
+fn is_installed_macos(apps: &[&str]) -> bool {
+    let mut app_dirs = vec![PathBuf::from("/Applications")];
+    if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+        app_dirs.push(home.join("Applications"));
+    }
+    app_dirs
+        .iter()
+        .any(|dir| apps.iter().any(|app| dir.join(app).exists()))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn is_installed_macos(_apps: &[&str]) -> bool {
+    false
 }
 
 fn find_executable(name: &str) -> bool {

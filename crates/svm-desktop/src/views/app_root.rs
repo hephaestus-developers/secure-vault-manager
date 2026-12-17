@@ -7,7 +7,9 @@
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu};
 use gpui_kit::component::{h_flex, TitleBar};
 use gpui_kit::prelude::*;
-use gpui_kit::{div, px, AnyView, App, Context, Entity, SharedString, Window};
+use gpui_kit::{
+    div, px, AnyView, App, Context, Entity, MouseButton, MouseDownEvent, SharedString, Window,
+};
 
 use super::{
     about, dialogs,
@@ -303,7 +305,8 @@ impl AppRoot {
                         .child(
                             div()
                                 .id("titlebar-menus")
-                                // See `stop_titlebar_click`.
+                                // See `stop_titlebar_click` / `stop_titlebar_mouse_down`.
+                                .on_mouse_down(MouseButton::Left, stop_titlebar_mouse_down)
                                 .on_click(stop_titlebar_click)
                                 .child(self.render_menubar(unlocked, dark, cx)),
                         ),
@@ -338,6 +341,7 @@ impl AppRoot {
                 .child(
                     h_flex()
                         .id("titlebar-actions")
+                        .on_mouse_down(MouseButton::Left, stop_titlebar_mouse_down)
                         .on_click(stop_titlebar_click)
                         .flex_none()
                         .justify_end()
@@ -392,6 +396,10 @@ impl AppRoot {
 /// so double-clicking e.g. the theme toggle also maximised/restored the window.
 /// Double-clicking the bar's empty space still zooms.
 fn stop_titlebar_click(_: &gpui_kit::ClickEvent, _: &mut Window, cx: &mut App) {
+    cx.stop_propagation();
+}
+
+fn stop_titlebar_mouse_down(_: &MouseDownEvent, _: &mut Window, cx: &mut App) {
     cx.stop_propagation();
 }
 

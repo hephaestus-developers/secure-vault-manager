@@ -7,8 +7,9 @@ use std::time::{Duration, Instant};
 
 use svm_bridge::BridgeServer;
 use svm_crypto::generate_uuid_v4;
-use svm_domain::{JsonValue, VaultItem};
+use svm_domain::JsonValue;
 use svm_ssh_agent::SshAgentServer;
+use svm_transfer::ImportBundle;
 use svm_vault::{zeroize_vault_item, VaultService};
 
 pub(crate) const EVENT_VAULT_LOCKED: i32 = 1;
@@ -38,7 +39,7 @@ pub(crate) struct CoreRuntime {
     pub(crate) vault_service: VaultService,
     pub(crate) ssh_agent: SshAgentServer,
     pub(crate) bridge: BridgeServer,
-    pub(crate) import_previews: Vec<(String, Vec<VaultItem>)>,
+    pub(crate) import_previews: Vec<(String, ImportBundle)>,
     pub(crate) pending_prompts: Vec<(String, PendingPromptEntry)>,
 }
 
@@ -54,8 +55,8 @@ impl CoreRuntime {
 
     /// Xóa trắng mật khẩu đã đọc từ tệp import nhưng chưa nhập vào kho.
     pub(crate) fn clear_import_previews(&mut self) {
-        for (_, items) in &mut self.import_previews {
-            for item in items.iter_mut() {
+        for (_, bundle) in &mut self.import_previews {
+            for item in bundle.items.iter_mut() {
                 zeroize_vault_item(item);
             }
         }

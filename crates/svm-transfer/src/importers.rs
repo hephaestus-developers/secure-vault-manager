@@ -10,7 +10,16 @@ use svm_crypto::{
     HybridSecretKey, KdfParams, AEAD_ID_CHACHA20_POLY1305, HYBRID_KEM_ID_X25519_MLKEM768,
     KDF_PARAMS_LEN, LEGACY_KDF_ITERATIONS,
 };
-use svm_domain::{Category, CustomField, DomainError, FieldKind, JsonValue, VaultItem};
+use svm_domain::{
+    Category, CustomField, DomainError, FieldKind, JsonValue, VaultItem, VaultProfile,
+};
+
+/// Kết quả phân tích tệp nhập gồm danh sách vault (nếu có) và danh sách mục.
+#[derive(Debug, Clone, Default)]
+pub struct ImportBundle {
+    pub vaults: Vec<VaultProfile>,
+    pub items: Vec<VaultItem>,
+}
 
 use crate::format::{
     is_sealed_backup, TransferFormat, AAD_BACKUP, AAD_BACKUP_V3, AAD_SEALED, BACKUP_MAGIC,
@@ -22,6 +31,14 @@ pub fn parse_sealed_backup(
     raw_bytes: &[u8],
     identity: &HybridSecretKey,
 ) -> Result<Vec<VaultItem>, DomainError> {
+    parse_sealed_backup_bundle(raw_bytes, identity).map(|b| b.items)
+}
+
+/// Giải mã bản sao lưu niêm phong (`SVH1`), giữ nguyên cả metadata `vaults` nếu có.
+pub fn parse_sealed_backup_bundle(
+    raw_bytes: &[u8],
+    identity: &HybridSecretKey,
+) -> Result<ImportBundle, DomainError> {
     if !is_sealed_backup(raw_bytes) || raw_bytes.len() < SEALED_HEADER_LEN {
         return Err(DomainError::Parse("Not a sealed SVM backup".to_string()));
     }
@@ -45,7 +62,7 @@ pub fn parse_sealed_backup(
     let mut plain = hybrid_open(identity, &aad, &raw_bytes[SEALED_HEADER_LEN..])?;
     let text = String::from_utf8(plain.clone()).map_err(|e| DomainError::Parse(e.to_string()));
     zeroize_slice(&mut plain);
-    parse_json_items(&text?)
+    parse_json_bundle(&text?)
 }
 
 /// Như [`parse_import_file`], nhưng mở được cả bản sao lưu niêm phong nếu có khóa định danh.
@@ -55,14 +72,24 @@ pub fn parse_import_file_with_identity(
     password: &str,
     identity: Option<&HybridSecretKey>,
 ) -> Result<Vec<VaultItem>, DomainError> {
+    parse_import_bundle_with_identity(format, src_path, password, identity).map(|b| b.items)
+}
+
+/// Phân tích tệp nhập, trả về cả danh sách `VaultProfile` (nếu có) và `VaultItem`.
+pub fn parse_import_bundle_with_identity(
+    format: TransferFormat,
+    src_path: &str,
+    password: &str,
+    identity: Option<&HybridSecretKey>,
+) -> Result<ImportBundle, DomainError> {
     let raw_bytes = fs::read(src_path).map_err(|e| DomainError::Io(e.to_string()))?;
     match identity {
-        Some(sk) if is_sealed_backup(&raw_bytes) => parse_sealed_backup(&raw_bytes, sk),
-        _ => parse_import_bytes(format, &raw_bytes, password),
+        Some(sk) if is_sealed_backup(&raw_bytes) => parse_sealed_backup_bundle(&raw_bytes, sk),
+        _ => parse_import_bundle_bytes(format, &raw_bytes, password),
     }
 }
 
-fn parse_backup_v3(raw_bytes: &[u8], password: &str) -> Result<Vec<VaultItem>, DomainError> {
+fn parse_backup_v3(raw_bytes: &[u8], password: &str) -> Result<ImportBundle, DomainError> {
     if raw_bytes.len() < BACKUP_V3_HEADER_LEN + 16 {
         return Err(DomainError::Parse("Corrupted SVM backup".to_string()));
     }
@@ -92,7 +119,7 @@ fn parse_backup_v3(raw_bytes: &[u8], password: &str) -> Result<Vec<VaultItem>, D
     let mut plain = res?;
     let text = String::from_utf8(plain.clone()).map_err(|e| DomainError::Parse(e.to_string()));
     zeroize_slice(&mut plain);
-    parse_json_items(&text?)
+    parse_json_bundle(&text?)
 }
 
 fn now_ms() -> i64 {
@@ -118,8 +145,17 @@ pub fn parse_import_bytes(
     raw_bytes: &[u8],
     password: &str,
 ) -> Result<Vec<VaultItem>, DomainError> {
+    parse_import_bundle_bytes(format, raw_bytes, password).map(|b| b.items)
+}
+
+/// Phân tích mảng byte dữ liệu nguồn, trả về cả `vaults` (nếu có) và `items`.
+pub fn parse_import_bundle_bytes(
+    format: TransferFormat,
+    raw_bytes: &[u8],
+    password: &str,
+) -> Result<ImportBundle, DomainError> {
     if raw_bytes.is_empty() {
-        return Ok(Vec::new());
+        return Ok(ImportBundle::default());
     }
 
     if is_sealed_backup(raw_bytes) {
@@ -158,12 +194,15 @@ pub fn parse_import_bytes(
         let kek = derive_kek(password, &salt, iterations);
         let plain = chacha20_poly1305_decrypt(&kek, &nonce, AAD_BACKUP, &body[28..])?;
         let text = String::from_utf8(plain).map_err(|e| DomainError::Parse(e.to_string()))?;
-        return parse_json_items(&text);
+        return parse_json_bundle(&text);
     }
 
     // Nếu tệp là .1pux chuẩn (ZIP archive chứa export.data)
     if raw_bytes.len() >= 4 && raw_bytes[0..4] == [0x50, 0x4B, 0x03, 0x04] {
-        return parse_onepux_zip(raw_bytes);
+        return parse_onepux_zip(raw_bytes).map(|items| ImportBundle {
+            vaults: Vec::new(),
+            items,
+        });
     }
 
     let text = String::from_utf8_lossy(raw_bytes);
@@ -172,7 +211,10 @@ pub fn parse_import_bytes(
     match format {
         TransferFormat::OnePux => {
             if trimmed.starts_with('{') || trimmed.starts_with('[') {
-                parse_onepux_or_json(trimmed)
+                parse_onepux_or_json(trimmed).map(|items| ImportBundle {
+                    vaults: Vec::new(),
+                    items,
+                })
             } else {
                 Err(DomainError::InvalidArg(
                     "Invalid .1pux file: expected ZIP archive or JSON".to_string(),
@@ -181,30 +223,60 @@ pub fn parse_import_bytes(
         }
         TransferFormat::BitwardenJson | TransferFormat::Svm => {
             if trimmed.starts_with('{') || trimmed.starts_with('[') {
-                parse_json_items(trimmed)
+                parse_json_bundle(trimmed)
             } else if trimmed.starts_with('<') {
-                Ok(parse_keepass_xml(trimmed))
+                Ok(ImportBundle {
+                    vaults: Vec::new(),
+                    items: parse_keepass_xml(trimmed),
+                })
             } else {
-                Ok(parse_csv_items(trimmed))
+                Ok(ImportBundle {
+                    vaults: Vec::new(),
+                    items: parse_csv_items(trimmed),
+                })
             }
         }
         TransferFormat::KeePassXml => {
             if trimmed.starts_with('<') {
-                Ok(parse_keepass_xml(trimmed))
+                Ok(ImportBundle {
+                    vaults: Vec::new(),
+                    items: parse_keepass_xml(trimmed),
+                })
             } else if trimmed.starts_with('{') {
-                parse_json_items(trimmed)
+                parse_json_bundle(trimmed)
             } else {
-                Ok(parse_csv_items(trimmed))
+                Ok(ImportBundle {
+                    vaults: Vec::new(),
+                    items: parse_csv_items(trimmed),
+                })
             }
         }
         TransferFormat::Csv => {
             if trimmed.starts_with('{') || trimmed.starts_with('[') {
-                parse_json_items(trimmed)
+                parse_json_bundle(trimmed)
             } else {
-                Ok(parse_csv_items(trimmed))
+                Ok(ImportBundle {
+                    vaults: Vec::new(),
+                    items: parse_csv_items(trimmed),
+                })
             }
         }
     }
+}
+
+fn parse_json_bundle(json_str: &str) -> Result<ImportBundle, DomainError> {
+    let items = parse_json_items(json_str)?;
+    let mut vaults = Vec::new();
+    if let Ok(val) = JsonValue::parse(json_str) {
+        if let Some(arr) = val.get("vaults").and_then(|v| v.as_array()) {
+            for entry in arr {
+                if let Some(vp) = VaultProfile::from_json(entry) {
+                    vaults.push(vp);
+                }
+            }
+        }
+    }
+    Ok(ImportBundle { vaults, items })
 }
 
 fn score_for_password(password: &str) -> i32 {

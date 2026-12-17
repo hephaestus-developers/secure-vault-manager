@@ -446,6 +446,4 @@ pub mod metrics {
     pub const MENU_MIN_W: Pixels = px(240.);
     /// Width of pickers and buttons in a settings row's control column.
     pub const SETTING_CONTROL_W: Pixels = px(215.);
-    /// Readable line length for the item inspector's content column.
-    pub const INSPECTOR_MAX_W: Pixels = px(880.);
 }

@@ -187,6 +187,38 @@ impl VaultService {
             .unwrap_or_else(|| "personal".to_string())
     }
 
+    /// Đảm bảo vault từ bản sao lưu tồn tại trong kho hiện tại, trả về `vault_id` đích.
+    pub fn ensure_imported_vault(
+        &mut self,
+        mut profile: VaultProfile,
+    ) -> Result<String, DomainError> {
+        if !self.unlocked {
+            return Err(DomainError::Locked);
+        }
+        if let Some(existing) = self.vaults.iter().find(|v| v.id == profile.id) {
+            return Ok(existing.id.clone());
+        }
+        let target_name = profile.name.trim().to_lowercase();
+        if !target_name.is_empty() {
+            if let Some(by_name) = self
+                .vaults
+                .iter()
+                .find(|v| v.name.trim().to_lowercase() == target_name)
+            {
+                return Ok(by_name.id.clone());
+            }
+        }
+        if profile.id.trim().is_empty() {
+            profile.id = svm_crypto::generate_uuid_v4();
+        }
+        profile.is_default = self.vaults.is_empty();
+        profile.item_count = 0;
+        let out_id = profile.id.clone();
+        self.vaults.push(profile);
+        self.persist()?;
+        Ok(out_id)
+    }
+
     /// Cập nhật các ngưỡng cấu hình bảo mật từ chuỗi JSON AppSettings.
     pub fn apply_settings_json(&mut self, json_str: &str) {
         if let Ok(obj) = JsonValue::parse(json_str) {
@@ -611,6 +643,21 @@ impl VaultService {
         if !svm_system::authenticate_os_user("Unlock Secure Vault Manager") {
             return Err(DomainError::Crypto(
                 "Biometric or OS authentication failed or cancelled".to_string(),
+            ));
+        }
+        self.unlock_biometric_verified()
+    }
+
+    /// Hoàn tất mở khóa sinh trắc học sau khi người dùng đã xác thực với hệ điều hành.
+    pub fn unlock_biometric_verified(&mut self) -> Result<(), DomainError> {
+        if !self.storage.vault_exists() {
+            return Err(DomainError::NotFound(
+                "Vault has not been initialized".to_string(),
+            ));
+        }
+        if !self.storage.biometric_file_path().exists() {
+            return Err(DomainError::NotFound(
+                "Biometric unlock is not enabled".to_string(),
             ));
         }
 

@@ -4,19 +4,26 @@ use svm_crypto::{
     chacha20_poly1305_encrypt, derive_key, hybrid_seal, random_bytes, zeroize_slice,
     HybridPublicKey, KdfParams, AEAD_ID_CHACHA20_POLY1305, HYBRID_KEM_ID_X25519_MLKEM768,
 };
-use svm_domain::{DomainError, JsonValue, VaultItem};
+use svm_domain::{DomainError, JsonValue, VaultItem, VaultProfile};
 
 use crate::format::{
     TransferFormat, AAD_BACKUP_V3, AAD_SEALED, BACKUP_MAGIC_V3, BACKUP_V3_HEADER_LEN,
     SEALED_HEADER_LEN, SEALED_MAGIC,
 };
 
-fn items_to_json_bytes(items: &[VaultItem]) -> Vec<u8> {
+fn items_and_vaults_to_json_bytes(items: &[VaultItem], vaults: &[VaultProfile]) -> Vec<u8> {
     let mut arr = JsonValue::new_array();
     for it in items {
         arr.push(it.to_json());
     }
     let mut root = JsonValue::new_object();
+    if !vaults.is_empty() {
+        let mut vault_arr = JsonValue::new_array();
+        for v in vaults {
+            vault_arr.push(v.to_json());
+        }
+        root.insert("vaults", vault_arr);
+    }
     root.insert("items", arr);
     root.to_json_string().into_bytes()
 }
@@ -27,6 +34,15 @@ pub fn export_items_sealed_to_bytes(
     items: &[VaultItem],
     recipient: &HybridPublicKey,
 ) -> Result<Vec<u8>, DomainError> {
+    export_bundle_sealed_to_bytes(items, &[], recipient)
+}
+
+/// Xuất `VaultItem` cùng danh sách `VaultProfile` thành bản sao lưu niêm phong cho người nhận.
+pub fn export_bundle_sealed_to_bytes(
+    items: &[VaultItem],
+    vaults: &[VaultProfile],
+    recipient: &HybridPublicKey,
+) -> Result<Vec<u8>, DomainError> {
     let mut header = Vec::with_capacity(SEALED_HEADER_LEN);
     header.extend_from_slice(SEALED_MAGIC);
     header.push(HYBRID_KEM_ID_X25519_MLKEM768);
@@ -35,7 +51,7 @@ pub fn export_items_sealed_to_bytes(
 
     let mut aad = AAD_SEALED.to_vec();
     aad.extend_from_slice(&header);
-    let mut json_bytes = items_to_json_bytes(items);
+    let mut json_bytes = items_and_vaults_to_json_bytes(items, vaults);
     let sealed = hybrid_seal(recipient, &aad, &json_bytes);
     zeroize_slice(&mut json_bytes);
 
@@ -50,7 +66,17 @@ pub fn export_items_sealed_to_file(
     recipient: &HybridPublicKey,
     dst_path: &str,
 ) -> Result<(), DomainError> {
-    let bytes = export_items_sealed_to_bytes(items, recipient)?;
+    export_bundle_sealed_to_file(items, &[], recipient, dst_path)
+}
+
+/// Xuất `VaultItem` cùng danh sách `VaultProfile` thành tệp sao lưu niêm phong cho người nhận.
+pub fn export_bundle_sealed_to_file(
+    items: &[VaultItem],
+    vaults: &[VaultProfile],
+    recipient: &HybridPublicKey,
+    dst_path: &str,
+) -> Result<(), DomainError> {
+    let bytes = export_bundle_sealed_to_bytes(items, vaults, recipient)?;
     svm_storage::atomic_write_file(std::path::Path::new(dst_path), &bytes)
 }
 
@@ -61,7 +87,18 @@ pub fn export_items_to_file(
     dst_path: &str,
     password: &str,
 ) -> Result<(), DomainError> {
-    let bytes = export_items_to_bytes(format, items, password)?;
+    export_bundle_to_file(format, items, &[], dst_path, password)
+}
+
+/// Xuất danh sách `VaultItem` cùng metadata `VaultProfile` ra tệp trên đĩa.
+pub fn export_bundle_to_file(
+    format: TransferFormat,
+    items: &[VaultItem],
+    vaults: &[VaultProfile],
+    dst_path: &str,
+    password: &str,
+) -> Result<(), DomainError> {
+    let bytes = export_bundle_to_bytes(format, items, vaults, password)?;
     svm_storage::atomic_write_file(std::path::Path::new(dst_path), &bytes)
 }
 
@@ -69,6 +106,16 @@ pub fn export_items_to_file(
 pub fn export_items_to_bytes(
     format: TransferFormat,
     items: &[VaultItem],
+    password: &str,
+) -> Result<Vec<u8>, DomainError> {
+    export_bundle_to_bytes(format, items, &[], password)
+}
+
+/// Xuất danh sách `VaultItem` cùng metadata `VaultProfile` thành mảng byte.
+pub fn export_bundle_to_bytes(
+    format: TransferFormat,
+    items: &[VaultItem],
+    vaults: &[VaultProfile],
     password: &str,
 ) -> Result<Vec<u8>, DomainError> {
     match format {
@@ -94,7 +141,7 @@ pub fn export_items_to_bytes(
             out.extend_from_slice(&nonce);
 
             let mut kek = derive_key(password, &salt, &kdf)?;
-            let mut json_bytes = items_to_json_bytes(items);
+            let mut json_bytes = items_and_vaults_to_json_bytes(items, vaults);
             let ct = chacha20_poly1305_encrypt(&kek, &nonce, &aad, &json_bytes);
             zeroize_slice(&mut kek);
             zeroize_slice(&mut json_bytes);
