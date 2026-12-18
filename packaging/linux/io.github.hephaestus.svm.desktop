@@ -5,6 +5,7 @@ Comment=Enterprise-grade zero-knowledge local password and credential manager
 Exec=svm %U
 Icon=io.github.hephaestus.svm
 Terminal=false
+StartupNotify=true
 Type=Application
 Categories=Utility;Security;
 Keywords=password;vault;security;credential;totp;passkey;ssh;

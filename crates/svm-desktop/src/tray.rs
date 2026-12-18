@@ -139,8 +139,13 @@ mod imp {
         }
 
         fn icon_name(&self) -> String {
-            // Used only when no pixmap is available.
-            "dialog-password".into()
+            // Return empty when pixmaps are available; many SNI hosts prefer
+            // IconName over IconPixmap whenever IconName is non-empty.
+            if self.icon.is_empty() {
+                "dialog-password".into()
+            } else {
+                String::new()
+            }
         }
 
         fn icon_pixmap(&self) -> Vec<ksni::Icon> {
@@ -664,5 +669,55 @@ mod win_imp {
             }
         }
         unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use futures::channel::mpsc::unbounded;
+    use ksni::Tray as _;
+
+    use super::{imp, TrayLabels};
+
+    fn dummy_labels() -> TrayLabels {
+        TrayLabels {
+            title: "SVM".into(),
+            open: "Open".into(),
+            lock: "Lock".into(),
+            unlock: "Unlock".into(),
+            quit: "Quit".into(),
+            locked: "Locked".into(),
+            unlocked: "Unlocked".into(),
+        }
+    }
+
+    #[test]
+    fn linux_tray_uses_pixmap_without_overriding_icon_name() {
+        let icons = imp::render_icon();
+        let sizes: Vec<i32> = icons.iter().map(|i| i.width).collect();
+        assert_eq!(sizes, vec![22, 32, 48, 64]);
+        assert!(icons.iter().all(|i| i.data.iter().any(|&b| b != 0)));
+
+        let (tx, _rx) = unbounded();
+        let tray = imp::SvmTray {
+            tx,
+            labels: dummy_labels(),
+            locked: false,
+            icon: icons,
+        };
+        assert_eq!(tray.icon_name(), "");
+        assert_eq!(tray.icon_pixmap().len(), 4);
+    }
+
+    #[test]
+    fn linux_tray_falls_back_to_icon_name_when_pixmap_empty() {
+        let (tx, _rx) = unbounded();
+        let tray = imp::SvmTray {
+            tx,
+            labels: dummy_labels(),
+            locked: false,
+            icon: Vec::new(),
+        };
+        assert_eq!(tray.icon_name(), "dialog-password");
     }
 }
