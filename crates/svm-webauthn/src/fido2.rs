@@ -30,6 +30,8 @@ pub struct PasskeyRegistration {
     pub attestation_object: Vec<u8>,
     pub client_data_json: String,
     pub algorithm: i32,
+    /// The credential was announced as backup eligible (BE) and backed up (BS).
+    pub backup_eligible: bool,
 }
 
 /// Kết quả ký số xác thực đăng nhập (`passkey_get`).
@@ -46,6 +48,17 @@ pub struct PasskeyAssertion {
 fn uv_flag(user_verified: bool) -> u8 {
     if user_verified {
         0x04
+    } else {
+        0x00
+    }
+}
+
+/// Bits BE (Backup Eligible, 0x08) và BS (Backup State, 0x10): khóa nằm trong
+/// kho được mã hóa, đồng bộ và sao lưu cùng kho, nên luôn "đã sao lưu".
+/// BE cố định trong suốt đời credential, nên chỉ bật cho passkey tạo với cờ này.
+fn backup_flags(backup_eligible: bool) -> u8 {
+    if backup_eligible {
+        0x18
     } else {
         0x00
     }
@@ -87,14 +100,14 @@ pub fn create_passkey_credential(
 
     // 4. Xây dựng Authenticator Data:
     // - rpIdHash (32 bytes)
-    // - flags (1 byte): UP (0x01) | AT (0x40), thêm UV (0x04) nếu đã xác thực người dùng
-    // - signCount (4 bytes big-endian): 0
+    // - flags (1 byte): UP (0x01) | AT (0x40) | BE (0x08) | BS (0x10), thêm UV (0x04) nếu đã xác thực người dùng
+    // - signCount (4 bytes big-endian): 0, và giữ 0 mãi (passkey có thể sao lưu)
     // - attestedCredentialData: AAGUID (16 bytes) || credIdLen (2 bytes) || credentialId (32 bytes) || cose_key
     let mut auth_data = Vec::with_capacity(37 + 16 + 2 + credential_id.len() + cose_key.len());
 
     let rp_id_hash = sha256(rp_id.as_bytes());
     auth_data.extend_from_slice(&rp_id_hash);
-    auth_data.push(0x41 | uv_flag(user_verified)); // UP=1, AT=1, UV theo thực tế
+    auth_data.push(0x41 | backup_flags(true) | uv_flag(user_verified)); // UP, AT, BE, BS; UV theo thực tế
     auth_data.extend_from_slice(&0u32.to_be_bytes()); // signCount = 0
 
     // Attested Credential Data
@@ -116,6 +129,7 @@ pub fn create_passkey_credential(
         attestation_object,
         client_data_json,
         algorithm: -7, // ES256
+        backup_eligible: true,
     })
 }
 
@@ -130,6 +144,7 @@ pub fn authenticate_passkey_assertion(
     sign_count: u32,
     user_handle: Option<Vec<u8>>,
     user_verified: bool,
+    backup_eligible: bool,
 ) -> Result<PasskeyAssertion, String> {
     let rng = SystemRandom::new();
 
@@ -139,12 +154,12 @@ pub fn authenticate_passkey_assertion(
 
     // 1. Authenticator Data cho Assertion:
     // - rpIdHash (32 bytes)
-    // - flags (1 byte): UP (0x01), thêm UV (0x04) nếu đã xác thực người dùng
+    // - flags (1 byte): UP (0x01), BE|BS (0x18) nếu credential có thể sao lưu, thêm UV (0x04) nếu đã xác thực người dùng
     // - signCount (4 bytes big-endian)
     let rp_id_hash = sha256(rp_id.as_bytes());
     let mut auth_data = Vec::with_capacity(37);
     auth_data.extend_from_slice(&rp_id_hash);
-    auth_data.push(0x01 | uv_flag(user_verified)); // UP=1, UV theo thực tế
+    auth_data.push(0x01 | backup_flags(backup_eligible) | uv_flag(user_verified)); // UP=1, BE/BS, UV theo thực tế
     auth_data.extend_from_slice(&sign_count.to_be_bytes());
 
     // 2. Client Data JSON (escape JSON an toàn)
@@ -184,6 +199,7 @@ mod tests {
         .expect("create passkey");
         assert_eq!(reg.credential_id.len(), 32);
         assert_eq!(reg.algorithm, -7);
+        assert!(reg.backup_eligible);
         assert!(!reg.attestation_object.is_empty());
         assert!(reg.client_data_json.contains("webauthn.create"));
 
@@ -196,13 +212,14 @@ mod tests {
             1,
             Some(b"user_123".to_vec()),
             true,
+            true,
         )
         .expect("authenticate passkey");
 
         assert_eq!(assertion.credential_id, reg.credential_id);
         assert!(!assertion.signature.is_empty());
         assert_eq!(assertion.authenticator_data.len(), 37);
-        assert_eq!(assertion.authenticator_data[32], 0x05); // UP=1, UV=1
+        assert_eq!(assertion.authenticator_data[32], 0x1d); // UP, UV, BE, BS
 
         let unverified = authenticate_passkey_assertion(
             "github.com",
@@ -213,9 +230,10 @@ mod tests {
             2,
             None,
             false,
+            false,
         )
         .expect("authenticate passkey");
-        assert_eq!(unverified.authenticator_data[32], 0x01); // UP=1, UV=0
+        assert_eq!(unverified.authenticator_data[32], 0x01); // UP=1, UV=0, credential cũ không BE
         assert_eq!(assertion.user_handle, Some(b"user_123".to_vec()));
     }
 }

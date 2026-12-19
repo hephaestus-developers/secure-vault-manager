@@ -13,6 +13,7 @@ use gpui_kit::{
 
 use crate::{
     assets,
+    i18n::tr,
     theme::{metrics, Palette},
 };
 
@@ -112,6 +113,40 @@ pub fn row_icon_button(
         .xsmall()
         .icon(button_icon(icon_name))
         .tooltip(tooltip)
+}
+
+/// Copy button closing every inspector row. `copied` turns it into a check
+/// mark, confirming on the spot which value is on the clipboard.
+pub fn copy_button(
+    id: impl Into<ElementId>,
+    tooltip: impl Into<SharedString>,
+    copied: bool,
+    cx: &App,
+) -> Button {
+    if copied {
+        let check = button_icon("check").text_color(Palette::get(cx).success);
+        icon_button(id, "check", tr("Copied!")).icon(check)
+    } else {
+        icon_button(id, "copy", tooltip)
+    }
+}
+
+/// Inspector row: the actions share the label's line, so the value below gets
+/// the full width however many actions there are.
+pub fn value_row(
+    label: impl IntoElement,
+    actions: impl IntoElement,
+    value: impl IntoElement,
+) -> Div {
+    v_flex()
+        .gap_0p5()
+        .child(
+            h_flex()
+                .gap_2()
+                .child(div().flex_1().min_w_0().child(label))
+                .child(actions),
+        )
+        .child(value)
 }
 
 /// Compact ghost text button for menu-bar triggers.

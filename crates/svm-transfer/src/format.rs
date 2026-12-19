@@ -33,30 +33,27 @@ pub fn is_sealed_backup(bytes: &[u8]) -> bool {
     bytes.len() >= 4 && &bytes[0..4] == SEALED_MAGIC
 }
 
-/// Các định dạng tệp được hỗ trợ trong tính năng Nhập và Xuất dữ liệu.
+/// Định dạng nhập/xuất: chỉ các tệp của chính Secure Vault Manager.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TransferFormat {
-    /// Định dạng native nhị phân mã hóa của SVM (.svm).
+    /// Bản sao lưu mã hóa `.svm` (bằng mật khẩu, hoặc niêm phong cho người nhận).
     Svm = 1,
-    /// Tệp xuất định dạng JSON của Bitwarden.
-    BitwardenJson = 2,
-    /// Container sao lưu 1PUX của 1Password.
-    OnePux = 3,
-    /// Tệp xuất XML của KeePass 2.x.
-    KeePassXml = 4,
-    /// Tệp bảng tính CSV chuẩn của các trình duyệt web.
-    Csv = 5,
+    /// JSON không mã hóa: cùng nội dung với bản sao lưu `.svm`, kèm `"encrypted": false`.
+    Json = 2,
 }
 
 impl TransferFormat {
-    /// Ánh xạ mã định dạng số (tham số `format` của API lõi) sang `TransferFormat`.
-    pub fn from_code(code: i32) -> Self {
+    /// Ánh xạ mã định dạng số (tham số `format` của API lõi); mã khác không được hỗ trợ.
+    pub fn from_code(code: i32) -> Option<Self> {
         match code {
-            1 => Self::Svm,
-            2 => Self::BitwardenJson,
-            3 => Self::OnePux,
-            4 => Self::KeePassXml,
-            _ => Self::Csv,
+            1 => Some(Self::Svm),
+            2 => Some(Self::Json),
+            _ => None,
         }
     }
 }
+
+/// Phiên bản lược đồ dữ liệu của bản sao lưu JSON (`schemaVersion`). `2`: passkey nằm
+/// trong mục `Login` (`passkeys`). Bản nhập từ chối gói mới hơn nó hiểu, để không âm
+/// thầm bỏ dữ liệu khi khôi phục bằng app cũ.
+pub const BACKUP_SCHEMA_VERSION: i64 = 2;

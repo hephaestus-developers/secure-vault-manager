@@ -7,16 +7,31 @@ use svm_crypto::{
 use svm_domain::{DomainError, JsonValue, VaultItem, VaultProfile};
 
 use crate::format::{
-    TransferFormat, AAD_BACKUP_V3, AAD_SEALED, BACKUP_MAGIC_V3, BACKUP_V3_HEADER_LEN,
-    SEALED_HEADER_LEN, SEALED_MAGIC,
+    TransferFormat, AAD_BACKUP_V3, AAD_SEALED, BACKUP_MAGIC_V3, BACKUP_SCHEMA_VERSION,
+    BACKUP_V3_HEADER_LEN, SEALED_HEADER_LEN, SEALED_MAGIC,
 };
 
 fn items_and_vaults_to_json_bytes(items: &[VaultItem], vaults: &[VaultProfile]) -> Vec<u8> {
+    backup_json(items.iter(), vaults)
+        .to_json_string()
+        .into_bytes()
+}
+
+/// The records of a backup, encrypted or not: `schemaVersion`, `vaults` and
+/// `items` with every field, passkey private keys included.
+fn backup_json<'a>(
+    items: impl Iterator<Item = &'a VaultItem>,
+    vaults: &[VaultProfile],
+) -> JsonValue {
     let mut arr = JsonValue::new_array();
     for it in items {
         arr.push(it.to_json());
     }
     let mut root = JsonValue::new_object();
+    root.insert(
+        "schemaVersion",
+        JsonValue::Number(BACKUP_SCHEMA_VERSION as f64),
+    );
     if !vaults.is_empty() {
         let mut vault_arr = JsonValue::new_array();
         for v in vaults {
@@ -25,7 +40,7 @@ fn items_and_vaults_to_json_bytes(items: &[VaultItem], vaults: &[VaultProfile]) 
         root.insert("vaults", vault_arr);
     }
     root.insert("items", arr);
-    root.to_json_string().into_bytes()
+    root
 }
 
 /// Xuất `VaultItem` thành bản sao lưu niêm phong cho người nhận (KEM lai X25519 + ML-KEM-768).
@@ -148,75 +163,13 @@ pub fn export_bundle_to_bytes(
             out.extend_from_slice(&ct);
             Ok(out)
         }
-        TransferFormat::Csv => {
-            let mut csv = String::from(
-                "title,category,username,password,url,totp,notes,passkey_rp_id,passkey_credential_id,passkey_user_handle,passkey_algorithm,passkey_sign_count\n",
-            );
-            for it in items {
-                if it.trashed {
-                    continue;
-                }
-                let is_passkey = it.has_passkey
-                    || it.category == svm_domain::Category::Passkey
-                    || !it.passkey_credential_id.is_empty()
-                    || !it.passkey_rp_id.is_empty();
-                let algo = if is_passkey {
-                    it.passkey_algorithm.to_string()
-                } else {
-                    String::new()
-                };
-                let sign_count = if is_passkey {
-                    it.passkey_sign_count.to_string()
-                } else {
-                    String::new()
-                };
-                csv.push_str(&escape_csv_cell(&it.title));
-                csv.push(',');
-                csv.push_str(&escape_csv_cell(it.category.as_str()));
-                csv.push(',');
-                csv.push_str(&escape_csv_cell(&it.username));
-                csv.push(',');
-                csv.push_str(&escape_csv_cell(&it.password));
-                csv.push(',');
-                csv.push_str(&escape_csv_cell(&it.website_url));
-                csv.push(',');
-                csv.push_str(&escape_csv_cell(&it.totp_secret));
-                csv.push(',');
-                csv.push_str(&escape_csv_cell(&it.notes));
-                csv.push(',');
-                csv.push_str(&escape_csv_cell(&it.passkey_rp_id));
-                csv.push(',');
-                csv.push_str(&escape_csv_cell(&it.passkey_credential_id));
-                csv.push(',');
-                csv.push_str(&escape_csv_cell(&it.passkey_user_handle));
-                csv.push(',');
-                csv.push_str(&escape_csv_cell(&algo));
-                csv.push(',');
-                csv.push_str(&escape_csv_cell(&sign_count));
-                csv.push('\n');
-            }
-            Ok(csv.into_bytes())
-        }
-        _ => {
-            let mut arr = JsonValue::new_array();
-            for it in items {
-                if it.trashed {
-                    continue;
-                }
-                arr.push(it.to_json());
-            }
-            let mut root = JsonValue::new_object();
+        // The plaintext export: the same records as an encrypted backup, so every
+        // field survives a round trip (all passkeys, websites, list fields).
+        TransferFormat::Json => {
+            let mut root = backup_json(items.iter().filter(|it| !it.trashed), vaults);
+            // Tells a reader this file is plaintext on purpose.
             root.insert("encrypted", JsonValue::Bool(false));
-            root.insert("items", arr);
             Ok(root.to_json_string().into_bytes())
         }
-    }
-}
-
-fn escape_csv_cell(s: &str) -> String {
-    if s.contains(',') || s.contains('"') || s.contains('\n') || s.contains('\r') {
-        format!("\"{}\"", s.replace('"', "\"\""))
-    } else {
-        s.to_string()
     }
 }

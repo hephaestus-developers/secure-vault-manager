@@ -10,3 +10,5 @@ svm-domain = { path = "../svm-domain" }
 svm-crypto = { path = "../svm-crypto" }
 svm-storage = { path = "../svm-storage" }
 svm-system = { path = "../svm-system" }
+# Passkey rules shared with the browser bridge (same site, attaching a passkey to a login).
+svm-webauthn = { path = "../svm-webauthn" }

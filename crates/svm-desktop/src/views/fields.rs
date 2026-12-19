@@ -3,17 +3,8 @@
 
 use svm_domain::{Category, VaultItem};
 
-pub const ALL_CATEGORIES: [Category; 9] = [
-    Category::Login,
-    Category::Passkey,
-    Category::Card,
-    Category::Identity,
-    Category::SecureNote,
-    Category::SshKey,
-    Category::Database,
-    Category::Server,
-    Category::Wifi,
-];
+/// Item types the user can pick. Passkeys are part of logins, not a type.
+pub const ALL_CATEGORIES: [Category; 8] = Category::CREATABLE;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Field {
@@ -32,11 +23,6 @@ pub enum Field {
     WifiSecurity,
     SshPublicKey,
     SshFingerprint,
-    PasskeyRpId,
-    PasskeyCredentialId,
-    PasskeyAlgorithm,
-    PasskeyUserHandle,
-    PasskeySignCount,
 }
 
 #[derive(Clone, Copy)]
@@ -48,8 +34,6 @@ pub struct FieldSpec {
     pub concealed: bool,
     /// Rendered in a monospace face (keys, fingerprints, numbers).
     pub mono: bool,
-    /// Written by the core (passkey metadata), never edited by hand.
-    pub read_only: bool,
 }
 
 const fn spec(field: Field, label: &'static str, placeholder: &'static str) -> FieldSpec {
@@ -59,7 +43,6 @@ const fn spec(field: Field, label: &'static str, placeholder: &'static str) -> F
         placeholder,
         concealed: false,
         mono: false,
-        read_only: false,
     }
 }
 
@@ -70,7 +53,6 @@ const fn secret(field: Field, label: &'static str, placeholder: &'static str) ->
         placeholder,
         concealed: true,
         mono: true,
-        read_only: false,
     }
 }
 
@@ -81,18 +63,6 @@ const fn mono(field: Field, label: &'static str, placeholder: &'static str) -> F
         placeholder,
         concealed: false,
         mono: true,
-        read_only: false,
-    }
-}
-
-const fn meta(field: Field, label: &'static str) -> FieldSpec {
-    FieldSpec {
-        field,
-        label,
-        placeholder: "",
-        concealed: false,
-        mono: true,
-        read_only: true,
     }
 }
 
@@ -139,8 +109,8 @@ pub fn category_tone(category: Category) -> usize {
 /// Title of the primary details card.
 pub fn section_title(category: Category) -> &'static str {
     match category {
-        Category::Login => "Login Credentials",
-        Category::Passkey => "Passkey Metadata",
+        // Passkey items from before v4 are shown, and saved, as logins.
+        Category::Login | Category::Passkey => "Login Credentials",
         Category::Card => "Credit Card Details",
         Category::Identity => "Identity Profile",
         Category::SecureNote => "Secure Note Content",
@@ -154,7 +124,7 @@ pub fn section_title(category: Category) -> &'static str {
 pub fn fields(category: Category) -> Vec<FieldSpec> {
     use Field::*;
     match category {
-        Category::Login => vec![
+        Category::Login | Category::Passkey => vec![
             spec(Username, "Username / Email", "user@example.com"),
             secret(Password, "Password", "Account password"),
             spec(Website, "Website / URL", "https://example.com/login"),
@@ -163,15 +133,6 @@ pub fn fields(category: Category) -> Vec<FieldSpec> {
                 "One-Time Code (2FA)",
                 "otpauth://… or BASE32 secret",
             ),
-        ],
-        Category::Passkey => vec![
-            spec(Username, "Username / User Handle", "octocat@github"),
-            spec(Website, "Relying Party / Domain", "https://github.com"),
-            meta(PasskeyRpId, "Relying Party (RP ID)"),
-            meta(PasskeyCredentialId, "Credential ID"),
-            meta(PasskeyAlgorithm, "Algorithm"),
-            meta(PasskeyUserHandle, "User Handle"),
-            meta(PasskeySignCount, "Sign Count"),
         ],
         Category::Card => vec![
             spec(Username, "Cardholder Name", "NAME ON CARD"),
@@ -251,11 +212,6 @@ pub fn get(item: &VaultItem, field: Field) -> String {
         WifiSecurity => item.wifi_security.clone(),
         SshPublicKey => item.ssh_public_key.clone(),
         SshFingerprint => item.ssh_fingerprint.clone(),
-        PasskeyRpId => item.passkey_rp_id.clone(),
-        PasskeyCredentialId => item.passkey_credential_id.clone(),
-        PasskeyAlgorithm => format_passkey_algorithm(item.passkey_algorithm),
-        PasskeyUserHandle => item.passkey_user_handle.clone(),
-        PasskeySignCount => item.passkey_sign_count.to_string(),
     }
 }
 
@@ -281,8 +237,6 @@ pub fn set(item: &mut VaultItem, field: Field, value: String) {
         WifiSecurity => item.wifi_security = value,
         SshPublicKey => item.ssh_public_key = value,
         SshFingerprint => item.ssh_fingerprint = value,
-        PasskeyRpId | PasskeyCredentialId | PasskeyAlgorithm | PasskeyUserHandle
-        | PasskeySignCount => {}
     }
 }
 
@@ -303,13 +257,6 @@ pub fn subtitle(item: &VaultItem) -> String {
                 item.db_type.clone()
             } else {
                 format!("{}@{}", item.db_type, item.db_host)
-            }
-        }
-        Category::Passkey => {
-            if item.passkey_rp_id.is_empty() {
-                item.username.clone()
-            } else {
-                format!("{} · {}", item.username, item.passkey_rp_id)
             }
         }
         _ => {
@@ -344,9 +291,6 @@ mod tests {
     fn every_editable_field_round_trips() {
         for category in ALL_CATEGORIES {
             for spec in fields(category) {
-                if spec.read_only {
-                    continue;
-                }
                 let mut item = VaultItem::default();
                 let value = if spec.field == Field::DbPort {
                     "6543"

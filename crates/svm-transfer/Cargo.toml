@@ -9,4 +9,3 @@ license.workspace = true
 svm-domain = { path = "../svm-domain" }
 svm-crypto = { path = "../svm-crypto" }
 svm-storage = { path = "../svm-storage" }
-zip = { version = "9.9.0", default-features = false, features = ["deflate"] }

@@ -5,6 +5,8 @@
 use crate::category::Category;
 use crate::custom_field::CustomField;
 use crate::json::JsonValue;
+use crate::passkey::PasskeyCredential;
+use crate::website::{AutofillMode, Website};
 
 /// Hồ sơ một kho lưu trữ độc lập (Vault Profile).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -75,8 +77,12 @@ pub struct VaultItem {
     pub username: String,
     /// Mật khẩu / Passphrase / Secret chính.
     pub password: String,
-    /// Địa chỉ Website URL / Host / Domain.
+    /// Địa chỉ Website URL / Host / Domain chính.
     pub website_url: String,
+    /// Quy tắc tự điền của `website_url`.
+    pub website_autofill: AutofillMode,
+    /// Các trang web khác của cùng tài khoản, mỗi trang có quy tắc tự điền riêng.
+    pub additional_websites: Vec<Website>,
     /// Ghi chú an toàn đính kèm.
     pub notes: String,
     /// Khóa bí mật TOTP Base32 (nếu có).
@@ -89,18 +95,9 @@ pub struct VaultItem {
     pub trashed: bool,
     /// Cờ đánh dấu có kích hoạt TOTP.
     pub has_totp: bool,
-    /// Cờ đánh dấu có Passkey liên kết.
-    pub has_passkey: bool,
-    /// Định danh Credential ID (Base64URL) của Passkey.
-    pub passkey_credential_id: String,
-    /// Tên miền Relying Party ID (RP ID) của Passkey.
-    pub passkey_rp_id: String,
-    /// Mã thuật toán COSE của Passkey (mặc định `-7` cho ES256).
-    pub passkey_algorithm: i32,
-    /// Định danh User Handle (Base64URL) của Passkey.
-    pub passkey_user_handle: String,
-    /// Bộ đếm số lần ký xác thực Passkey (`signCount`).
-    pub passkey_sign_count: u32,
+    /// Passkey của tài khoản, ngang hàng với mật khẩu và mã 2FA. Chỉ mục `Login`
+    /// có passkey; khóa riêng tư nằm trong từng credential, không bao giờ trong `password`.
+    pub passkeys: Vec<PasskeyCredential>,
     /// Cờ đánh dấu khóa SSH đang nạp vào Agent.
     pub is_ssh_loaded: bool,
     /// Khóa công khai OpenSSH.
@@ -145,18 +142,15 @@ impl Default for VaultItem {
             username: String::new(),
             password: String::new(),
             website_url: String::new(),
+            website_autofill: AutofillMode::Anywhere,
+            additional_websites: Vec::new(),
             notes: String::new(),
             totp_secret: String::new(),
             favorite: false,
             archived: false,
             trashed: false,
             has_totp: false,
-            has_passkey: false,
-            passkey_credential_id: String::new(),
-            passkey_rp_id: String::new(),
-            passkey_algorithm: 0,
-            passkey_user_handle: String::new(),
-            passkey_sign_count: 0,
+            passkeys: Vec::new(),
             is_ssh_loaded: false,
             ssh_public_key: String::new(),
             ssh_fingerprint: String::new(),
@@ -178,8 +172,72 @@ impl Default for VaultItem {
 }
 
 impl VaultItem {
-    /// Chuyển đổi `VaultItem` sang đối tượng `JsonValue`.
+    /// Mọi trang web của mục theo thứ tự: trang chính rồi các trang bổ sung,
+    /// bỏ qua địa chỉ trống.
+    pub fn websites(&self) -> Vec<Website> {
+        std::iter::once(Website::new(
+            self.website_url.clone(),
+            self.website_autofill,
+        ))
+        .chain(self.additional_websites.iter().cloned())
+        .filter(|w| !w.url.trim().is_empty())
+        .collect()
+    }
+
+    /// Mục có ít nhất một passkey.
+    pub fn has_passkey(&self) -> bool {
+        !self.passkeys.is_empty()
+    }
+
+    /// Passkey có Credential ID `credential_id`.
+    pub fn passkey(&self, credential_id: &str) -> Option<&PasskeyCredential> {
+        self.passkeys
+            .iter()
+            .find(|p| p.credential_id == credential_id)
+    }
+
+    /// Ghi `hasPasskey` và `passkeys`; `with_secret = false` bỏ khóa riêng tư.
+    fn insert_passkeys(&self, obj: &mut JsonValue, with_secret: bool) {
+        obj.insert("hasPasskey", JsonValue::Bool(self.has_passkey()));
+        if !self.passkeys.is_empty() {
+            let mut arr = JsonValue::new_array();
+            for passkey in &self.passkeys {
+                arr.push(passkey.to_json(with_secret));
+            }
+            obj.insert("passkeys", arr);
+        }
+    }
+
+    /// Ghi các trường trang web vào `obj`; chỉ ghi khi khác mặc định để bản ghi
+    /// của mục một trang giữ nguyên như trước.
+    fn insert_websites(&self, obj: &mut JsonValue) {
+        if self.website_autofill != AutofillMode::Anywhere {
+            obj.insert(
+                "websiteAutofill",
+                JsonValue::String(self.website_autofill.as_str().into()),
+            );
+        }
+        if !self.additional_websites.is_empty() {
+            let mut arr = JsonValue::new_array();
+            for website in &self.additional_websites {
+                arr.push(website.to_json());
+            }
+            obj.insert("additionalWebsites", arr);
+        }
+    }
+
+    /// Chuyển đổi `VaultItem` sang đối tượng `JsonValue`, đầy đủ bí mật (lưu trữ, sao lưu).
     pub fn to_json(&self) -> JsonValue {
+        self.json(true)
+    }
+
+    /// Như [`VaultItem::to_json`] nhưng không có khóa riêng tư của passkey: bản dành cho
+    /// giao diện và các tiến trình khác. Khi lưu lại, kho tự lấy lại khóa theo Credential ID.
+    pub fn to_client_json(&self) -> JsonValue {
+        self.json(false)
+    }
+
+    fn json(&self, passkey_keys: bool) -> JsonValue {
         let mut obj = JsonValue::new_object();
         obj.insert("id", JsonValue::String(self.id.clone()));
         obj.insert("vaultId", JsonValue::String(self.vault_id.clone()));
@@ -191,6 +249,7 @@ impl VaultItem {
         obj.insert("username", JsonValue::String(self.username.clone()));
         obj.insert("password", JsonValue::String(self.password.clone()));
         obj.insert("websiteUrl", JsonValue::String(self.website_url.clone()));
+        self.insert_websites(&mut obj);
         obj.insert("notes", JsonValue::String(self.notes.clone()));
         obj.insert("totpSecret", JsonValue::String(self.totp_secret.clone()));
         obj.insert("isFavorite", JsonValue::Bool(self.favorite));
@@ -200,24 +259,7 @@ impl VaultItem {
             "hasTotp",
             JsonValue::Bool(self.has_totp || !self.totp_secret.is_empty()),
         );
-        obj.insert("hasPasskey", JsonValue::Bool(self.has_passkey));
-        obj.insert(
-            "passkeyCredentialId",
-            JsonValue::String(self.passkey_credential_id.clone()),
-        );
-        obj.insert("passkeyRpId", JsonValue::String(self.passkey_rp_id.clone()));
-        obj.insert(
-            "passkeyAlgorithm",
-            JsonValue::Number(self.passkey_algorithm as f64),
-        );
-        obj.insert(
-            "passkeyUserHandle",
-            JsonValue::String(self.passkey_user_handle.clone()),
-        );
-        obj.insert(
-            "passkeySignCount",
-            JsonValue::Number(self.passkey_sign_count as f64),
-        );
+        self.insert_passkeys(&mut obj, passkey_keys);
         obj.insert("isSshLoaded", JsonValue::Bool(self.is_ssh_loaded));
         obj.insert(
             "sshPublicKey",
@@ -268,6 +310,7 @@ impl VaultItem {
         );
         obj.insert("username", JsonValue::String(self.username.clone()));
         obj.insert("websiteUrl", JsonValue::String(self.website_url.clone()));
+        self.insert_websites(&mut obj);
         obj.insert("isFavorite", JsonValue::Bool(self.favorite));
         obj.insert("isArchived", JsonValue::Bool(self.archived));
         obj.insert("isDeleted", JsonValue::Bool(self.trashed));
@@ -275,24 +318,7 @@ impl VaultItem {
             "hasTotp",
             JsonValue::Bool(self.has_totp || !self.totp_secret.is_empty()),
         );
-        obj.insert("hasPasskey", JsonValue::Bool(self.has_passkey));
-        obj.insert(
-            "passkeyCredentialId",
-            JsonValue::String(self.passkey_credential_id.clone()),
-        );
-        obj.insert("passkeyRpId", JsonValue::String(self.passkey_rp_id.clone()));
-        obj.insert(
-            "passkeyAlgorithm",
-            JsonValue::Number(self.passkey_algorithm as f64),
-        );
-        obj.insert(
-            "passkeyUserHandle",
-            JsonValue::String(self.passkey_user_handle.clone()),
-        );
-        obj.insert(
-            "passkeySignCount",
-            JsonValue::Number(self.passkey_sign_count as f64),
-        );
+        self.insert_passkeys(&mut obj, false);
         obj.insert("isSshLoaded", JsonValue::Bool(self.is_ssh_loaded));
         obj.insert(
             "sshPublicKey",
@@ -361,6 +387,29 @@ impl VaultItem {
             .or_else(|| val.get_string("totp_secret"))
             .unwrap_or_default();
         let has_totp = val.get_bool_or("hasTotp", !totp_secret.is_empty());
+        let mut password = val.get_string("password").unwrap_or_default();
+        let created_at = val.get_i64_or("createdAt", 0);
+        let passkeys = match val.get("passkeys").and_then(|v| v.as_array()) {
+            Some(arr) => arr
+                .iter()
+                .filter_map(PasskeyCredential::from_json)
+                .collect(),
+            // Before v4 a passkey was its own item type with the private key in
+            // `password`; the vault turns such items into logins on unlock.
+            None if category == Category::Passkey => {
+                let legacy = PasskeyCredential::from_legacy_json(val, &password, created_at);
+                if legacy.is_some() {
+                    password.clear();
+                }
+                legacy.into_iter().collect()
+            }
+            None => Vec::new(),
+        };
+        let additional_websites = val
+            .get("additionalWebsites")
+            .and_then(|v| v.as_array())
+            .map(|arr| arr.iter().filter_map(Website::from_json).collect())
+            .unwrap_or_default();
 
         Some(Self {
             id,
@@ -368,23 +417,22 @@ impl VaultItem {
             title,
             category,
             username: val.get_string("username").unwrap_or_default(),
-            password: val.get_string("password").unwrap_or_default(),
+            password,
             website_url: val
                 .get_string("websiteUrl")
                 .or_else(|| val.get_string("website_url"))
                 .unwrap_or_default(),
+            website_autofill: AutofillMode::parse_str(
+                val.get_str_or("websiteAutofill", "anywhere"),
+            ),
+            additional_websites,
             notes: val.get_string("notes").unwrap_or_default(),
             totp_secret,
             favorite: val.get_bool_or("isFavorite", val.get_bool_or("favorite", false)),
             archived: val.get_bool_or("isArchived", val.get_bool_or("archived", false)),
             trashed: val.get_bool_or("isDeleted", val.get_bool_or("trashed", false)),
             has_totp,
-            has_passkey: val.get_bool_or("hasPasskey", false),
-            passkey_credential_id: val.get_string("passkeyCredentialId").unwrap_or_default(),
-            passkey_rp_id: val.get_string("passkeyRpId").unwrap_or_default(),
-            passkey_algorithm: val.get_i64_or("passkeyAlgorithm", 0) as i32,
-            passkey_user_handle: val.get_string("passkeyUserHandle").unwrap_or_default(),
-            passkey_sign_count: val.get_i64_or("passkeySignCount", 0).max(0) as u32,
+            passkeys,
             is_ssh_loaded: val.get_bool_or("isSshLoaded", false),
             ssh_public_key: val.get_string("sshPublicKey").unwrap_or_default(),
             ssh_fingerprint: val.get_string("sshFingerprint").unwrap_or_default(),
@@ -403,7 +451,7 @@ impl VaultItem {
                 .get_string("wifiSecurity")
                 .unwrap_or_else(|| "WPA2/WPA3".to_string()),
             custom_fields,
-            created_at: val.get_i64_or("createdAt", 0),
+            created_at,
             updated_at: val.get_i64_or("updatedAt", 0),
             password_strength_score: val.get_i64_or("passwordStrengthScore", 85) as i32,
         })
@@ -480,5 +528,46 @@ mod tests {
         assert_eq!(legacy.category, Category::Database);
         assert_eq!(legacy.db_type, "");
         assert_eq!(legacy.db_port, 3306);
+    }
+
+    #[test]
+    fn passkeys_round_trip_and_stay_out_of_summaries() {
+        let item = VaultItem {
+            password: "hunter2".into(),
+            passkeys: vec![PasskeyCredential {
+                credential_id: "cid".into(),
+                rp_id: "github.com".into(),
+                private_key: "secret-key".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let restored = VaultItem::from_json(&item.to_json()).unwrap();
+        assert_eq!(restored, item);
+        let summary = item.to_summary_json();
+        assert!(summary.get_bool_or("hasPasskey", false));
+        assert!(!summary.to_json_string().contains("secret-key"));
+        assert!(!summary.to_json_string().contains("hunter2"));
+        assert!(VaultItem::default().to_json().get("passkeys").is_none());
+    }
+
+    #[test]
+    fn legacy_passkey_items_move_the_key_out_of_the_password() {
+        let legacy = JsonValue::parse(
+            r#"{"id":"pk","title":"GitHub Passkey","category":"passkey","username":"octocat",
+                "password":"PKCS8","hasPasskey":true,"passkeyCredentialId":"cid",
+                "passkeyRpId":"github.com","passkeyAlgorithm":-7,"passkeyUserHandle":"uh",
+                "passkeySignCount":4,"createdAt":5}"#,
+        )
+        .unwrap();
+        let item = VaultItem::from_json(&legacy).unwrap();
+        assert_eq!(item.category, Category::Passkey);
+        assert!(item.password.is_empty());
+        let cred = &item.passkeys[0];
+        assert_eq!(cred.private_key, "PKCS8");
+        assert_eq!(cred.rp_id, "github.com");
+        assert_eq!(cred.user_name, "octocat");
+        assert_eq!(cred.sign_count, 4);
+        assert_eq!(cred.created_at, 5);
     }
 }

@@ -18,10 +18,11 @@ use crate::context::{
 /// The popup (`fromPopup`) may read any item. A page's content script may only
 /// read items for its own site, and the extension must say which site that is:
 /// a request without `callerDomain` is refused (fail closed) rather than
-/// skipping the check. Items without a website stay fillable anywhere.
+/// skipping the check. Items without a website stay fillable anywhere; others
+/// follow the autofill rule of each website ([`svm_webauthn::site_may_fill`]).
 fn caller_may_read(
     payload: &JsonValue,
-    item_url: &str,
+    item: &VaultItem,
 ) -> Result<(), (&'static str, &'static str)> {
     if payload.get_bool_or("fromPopup", false) {
         return Ok(());
@@ -33,15 +34,20 @@ fn caller_may_read(
             "Yêu cầu từ trang web thiếu tên miền nguồn nên bị từ chối",
         ));
     }
-    if !item_url.trim().is_empty()
-        && !svm_webauthn::is_matching_login_domain(item_url, caller_domain)
-    {
+    if !svm_webauthn::site_may_fill(item, caller_domain) {
         return Err((
             "DOMAIN_MISMATCH",
             "Mục đăng nhập không khớp với tên miền trang web hiện tại",
         ));
     }
     Ok(())
+}
+
+/// The website whose scheme decides whether filling the caller's page is
+/// insecure: the one that lets the caller's site fill, else the primary one.
+fn fill_url(payload: &JsonValue, item: &VaultItem) -> String {
+    svm_webauthn::fill_website(item, payload.get_str_or("callerDomain", ""))
+        .map_or_else(|| item.website_url.clone(), |website| website.url)
 }
 
 fn make_ok_envelope(request_id: &str, msg_type: &str, payload: JsonValue) -> String {
@@ -254,27 +260,28 @@ pub(crate) fn dispatch_bridge_request(ctx_raw: usize, req_json: &str) -> String 
                     if item.trashed || !is_web_fillable_category {
                         continue;
                     }
+                    // The website that matched the page, if any; its scheme
+                    // decides whether filling an http page is insecure.
+                    let mut matched_url = None;
                     let matches_entry = if from_popup && !query.is_empty() {
                         item.title.to_lowercase().contains(&query)
                             || item.username.to_lowercase().contains(&query)
-                            || item.website_url.to_lowercase().contains(&query)
+                            || svm_webauthn::websites_contain(item, &query)
                     } else if domain.is_empty() {
                         false
-                    } else if !item.website_url.trim().is_empty()
-                        && svm_webauthn::is_matching_login_domain(&item.website_url, &domain)
-                    {
+                    } else if let Some(website) = svm_webauthn::fill_website(item, &domain) {
+                        matched_url = Some(website.url);
                         true
-                    } else if item.category == Category::Login && item.website_url.trim().is_empty()
-                    {
+                    } else if item.category == Category::Login && item.websites().is_empty() {
                         let title_low = item.title.to_lowercase();
                         domain.len() >= 4
                             && (title_low == domain || title_low.ends_with(&format!(".{domain}")))
                     } else {
                         false
                     };
+                    let checked_url = matched_url.as_deref().unwrap_or(&item.website_url);
                     if matches_entry
-                        && (from_popup
-                            || !svm_webauthn::is_insecure_fill(&item.website_url, page_origin))
+                        && (from_popup || !svm_webauthn::is_insecure_fill(checked_url, page_origin))
                     {
                         let mut cred = JsonValue::new_object();
                         cred.insert("id", JsonValue::String(item.id.clone()));
@@ -285,6 +292,11 @@ pub(crate) fn dispatch_bridge_request(ctx_raw: usize, req_json: &str) -> String 
                         );
                         cred.insert("username", JsonValue::String(item.username.clone()));
                         cred.insert("websiteUrl", JsonValue::String(item.website_url.clone()));
+                        // Which website let this page fill the item: the
+                        // extension checks frames and http pages against it.
+                        if let Some(url) = matched_url {
+                            cred.insert("fillUrl", JsonValue::String(url));
+                        }
                         cred.insert("hasTotp", JsonValue::Bool(!item.totp_secret.is_empty()));
                         if !item.totp_secret.is_empty() {
                             let (code, remaining) = generate_totp(&item.totp_secret, 0);
@@ -329,11 +341,11 @@ pub(crate) fn dispatch_bridge_request(ctx_raw: usize, req_json: &str) -> String 
                     .iter()
                     .find(|it| !it.trashed && it.id == item_id)
                 {
-                    if let Err((code, message)) = caller_may_read(&payload, &item.website_url) {
+                    if let Err((code, message)) = caller_may_read(&payload, item) {
                         return make_err_envelope(request_id, code, message);
                     }
                     if svm_webauthn::is_insecure_fill(
-                        &item.website_url,
+                        &fill_url(&payload, item),
                         payload.get_str_or("callerOrigin", ""),
                     ) {
                         return make_err_envelope(
@@ -389,8 +401,7 @@ pub(crate) fn dispatch_bridge_request(ctx_raw: usize, req_json: &str) -> String 
                             !it.trashed
                                 && it.category == Category::Login
                                 && it.username.eq_ignore_ascii_case(username)
-                                && (!url.trim().is_empty()
-                                    && svm_webauthn::is_matching_login_domain(&it.website_url, url))
+                                && (!url.trim().is_empty() && svm_webauthn::same_site(it, url))
                         })
                         .cloned()
                 } else {
@@ -474,7 +485,7 @@ pub(crate) fn dispatch_bridge_request(ctx_raw: usize, req_json: &str) -> String 
                         .find(|it| !it.trashed && it.id == item_id)
                     {
                         if svm_webauthn::is_insecure_fill(
-                            &it.website_url,
+                            &fill_url(&payload, it),
                             payload.get_str_or("callerOrigin", ""),
                         ) {
                             return make_err_envelope(
@@ -483,7 +494,7 @@ pub(crate) fn dispatch_bridge_request(ctx_raw: usize, req_json: &str) -> String 
                                 "Không điền mã 2FA vào trang HTTP không mã hóa",
                             );
                         }
-                        match caller_may_read(&payload, &it.website_url) {
+                        match caller_may_read(&payload, it) {
                             Ok(()) => found_secret = it.totp_secret.clone(),
                             Err(err) => refused = Some(err),
                         }
@@ -621,27 +632,25 @@ pub(crate) fn dispatch_bridge_request(ctx_raw: usize, req_json: &str) -> String 
             let default_origin = format!("https://{rp_id}");
             let origin = payload.get_str_or("origin", &default_origin);
             let user_handle_b64 = payload.get_str_or("userHandle", "");
+            // The account to add the passkey to; empty creates a new login.
+            let target_item_id = payload.get_str_or("targetItemId", "");
             let exclude_creds = payload
                 .get("excludeCredentials")
                 .and_then(|v| v.as_array())
                 .map(|a| a.to_vec())
                 .unwrap_or_default();
 
-            if !exclude_creds.is_empty() {
-                if let Ok(rt) = unsafe { (*ctx).runtime.lock() } {
-                    let already_exists = rt.vault_service.items().iter().any(|it| {
-                        !it.trashed
-                            && it.category == Category::Passkey
-                            && svm_webauthn::matches_passkey_rp_id(it, rp_id)
-                            && svm_webauthn::passkey_matches_credential_list(it, &exclude_creds)
-                    });
-                    if already_exists {
-                        return make_err_envelope(
-                            request_id,
-                            "CREDENTIAL_EXISTS",
-                            "Passkey đã được đăng ký cho tài khoản này",
-                        );
-                    }
+            if let Ok(rt) = unsafe { (*ctx).runtime.lock() } {
+                if svm_webauthn::passkey_already_registered(
+                    rt.vault_service.items(),
+                    rp_id,
+                    &exclude_creds,
+                ) {
+                    return make_err_envelope(
+                        request_id,
+                        "CREDENTIAL_EXISTS",
+                        "Passkey đã được đăng ký cho tài khoản này",
+                    );
                 }
             }
 
@@ -652,25 +661,25 @@ pub(crate) fn dispatch_bridge_request(ctx_raw: usize, req_json: &str) -> String 
                     "Xác thực người dùng thất bại hoặc bị hủy",
                 );
             };
-            match svm_webauthn::create_passkey_credential(rp_id, challenge, origin, user_verified) {
-                Ok(reg) => {
-                    let cred_id_b64 = svm_webauthn::encode_base64url(&reg.credential_id);
-                    let att_b64 = svm_webauthn::encode_base64url(&reg.attestation_object);
-                    let client_json_b64 =
-                        svm_webauthn::encode_base64url(reg.client_data_json.as_bytes());
+            let reg = match svm_webauthn::create_passkey_credential(
+                rp_id,
+                challenge,
+                origin,
+                user_verified,
+            ) {
+                Ok(reg) => reg,
+                Err(e) => return make_err_envelope(request_id, "PASSKEY_CREATE_FAILED", &e),
+            };
+            let saved = match unsafe { (*ctx).runtime.lock() } {
+                Ok(mut rt) => {
                     let chosen_vault_id = payload.get_str_or("vaultId", "");
-                    let default_vid = if let Ok(rt) = unsafe { (*ctx).runtime.lock() } {
+                    let vault_id = if chosen_vault_id.is_empty() {
                         rt.vault_service.default_vault_id()
                     } else {
-                        String::new()
-                    };
-                    let target_vid = if !chosen_vault_id.is_empty() {
-                        chosen_vault_id
-                    } else {
-                        &default_vid
+                        chosen_vault_id.to_string()
                     };
                     let params = svm_webauthn::PasskeyItemParams {
-                        vault_id: target_vid,
+                        vault_id: &vault_id,
                         rp_id,
                         rp_name,
                         user_name,
@@ -678,36 +687,32 @@ pub(crate) fn dispatch_bridge_request(ctx_raw: usize, req_json: &str) -> String 
                         origin,
                         user_handle_b64,
                     };
-                    let item = svm_webauthn::build_passkey_item(&params, &reg);
-
+                    let passkey =
+                        svm_webauthn::new_passkey_credential(&params, &reg, svm_webauthn::now_ms());
+                    svm_webauthn::item_for_new_passkey(
+                        rt.vault_service.items(),
+                        target_item_id,
+                        &params,
+                        passkey,
+                    )
+                    .map_err(DomainError::InvalidArg)
                     // Chỉ báo thành công khi khóa đã nằm trên đĩa, nếu không người dùng mất tài khoản.
-                    let saved = match unsafe { (*ctx).runtime.lock() } {
-                        Ok(mut rt) => rt.vault_service.upsert_item(item),
-                        Err(_) => Err(DomainError::Internal("Runtime lock failed".to_string())),
-                    };
-                    let saved_id = match saved {
-                        Ok(id) => id,
-                        Err(e) => {
-                            return make_err_envelope(
-                                request_id,
-                                "PASSKEY_SAVE_FAILED",
-                                e.message(),
-                            )
-                        }
-                    };
-                    unsafe {
-                        (*ctx).emit_event(EVENT_ITEMS_CHANGED, "{}");
-                    }
-
-                    let mut data = JsonValue::new_object();
-                    data.insert("itemId", JsonValue::String(saved_id));
-                    data.insert("credentialId", JsonValue::String(cred_id_b64));
-                    data.insert("clientDataJSON", JsonValue::String(client_json_b64));
-                    data.insert("attestationObject", JsonValue::String(att_b64));
-                    make_ok_envelope(request_id, "passkey_created", data)
+                    .and_then(|item| rt.vault_service.upsert_item(item))
                 }
-                Err(e) => make_err_envelope(request_id, "PASSKEY_CREATE_FAILED", &e),
+                Err(_) => Err(DomainError::Internal("Runtime lock failed".to_string())),
+            };
+            let saved_id = match saved {
+                Ok(id) => id,
+                Err(e) => return make_err_envelope(request_id, "PASSKEY_SAVE_FAILED", e.message()),
+            };
+            unsafe {
+                (*ctx).emit_event(EVENT_ITEMS_CHANGED, "{}");
             }
+            make_ok_envelope(
+                request_id,
+                "passkey_created",
+                svm_webauthn::registration_payload(&saved_id, &reg),
+            )
         }
         "passkey_get" => {
             if !is_unlocked {
@@ -729,29 +734,16 @@ pub(crate) fn dispatch_bridge_request(ctx_raw: usize, req_json: &str) -> String 
                 .map(|a| a.to_vec())
                 .unwrap_or_default();
 
-            let mut target_item: Option<VaultItem> = None;
-            if let Ok(rt) = unsafe { (*ctx).runtime.lock() } {
-                for it in rt.vault_service.items() {
-                    if it.trashed || it.category != Category::Passkey {
-                        continue;
-                    }
-                    if !selected_item_id.is_empty() && it.id != selected_item_id {
-                        continue;
-                    }
-                    if !svm_webauthn::matches_passkey_rp_id(it, rp_id) {
-                        continue;
-                    }
-                    if !allow_creds.is_empty()
-                        && !svm_webauthn::passkey_matches_credential_list(it, &allow_creds)
-                    {
-                        continue;
-                    }
-                    target_item = Some(it.clone());
-                    break;
-                }
-            }
-
-            let Some(mut item) = target_item else {
+            let target = unsafe { (*ctx).runtime.lock() }.ok().and_then(|rt| {
+                svm_webauthn::find_passkey(
+                    rt.vault_service.items(),
+                    rp_id,
+                    selected_item_id,
+                    &allow_creds,
+                )
+                .map(|m| (m.item.id.clone(), m.passkey.clone()))
+            });
+            let Some((item_id, mut passkey)) = target else {
                 return make_err_envelope(
                     request_id,
                     "NOT_FOUND",
@@ -759,7 +751,6 @@ pub(crate) fn dispatch_bridge_request(ctx_raw: usize, req_json: &str) -> String 
                 );
             };
 
-            let cred_id_str = svm_webauthn::extract_passkey_credential_id(&item);
             let Some(user_verified) = verify_user_for_passkey(&payload) else {
                 return make_err_envelope(
                     request_id,
@@ -772,39 +763,35 @@ pub(crate) fn dispatch_bridge_request(ctx_raw: usize, req_json: &str) -> String 
                 return make_err_envelope(request_id, "VAULT_LOCKED", "Kho dữ liệu đang bị khóa.");
             }
             match svm_webauthn::execute_passkey_assertion(
-                &mut item,
+                &mut passkey,
                 rp_id,
                 challenge,
                 origin,
                 user_verified,
             ) {
                 Ok(assertion) => {
-                    if let Ok(mut rt) = unsafe { (*ctx).runtime.lock() } {
-                        let _ = rt.vault_service.upsert_item(item);
-                    }
-                    let cred_id_b64 = if !cred_id_str.is_empty() {
-                        cred_id_str
-                    } else {
-                        svm_webauthn::encode_base64url(&assertion.credential_id)
+                    // A sign-in, not an edit: no revision, `updated_at` unchanged.
+                    let recorded = match unsafe { (*ctx).runtime.lock() } {
+                        Ok(mut rt) => rt
+                            .vault_service
+                            .record_passkey_use(
+                                &item_id,
+                                &passkey.credential_id,
+                                passkey.sign_count,
+                            )
+                            .is_ok(),
+                        Err(_) => false,
                     };
-                    let auth_data_b64 =
-                        svm_webauthn::encode_base64url(&assertion.authenticator_data);
-                    let sig_b64 = svm_webauthn::encode_base64url(&assertion.signature);
-                    let client_json_b64 =
-                        svm_webauthn::encode_base64url(assertion.client_data_json.as_bytes());
-
-                    let mut data = JsonValue::new_object();
-                    data.insert("credentialId", JsonValue::String(cred_id_b64));
-                    data.insert("clientDataJSON", JsonValue::String(client_json_b64));
-                    data.insert("authenticatorData", JsonValue::String(auth_data_b64));
-                    data.insert("signature", JsonValue::String(sig_b64));
-                    if let Some(uh) = assertion.user_handle {
-                        data.insert(
-                            "userHandle",
-                            JsonValue::String(svm_webauthn::encode_base64url(&uh)),
-                        );
+                    if recorded {
+                        unsafe {
+                            (*ctx).emit_event(EVENT_ITEMS_CHANGED, "{}");
+                        }
                     }
-                    make_ok_envelope(request_id, "passkey_assertion", data)
+                    make_ok_envelope(
+                        request_id,
+                        "passkey_assertion",
+                        svm_webauthn::assertion_payload(&passkey.credential_id, &assertion),
+                    )
                 }
                 Err(e) => make_err_envelope(request_id, "PASSKEY_ASSERTION_FAILED", &e),
             }
@@ -895,7 +882,11 @@ mod tests {
     #[test]
     fn test_caller_check_fails_closed_without_caller_domain() {
         let parse = |s: &str| JsonValue::parse(s).unwrap();
-        let url = "https://github.com/login";
+        let item = |url: &str| VaultItem {
+            website_url: url.into(),
+            ..VaultItem::default()
+        };
+        let url = &item("https://github.com/login");
         // A content-script request that names no site is refused, not waved through.
         assert_eq!(
             caller_may_read(&parse(r#"{"fromPopup":false}"#), url)
@@ -918,7 +909,38 @@ mod tests {
         assert!(caller_may_read(&parse(r#"{"callerDomain":"github.com"}"#), url).is_ok());
         // The popup may read any item; items without a website are not site-bound.
         assert!(caller_may_read(&parse(r#"{"fromPopup":true}"#), url).is_ok());
-        assert!(caller_may_read(&parse(r#"{"callerDomain":"any.site"}"#), "").is_ok());
+        assert!(caller_may_read(&parse(r#"{"callerDomain":"any.site"}"#), &item("")).is_ok());
+
+        // Each website follows its own rule.
+        let google = VaultItem {
+            website_url: "https://accounts.google.com".into(),
+            website_autofill: svm_domain::AutofillMode::ExactHost,
+            additional_websites: vec![svm_domain::Website::new(
+                "https://youtube.com",
+                svm_domain::AutofillMode::Anywhere,
+            )],
+            ..VaultItem::default()
+        };
+        for (caller, ok) in [
+            ("accounts.google.com", true),
+            ("mail.google.com", false),
+            ("m.youtube.com", true),
+        ] {
+            let payload = parse(&format!(r#"{{"callerDomain":"{caller}"}}"#));
+            assert_eq!(caller_may_read(&payload, &google).is_ok(), ok, "{caller}");
+        }
+        // An http page is judged by the website that matched it.
+        let mixed = VaultItem {
+            website_url: "https://example.com".into(),
+            website_autofill: svm_domain::AutofillMode::ExactHost,
+            additional_websites: vec![svm_domain::Website::new(
+                "http://legacy.example.com",
+                svm_domain::AutofillMode::ExactHost,
+            )],
+            ..VaultItem::default()
+        };
+        let legacy = parse(r#"{"callerDomain":"legacy.example.com"}"#);
+        assert_eq!(fill_url(&legacy, &mixed), "http://legacy.example.com");
     }
 
     #[test]

@@ -66,6 +66,8 @@ export interface CredentialSummary {
   username: string;
   password?: string;
   websiteUrl: string;
+  /** The website that let the current page fill this item (set by the app on a domain match). */
+  fillUrl?: string;
   hasTotp: boolean;
   totpCode?: string;
   totpRemaining?: number;
@@ -125,17 +127,31 @@ export interface PendingTotpSetup {
   createdAt: number;
 }
 
+/** One passkey matching a site; `id` and `itemId` name the login holding it. */
 export interface PasskeySummaryItem {
   id: string;
+  itemId?: string;
   title: string;
   category?: string;
   username: string;
   credentialId: string;
 }
 
+/** A login a new passkey can join (`passkey_query` with `forCreate`). */
+export interface PasskeyTarget {
+  id: string;
+  title: string;
+  username: string;
+  vaultId?: string;
+  hasPasskey?: boolean;
+}
+
 export interface PasskeyQueryResponsePayload {
   unlocked: boolean;
   passkeys: PasskeySummaryItem[];
+  /** With `forCreate`: the logins of the site, and the one to preselect. */
+  targets?: PasskeyTarget[];
+  defaultTargetId?: string;
 }
 
 export const PENDING_TOTP_STORAGE_KEY = "svm_pending_totp_setup";

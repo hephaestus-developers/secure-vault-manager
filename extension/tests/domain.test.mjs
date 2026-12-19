@@ -3,9 +3,11 @@ import test from "node:test";
 
 import {
   canFrameReceiveFill,
+  fillUrlOf,
   isDomainMatch,
   isInsecureFill,
   isValidWebAuthnRpId,
+  splitPasskeysByLogin,
 } from "../src/services/domain.ts";
 
 test("never fills an https login into an http page", () => {
@@ -34,4 +36,27 @@ test("domain and passkey RP matching respects label boundaries", () => {
   assert.equal(isValidWebAuthnRpId("login.example.com", "example.com"), true);
   assert.equal(isValidWebAuthnRpId("evil.com", "example.com"), false);
   assert.equal(isValidWebAuthnRpId("a.github.io", "github.io"), false);
+});
+
+test("fills are checked against the website that matched the page", () => {
+  const item = { websiteUrl: "https://example.com", fillUrl: "http://legacy.example.com" };
+  assert.equal(fillUrlOf(item), "http://legacy.example.com");
+  assert.equal(isInsecureFill(fillUrlOf(item), "http://legacy.example.com"), false);
+  // Older apps send no fillUrl: the primary website is used, as before.
+  assert.equal(fillUrlOf({ websiteUrl: " https://example.com " }), "https://example.com");
+  assert.equal(fillUrlOf({}), "");
+});
+
+test("passkeys mark their login and get a row only when it is not listed", () => {
+  const passkeys = [
+    { id: "gh", itemId: "gh", credentialId: "a" },
+    { id: "gh", itemId: "gh", credentialId: "b" },
+    { id: "keyonly", credentialId: "c" },
+  ];
+  const { withPasskey, unlisted } = splitPasskeysByLogin(["gh", "plain"], passkeys);
+  assert.deepEqual([...withPasskey].sort(), ["gh", "keyonly"]);
+  assert.deepEqual(
+    unlisted.map((pk) => pk.credentialId),
+    ["c"],
+  );
 });

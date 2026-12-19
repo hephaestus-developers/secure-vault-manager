@@ -18,10 +18,16 @@ futures = "0.3.34"
 svm-core = { path = "../svm-core" }
 svm-domain = { path = "../svm-domain" }
 svm-crypto = { path = "../svm-crypto" }
+# Registrable domains, to describe each website's autofill rule.
+svm-webauthn = { path = "../svm-webauthn" }
 # Calendar dates for "date" custom fields (same version GPUI Kit's date picker uses).
 jiff = "1.1.1"
 # Decodes 2FA QR-code images (already in the tree through gpui).
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "bmp", "webp", "gif"] }
+
+[dev-dependencies]
+# Headless windows for UI tests.
+gpui-kit = { version = "1.0.0", features = ["test-support"] }
 
 # System tray (StatusNotifierItem over D-Bus) and its rasterised icon.
 [target.'cfg(target_os = "linux")'.dependencies]

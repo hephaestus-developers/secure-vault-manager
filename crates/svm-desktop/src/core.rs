@@ -148,6 +148,14 @@ impl Core {
         )
     }
 
+    /// A core on its own data directory, so tests never touch the user's vaults.
+    #[cfg(test)]
+    pub fn open_at(dir: &std::path::Path) -> Self {
+        Self {
+            ctx: Arc::new(Mutex::new(svm_core::create_context(&dir.to_string_lossy()))),
+        }
+    }
+
     fn lock(&self) -> MutexGuard<'_, Box<FfiContext>> {
         self.ctx
             .lock()
@@ -225,6 +233,12 @@ impl Core {
             self.lock()
                 .unlock_vault(RECOVERY_UNLOCK_MODE, &payload.to_json_string()),
         )
+    }
+
+    /// Passkey items from before v4 the last unlock turned into logins, once:
+    /// `(merged into an existing login, turned into a login of their own)`.
+    pub fn take_passkey_migration(&self) -> Option<(usize, usize)> {
+        self.lock().take_passkey_migration()
     }
 
     pub fn unlock_biometric(&self) -> CoreResult<()> {
@@ -600,10 +614,8 @@ impl Core {
 pub enum ExchangeFormat {
     /// Encrypted `.svm` backup.
     Svm = 1,
-    BitwardenJson = 2,
-    OnePassword = 3,
-    KeePassXml = 4,
-    Csv = 5,
+    /// Plaintext JSON export, with the same records as a backup.
+    Json = 2,
 }
 
 /// An encrypted file attached to an item.

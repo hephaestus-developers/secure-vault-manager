@@ -152,4 +152,45 @@ mod tests {
         assert_eq!(saved.get_str_or("language", ""), "en");
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn v3_files_open_and_are_backed_up_once_before_the_v4_write() {
+        let dir = std::env::temp_dir().join(format!("svm_v4_{}", svm_crypto::generate_uuid_v4()));
+        let storage = VaultStorage::new(dir.to_string_lossy().to_string());
+        let dek = [7u8; 32];
+        let header = VaultStorage::create_header(&dek, "pw", "ABCD-EFGH-JKLM-NPQR");
+
+        // A file written by the previous release: same layout, version byte 3.
+        let nonce = [1u8; 12];
+        let payload = svm_crypto::chacha20_poly1305_encrypt(
+            &dek,
+            &nonce,
+            &header.payload_aad_as(header::VAULT_VERSION_V3),
+            b"{\"items\":[]}",
+        );
+        let mut v3 = header.to_bytes_as(header::VAULT_VERSION_V3);
+        v3.extend_from_slice(&nonce);
+        v3.extend_from_slice(&payload);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(storage.vault_file_path(), &v3).unwrap();
+
+        let (h, _, json) = storage.unlock_with_password("pw").unwrap();
+        assert_eq!(json, "{\"items\":[]}");
+        assert_eq!(
+            storage.vault_format_version(),
+            Some(header::VAULT_VERSION_V3)
+        );
+
+        storage.save_vault_payload(&h, &dek, "{}").unwrap();
+        let backup = storage.upgrade_backup_path(header::VAULT_VERSION_V3);
+        assert_eq!(fs::read(&backup).unwrap(), v3);
+        assert_eq!(storage.vault_format_version(), Some(header::VAULT_VERSION));
+        assert_eq!(storage.unlock_with_password("pw").unwrap().2, "{}");
+
+        // Later writes leave the backup alone.
+        storage.save_vault_payload(&h, &dek, "{\"a\":1}").unwrap();
+        assert_eq!(fs::read(&backup).unwrap(), v3);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

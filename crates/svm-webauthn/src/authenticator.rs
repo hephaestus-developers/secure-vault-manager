@@ -1,6 +1,6 @@
 //! Bộ hỗ trợ xác thực WebAuthn / FIDO2 cho Passkey.
 
-use svm_domain::{Category, JsonValue, VaultItem};
+use svm_domain::{Category, JsonValue, PasskeyCredential, VaultItem};
 
 use crate::fido2::{authenticate_passkey_assertion, PasskeyAssertion, PasskeyRegistration};
 
@@ -26,7 +26,7 @@ pub fn decode_base64url(input: &str) -> Vec<u8> {
     svm_crypto::base64_decode(&standard).unwrap_or_default()
 }
 
-/// Siêu dữ liệu cần thiết để khởi tạo `VaultItem` thuộc danh mục `Category::Passkey`.
+/// Thông tin trang gửi khi tạo passkey (`navigator.credentials.create`).
 pub struct PasskeyItemParams<'a> {
     pub vault_id: &'a str,
     pub rp_id: &'a str,
@@ -37,51 +37,89 @@ pub struct PasskeyItemParams<'a> {
     pub user_handle_b64: &'a str,
 }
 
-/// Tạo thực thể `VaultItem` chuẩn hóa với đầy đủ trường Passkey chuyên biệt.
-pub fn build_passkey_item(params: &PasskeyItemParams<'_>, reg: &PasskeyRegistration) -> VaultItem {
-    let cred_id_b64 = encode_base64url(&reg.credential_id);
-    let rp_label = if params.rp_name.trim().is_empty() {
-        params.rp_id
-    } else {
-        params.rp_name.trim()
+/// Credential mới từ kết quả đăng ký `reg`, tạo lúc `now` (Unix ms).
+pub fn new_passkey_credential(
+    params: &PasskeyItemParams<'_>,
+    reg: &PasskeyRegistration,
+    now: i64,
+) -> PasskeyCredential {
+    PasskeyCredential {
+        credential_id: encode_base64url(&reg.credential_id),
+        rp_id: params.rp_id.trim().to_ascii_lowercase(),
+        user_handle: params.user_handle_b64.trim().to_string(),
+        user_name: params.user_name.trim().to_string(),
+        user_display_name: display_name(params),
+        algorithm: reg.algorithm,
+        private_key: svm_crypto::base64_encode(&reg.private_key_pkcs8),
+        sign_count: 0,
+        backup_eligible: reg.backup_eligible,
+        created_at: now,
+        last_used_at: 0,
+    }
+}
+
+/// Mục `Login` mới chỉ có passkey `passkey`, cho trang chưa có tài khoản nào trong kho.
+pub fn new_login_for_passkey(
+    params: &PasskeyItemParams<'_>,
+    passkey: PasskeyCredential,
+) -> VaultItem {
+    let title = match params.rp_name.trim() {
+        "" => params.rp_id.trim(),
+        name => name,
     };
     VaultItem {
         vault_id: params.vault_id.to_string(),
-        title: format!("{rp_label} Passkey"),
-        category: Category::Passkey,
-        username: params.user_name.to_string(),
-        website_url: format!("https://{}", params.rp_id),
-        notes: format!("Passkey for {} on {}", params.user_display, params.origin),
-        has_passkey: true,
-        password: svm_crypto::base64_encode(&reg.private_key_pkcs8),
-        passkey_credential_id: cred_id_b64,
-        passkey_rp_id: params.rp_id.trim().to_string(),
-        passkey_algorithm: reg.algorithm,
-        passkey_user_handle: params.user_handle_b64.trim().to_string(),
-        passkey_sign_count: 0,
+        title: title.to_string(),
+        category: Category::Login,
+        username: passkey.user_name.clone(),
+        website_url: format!("https://{}", passkey.rp_id),
+        passkeys: vec![passkey],
         ..Default::default()
     }
 }
 
-/// Thực thi ký xác thực WebAuthn cho `item` và tự động tăng `passkey_sign_count`.
+/// Gắn `passkey` vào tài khoản `item` có sẵn. Tài khoản chưa có tên người dùng thì
+/// lấy tên trang đã đăng ký.
+pub fn attach_passkey(item: &mut VaultItem, passkey: PasskeyCredential) {
+    if item.username.trim().is_empty() {
+        item.username = passkey.user_name.clone();
+    }
+    item.passkeys
+        .retain(|p| p.credential_id != passkey.credential_id);
+    item.passkeys.push(passkey);
+}
+
+/// `user.displayName`, unless the page only repeated `user.name` in it.
+fn display_name(params: &PasskeyItemParams<'_>) -> String {
+    let display = params.user_display.trim();
+    if display == params.user_name.trim() {
+        String::new()
+    } else {
+        display.to_string()
+    }
+}
+
+/// Ký xác thực WebAuthn bằng `passkey`, cập nhật bộ đếm của nó (xem
+/// [`bump_passkey_sign_count`]). Lưu lại bằng `VaultService::record_passkey_use`,
+/// không phải `upsert_item`: một lần đăng nhập không phải là một lần sửa mục.
 pub fn execute_passkey_assertion(
-    item: &mut VaultItem,
+    passkey: &mut PasskeyCredential,
     rp_id: &str,
     challenge: &str,
     origin: &str,
     user_verified: bool,
 ) -> Result<PasskeyAssertion, String> {
-    let priv_bytes = svm_crypto::base64_decode(&item.password).unwrap_or_default();
+    let priv_bytes = svm_crypto::base64_decode(&passkey.private_key).unwrap_or_default();
     if priv_bytes.is_empty() {
         return Err("Khóa riêng tư của Passkey không hợp lệ".to_string());
     }
-    let cred_id_bytes = decode_base64url(&item.passkey_credential_id);
-    let user_handle_bytes = if item.passkey_user_handle.trim().is_empty() {
+    let cred_id_bytes = decode_base64url(&passkey.credential_id);
+    let user_handle_bytes = if passkey.user_handle.trim().is_empty() {
         None
     } else {
-        Some(decode_base64url(&item.passkey_user_handle))
+        Some(decode_base64url(&passkey.user_handle))
     };
-    let next_sign_count = bump_passkey_sign_count(item);
+    let next_sign_count = bump_passkey_sign_count(passkey);
 
     authenticate_passkey_assertion(
         rp_id,
@@ -92,6 +130,7 @@ pub fn execute_passkey_assertion(
         next_sign_count,
         user_handle_bytes,
         user_verified,
+        passkey.backup_eligible,
     )
 }
 
@@ -115,49 +154,28 @@ pub fn extract_normalized_host(raw: &str) -> Option<String> {
     }
 }
 
-/// Kiểm tra xem một mục Passkey có khớp chuẩn Relying Party ID (`rp_id`) hay không.
-/// Từ chối `rp_id` rỗng, cấm TLD đơn lẻ và chỉ khớp theo ranh giới tên miền đầy đủ hợp lệ.
-pub fn matches_passkey_rp_id(item: &VaultItem, rp_id: &str) -> bool {
+/// `passkey` có dùng được cho Relying Party `rp_id` hay không. Chỉ so với RP ID của
+/// chính passkey, không bao giờ với trang web của mục: một tài khoản có trang web
+/// trùng nhưng không có passkey thì không "khớp". Từ chối `rp_id` rỗng, TLD đơn lẻ,
+/// và chỉ khớp theo ranh giới tên miền đầy đủ.
+pub fn matches_passkey_rp_id(passkey: &PasskeyCredential, rp_id: &str) -> bool {
+    let valid = |host: &str| -> bool {
+        !host.is_empty() && (host == "localhost" || host.contains('.')) && !host.starts_with('.')
+    };
     let rp = rp_id.trim().to_ascii_lowercase();
     let rp = rp.trim_end_matches('.');
-    if rp.is_empty() || (rp != "localhost" && !rp.contains('.')) || rp.starts_with('.') {
+    let own = passkey.rp_id.trim().to_ascii_lowercase();
+    let own = own.trim_end_matches('.');
+    if !valid(rp) || !valid(own) {
         return false;
     }
-
-    if !item.passkey_rp_id.trim().is_empty() {
-        let item_rp = item.passkey_rp_id.trim().to_ascii_lowercase();
-        let item_rp = item_rp.trim_end_matches('.');
-        if item_rp.is_empty()
-            || (item_rp != "localhost" && !item_rp.contains('.'))
-            || item_rp.starts_with('.')
-        {
-            return false;
-        }
-        if rp == "localhost" || item_rp == "localhost" {
-            return item_rp == rp;
-        }
-        return item_rp == rp
-            || rp.ends_with(&format!(".{item_rp}"))
-            || item_rp.ends_with(&format!(".{rp}"))
-            || item_rp.trim_start_matches("www.") == rp.trim_start_matches("www.");
+    if rp == "localhost" || own == "localhost" {
+        return own == rp;
     }
-
-    if let Some(host) = extract_normalized_host(&item.website_url) {
-        let host = host.trim_end_matches('.');
-        if host.is_empty() || (host != "localhost" && !host.contains('.')) || host.starts_with('.')
-        {
-            return false;
-        }
-        if rp == "localhost" || host == "localhost" {
-            return host == rp;
-        }
-        return host == rp
-            || host.ends_with(&format!(".{rp}"))
-            || rp.ends_with(&format!(".{host}"))
-            || host.trim_start_matches("www.") == rp.trim_start_matches("www.");
-    }
-
-    false
+    own == rp
+        || rp.ends_with(&format!(".{own}"))
+        || own.ends_with(&format!(".{rp}"))
+        || own.trim_start_matches("www.") == rp.trim_start_matches("www.")
 }
 
 /// Kiểm tra xem một URL hoặc Host đã lưu có khớp an toàn với tên miền yêu cầu của trang web hay không.
@@ -238,38 +256,186 @@ pub fn is_insecure_fill(saved_url: &str, page_origin: &str) -> bool {
     !extract_normalized_host(&saved).is_some_and(|h| is_ip_or_localhost(&h))
 }
 
-/// Trích xuất `passkey_credential_id` (Base64URL) của một mục Passkey.
-pub fn extract_passkey_credential_id(item: &VaultItem) -> String {
-    item.passkey_credential_id.clone()
+/// `passkey` có Credential ID nằm trong danh sách `allowCredentials` /
+/// `excludeCredentials` (chuỗi hoặc `{ "id": … }`) hay không.
+pub fn passkey_matches_credential_list(passkey: &PasskeyCredential, creds: &[JsonValue]) -> bool {
+    let cid = passkey.credential_id.as_str();
+    !cid.is_empty()
+        && creds.iter().any(|entry| {
+            entry
+                .as_str()
+                .map(str::to_string)
+                .or_else(|| entry.get_string("id"))
+                .is_some_and(|s| s == cid)
+        })
 }
 
-/// Kiểm tra xem `item` có `credentialId` nằm trong danh sách `allowCredentials` / `excludeCredentials` JSON hay không.
-pub fn passkey_matches_credential_list(item: &VaultItem, creds: &[JsonValue]) -> bool {
-    if creds.is_empty() {
-        return false;
+/// Bộ đếm cho lần ký tiếp theo của `passkey`.
+///
+/// Passkey nằm trong kho được đồng bộ và sao lưu, nên bộ đếm có thể lùi khi khôi
+/// phục bản sao lưu cũ, và trang web sẽ nghi là bị nhân bản. Vì vậy, như các
+/// trình quản lý passkey đồng bộ khác, bộ đếm luôn là `0` (WebAuthn bỏ qua kiểm
+/// tra khi cả hai phía là `0`). Passkey cũ đã gửi bộ đếm khác `0` thì phải tiếp
+/// tục tăng: gửi `0` sau đó sẽ bị coi là bộ đếm lùi.
+pub fn bump_passkey_sign_count(passkey: &mut PasskeyCredential) -> u32 {
+    if passkey.sign_count > 0 {
+        passkey.sign_count = passkey.sign_count.saturating_add(1);
     }
-    let cid = extract_passkey_credential_id(item);
-    if cid.is_empty() {
-        return false;
+    passkey.sign_count
+}
+
+/// Một passkey dùng được trên trang: mục chứa nó và bản sao credential.
+#[derive(Debug, Clone)]
+pub struct PasskeyMatch<'a> {
+    pub item: &'a VaultItem,
+    pub passkey: &'a PasskeyCredential,
+}
+
+/// Mọi passkey của các tài khoản chưa xóa dùng được cho `rp_id`, lọc theo
+/// `allow` (`allowCredentials`, rỗng = không lọc).
+pub fn passkeys_for_rp<'a>(
+    items: &'a [VaultItem],
+    rp_id: &str,
+    allow: &[JsonValue],
+) -> Vec<PasskeyMatch<'a>> {
+    items
+        .iter()
+        .filter(|it| !it.trashed && it.category == Category::Login)
+        .flat_map(|item| {
+            item.passkeys
+                .iter()
+                .map(move |passkey| PasskeyMatch { item, passkey })
+        })
+        .filter(|m| matches_passkey_rp_id(m.passkey, rp_id))
+        .filter(|m| allow.is_empty() || passkey_matches_credential_list(m.passkey, allow))
+        .collect()
+}
+
+/// Passkey để ký: trong mục `item_id` nếu có (rỗng = mọi mục), theo `allow`.
+pub fn find_passkey<'a>(
+    items: &'a [VaultItem],
+    rp_id: &str,
+    item_id: &str,
+    allow: &[JsonValue],
+) -> Option<PasskeyMatch<'a>> {
+    passkeys_for_rp(items, rp_id, allow)
+        .into_iter()
+        .find(|m| item_id.is_empty() || m.item.id == item_id)
+}
+
+/// Tài khoản có thể nhận một passkey mới của `rp_id` cho người dùng `user_name`:
+/// các `Login` chưa xóa cùng trang (bỏ qua quy tắc tự điền), cùng tài khoản được
+/// chọn sẵn. Chỉ chọn sẵn khi chắc là cùng người: tên người dùng trùng, hoặc đó
+/// là tài khoản duy nhất của trang và chưa có tên người dùng.
+pub fn passkey_targets<'a>(
+    items: &'a [VaultItem],
+    rp_id: &str,
+    user_name: &str,
+) -> (Vec<&'a VaultItem>, Option<&'a VaultItem>) {
+    let targets: Vec<&VaultItem> = items
+        .iter()
+        .filter(|it| !it.trashed && it.category == Category::Login)
+        .filter(|it| crate::autofill::same_site(it, rp_id))
+        .collect();
+    let user = user_name.trim();
+    let same_user: Vec<&VaultItem> = targets
+        .iter()
+        .copied()
+        .filter(|it| !user.is_empty() && it.username.trim().eq_ignore_ascii_case(user))
+        .collect();
+    let default = match (same_user.as_slice(), targets.as_slice()) {
+        ([only], _) => Some(*only),
+        ([], [only]) if only.username.trim().is_empty() => Some(*only),
+        _ => None,
+    };
+    (targets, default)
+}
+
+/// Đã có passkey nào trong `exclude` (`excludeCredentials`) cho `rp_id` chưa.
+pub fn passkey_already_registered(items: &[VaultItem], rp_id: &str, exclude: &[JsonValue]) -> bool {
+    !exclude.is_empty() && !passkeys_for_rp(items, rp_id, exclude).is_empty()
+}
+
+/// Mục cần lưu cho passkey mới `passkey`: tài khoản `target_item_id` đã gắn thêm
+/// passkey, hoặc một `Login` mới khi `target_item_id` rỗng. Từ chối tài khoản không
+/// tồn tại, đã xóa, hay thuộc trang khác (trang web không chọn được tài khoản lạ).
+pub fn item_for_new_passkey(
+    items: &[VaultItem],
+    target_item_id: &str,
+    params: &PasskeyItemParams<'_>,
+    passkey: PasskeyCredential,
+) -> Result<VaultItem, String> {
+    if target_item_id.trim().is_empty() {
+        return Ok(new_login_for_passkey(params, passkey));
     }
-    creds.iter().any(|entry| {
-        if let Some(s) = entry.as_str() {
-            s == cid
-        } else if let Some(s) = entry.get_string("id") {
-            s == cid
-        } else {
-            false
-        }
-    })
+    let target = items
+        .iter()
+        .find(|it| it.id == target_item_id)
+        .filter(|it| !it.trashed && it.category == Category::Login)
+        .filter(|it| crate::autofill::same_site(it, &passkey.rp_id))
+        .ok_or_else(|| "The chosen account is not a login of this website".to_string())?;
+    let mut item = target.clone();
+    attach_passkey(&mut item, passkey);
+    Ok(item)
 }
 
-/// Đọc và tăng `passkey_sign_count` cho mục Passkey (không ghi ra ngoài cho tới khi caller gọi `upsert_item`).
-pub fn bump_passkey_sign_count(item: &mut VaultItem) -> u32 {
-    item.passkey_sign_count = item.passkey_sign_count.saturating_add(1);
-    item.passkey_sign_count
+/// Giờ hiện tại (Unix ms) cho `created_at` của passkey mới.
+pub fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
 }
 
-/// Truy vấn danh sách Passkey khớp `rpId` và `allowCredentials` cho Bridge/Extension `passkey_query`.
+/// Dữ liệu phản hồi `passkey_assertion` gửi về trang.
+pub fn assertion_payload(credential_id: &str, assertion: &PasskeyAssertion) -> JsonValue {
+    let credential_id = if credential_id.is_empty() {
+        encode_base64url(&assertion.credential_id)
+    } else {
+        credential_id.to_string()
+    };
+    let mut data = JsonValue::new_object();
+    data.insert("credentialId", JsonValue::String(credential_id));
+    data.insert(
+        "clientDataJSON",
+        JsonValue::String(encode_base64url(assertion.client_data_json.as_bytes())),
+    );
+    data.insert(
+        "authenticatorData",
+        JsonValue::String(encode_base64url(&assertion.authenticator_data)),
+    );
+    data.insert(
+        "signature",
+        JsonValue::String(encode_base64url(&assertion.signature)),
+    );
+    if let Some(uh) = &assertion.user_handle {
+        data.insert("userHandle", JsonValue::String(encode_base64url(uh)));
+    }
+    data
+}
+
+/// Dữ liệu phản hồi `passkey_created` gửi về trang.
+pub fn registration_payload(item_id: &str, reg: &PasskeyRegistration) -> JsonValue {
+    let mut data = JsonValue::new_object();
+    data.insert("itemId", JsonValue::String(item_id.to_string()));
+    data.insert(
+        "credentialId",
+        JsonValue::String(encode_base64url(&reg.credential_id)),
+    );
+    data.insert(
+        "clientDataJSON",
+        JsonValue::String(encode_base64url(reg.client_data_json.as_bytes())),
+    );
+    data.insert(
+        "attestationObject",
+        JsonValue::String(encode_base64url(&reg.attestation_object)),
+    );
+    data
+}
+
+/// Phản hồi `passkey_query` cho Bridge/Extension: mỗi passkey dùng được một dòng.
+/// Khi `payload.forCreate`, kèm `targets` (tài khoản có thể nhận passkey mới) và
+/// `defaultTargetId` (rỗng = tạo tài khoản mới).
 pub fn query_passkeys_payload(
     unlocked: bool,
     items: &[VaultItem],
@@ -289,22 +455,21 @@ pub fn query_passkeys_payload(
         .map(|a| a.to_vec())
         .unwrap_or_default();
 
-    let matched: Vec<JsonValue> = items
-        .iter()
-        .filter(|it| {
-            !it.trashed
-                && it.category == Category::Passkey
-                && matches_passkey_rp_id(it, rp_id)
-                && (allow_creds.is_empty() || passkey_matches_credential_list(it, &allow_creds))
-        })
-        .map(|it| {
+    let matched: Vec<JsonValue> = passkeys_for_rp(items, rp_id, &allow_creds)
+        .into_iter()
+        .map(|m| {
             let mut obj = JsonValue::new_object();
-            obj.insert("id", JsonValue::String(it.id.clone()));
-            obj.insert("title", JsonValue::String(it.title.clone()));
-            obj.insert("username", JsonValue::String(it.username.clone()));
+            obj.insert("id", JsonValue::String(m.item.id.clone()));
+            obj.insert("itemId", JsonValue::String(m.item.id.clone()));
+            obj.insert("title", JsonValue::String(m.item.title.clone()));
+            let username = match m.passkey.user_name.trim() {
+                "" => m.item.username.clone(),
+                name => name.to_string(),
+            };
+            obj.insert("username", JsonValue::String(username));
             obj.insert(
                 "credentialId",
-                JsonValue::String(extract_passkey_credential_id(it)),
+                JsonValue::String(m.passkey.credential_id.clone()),
             );
             obj
         })
@@ -312,6 +477,27 @@ pub fn query_passkeys_payload(
 
     data.insert("unlocked", JsonValue::Bool(true));
     data.insert("passkeys", JsonValue::Array(matched));
+
+    if payload.get_bool_or("forCreate", false) {
+        let (targets, default) = passkey_targets(items, rp_id, payload.get_str_or("userName", ""));
+        let targets = targets
+            .into_iter()
+            .map(|it| {
+                let mut obj = JsonValue::new_object();
+                obj.insert("id", JsonValue::String(it.id.clone()));
+                obj.insert("title", JsonValue::String(it.title.clone()));
+                obj.insert("username", JsonValue::String(it.username.clone()));
+                obj.insert("vaultId", JsonValue::String(it.vault_id.clone()));
+                obj.insert("hasPasskey", JsonValue::Bool(it.has_passkey()));
+                obj
+            })
+            .collect();
+        data.insert("targets", JsonValue::Array(targets));
+        data.insert(
+            "defaultTargetId",
+            JsonValue::String(default.map(|it| it.id.clone()).unwrap_or_default()),
+        );
+    }
     data
 }
 
@@ -319,33 +505,156 @@ pub fn query_passkeys_payload(
 mod tests {
     use super::*;
 
+    fn passkey(rp_id: &str, credential_id: &str) -> PasskeyCredential {
+        PasskeyCredential {
+            credential_id: credential_id.into(),
+            rp_id: rp_id.into(),
+            private_key: "key".into(),
+            ..Default::default()
+        }
+    }
+
     #[test]
     fn test_matches_passkey_rp_id_boundaries() {
-        let mut item = VaultItem {
-            category: Category::Passkey,
-            website_url: "https://login.example.com:8443/auth".to_string(),
-            ..VaultItem::default()
-        };
+        let mut pk = passkey("login.example.com", "c1");
+        assert!(!matches_passkey_rp_id(&pk, ""));
+        assert!(!matches_passkey_rp_id(&pk, "   "));
+        assert!(matches_passkey_rp_id(&pk, "login.example.com"));
+        assert!(matches_passkey_rp_id(&pk, "example.com"));
+        assert!(!matches_passkey_rp_id(&pk, "evil-example.com"));
+        assert!(!matches_passkey_rp_id(&pk, "ple.com"));
 
-        assert!(!matches_passkey_rp_id(&item, ""));
-        assert!(!matches_passkey_rp_id(&item, "   "));
-        assert!(matches_passkey_rp_id(&item, "login.example.com"));
-        assert!(matches_passkey_rp_id(&item, "example.com"));
-        assert!(!matches_passkey_rp_id(&item, "evil-example.com"));
-        assert!(!matches_passkey_rp_id(&item, "ple.com"));
-
-        item.passkey_rp_id = "auth.corp.internal".to_string();
-        assert!(matches_passkey_rp_id(&item, "auth.corp.internal"));
-        assert!(!matches_passkey_rp_id(&item, "example.com"));
+        pk.rp_id = "auth.corp.internal".to_string();
+        assert!(matches_passkey_rp_id(&pk, "auth.corp.internal"));
+        assert!(!matches_passkey_rp_id(&pk, "example.com"));
 
         // Kiểm tra khớp tương đương giữa apex domain và www / subdomain
-        item.passkey_rp_id = "passkeys.io".to_string();
-        assert!(matches_passkey_rp_id(&item, "passkeys.io"));
-        assert!(matches_passkey_rp_id(&item, "www.passkeys.io"));
+        pk.rp_id = "passkeys.io".to_string();
+        assert!(matches_passkey_rp_id(&pk, "passkeys.io"));
+        assert!(matches_passkey_rp_id(&pk, "www.passkeys.io"));
+        pk.rp_id = "www.passkeys.io".to_string();
+        assert!(matches_passkey_rp_id(&pk, "passkeys.io"));
 
-        item.passkey_rp_id = "www.passkeys.io".to_string();
-        assert!(matches_passkey_rp_id(&item, "passkeys.io"));
-        assert!(matches_passkey_rp_id(&item, "www.passkeys.io"));
+        // A credential without an RP ID never matches.
+        pk.rp_id.clear();
+        assert!(!matches_passkey_rp_id(&pk, "passkeys.io"));
+    }
+
+    #[test]
+    fn logins_without_passkeys_never_match_by_website() {
+        let items = vec![
+            VaultItem {
+                id: "pw-only".into(),
+                website_url: "https://github.com".into(),
+                ..Default::default()
+            },
+            VaultItem {
+                id: "both".into(),
+                website_url: "https://github.com".into(),
+                passkeys: vec![passkey("github.com", "c1"), passkey("github.com", "c2")],
+                ..Default::default()
+            },
+            VaultItem {
+                id: "trashed".into(),
+                trashed: true,
+                passkeys: vec![passkey("github.com", "c3")],
+                ..Default::default()
+            },
+        ];
+        let found: Vec<_> = passkeys_for_rp(&items, "github.com", &[])
+            .iter()
+            .map(|m| (m.item.id.clone(), m.passkey.credential_id.clone()))
+            .collect();
+        assert_eq!(
+            found,
+            [("both".into(), "c1".into()), ("both".into(), "c2".into())]
+        );
+        let allow = [JsonValue::String("c2".into())];
+        let picked = find_passkey(&items, "github.com", "both", &allow).unwrap();
+        assert_eq!(picked.passkey.credential_id, "c2");
+        assert!(find_passkey(&items, "github.com", "pw-only", &[]).is_none());
+        assert!(find_passkey(&items, "gitlab.com", "", &[]).is_none());
+    }
+
+    #[test]
+    fn new_passkeys_go_to_the_same_account_only_when_sure() {
+        let login = |id: &str, user: &str| VaultItem {
+            id: id.into(),
+            username: user.into(),
+            website_url: "https://github.com/login".into(),
+            ..Default::default()
+        };
+        let items = vec![login("a", "octocat"), login("b", "hubot")];
+        let (targets, default) = passkey_targets(&items, "github.com", "OctoCat");
+        assert_eq!(targets.len(), 2);
+        assert_eq!(default.map(|it| it.id.as_str()), Some("a"));
+        // Another user on the same site: offer the accounts, pick none.
+        assert!(passkey_targets(&items, "github.com", "monalisa")
+            .1
+            .is_none());
+        // The only account of the site with no username is taken as the same.
+        let items = vec![login("c", "")];
+        assert_eq!(
+            passkey_targets(&items, "github.com", "octocat")
+                .1
+                .map(|it| it.id.as_str()),
+            Some("c")
+        );
+        // A lone account of someone else is not.
+        let items = vec![login("d", "hubot")];
+        assert!(passkey_targets(&items, "github.com", "octocat").1.is_none());
+        assert!(passkey_targets(&items, "gitlab.com", "hubot").0.is_empty());
+    }
+
+    #[test]
+    fn new_passkeys_only_join_a_login_of_the_same_site() {
+        let params = PasskeyItemParams {
+            vault_id: "personal",
+            rp_id: "github.com",
+            rp_name: "GitHub",
+            user_name: "octocat",
+            user_display: "octocat",
+            origin: "https://github.com",
+            user_handle_b64: "uh",
+        };
+        let items = vec![
+            VaultItem {
+                id: "gh".into(),
+                username: "octocat".into(),
+                password: "hunter2".into(),
+                website_url: "https://github.com/login".into(),
+                ..Default::default()
+            },
+            VaultItem {
+                id: "gl".into(),
+                website_url: "https://gitlab.com".into(),
+                ..Default::default()
+            },
+        ];
+        let joined =
+            item_for_new_passkey(&items, "gh", &params, passkey("github.com", "n1")).unwrap();
+        assert_eq!(joined.id, "gh");
+        assert_eq!(joined.password, "hunter2");
+        assert_eq!(joined.passkeys.len(), 1);
+        assert!(item_for_new_passkey(&items, "gl", &params, passkey("github.com", "n1")).is_err());
+        assert!(
+            item_for_new_passkey(&items, "nope", &params, passkey("github.com", "n1")).is_err()
+        );
+        let fresh = item_for_new_passkey(&items, "", &params, passkey("github.com", "n1")).unwrap();
+        assert!(fresh.id.is_empty());
+        assert_eq!(fresh.title, "GitHub");
+
+        let existing = vec![VaultItem {
+            passkeys: vec![passkey("github.com", "old")],
+            ..Default::default()
+        }];
+        let exclude = [JsonValue::String("old".into())];
+        assert!(passkey_already_registered(
+            &existing,
+            "github.com",
+            &exclude
+        ));
+        assert!(!passkey_already_registered(&existing, "github.com", &[]));
     }
 
     #[test]
@@ -366,15 +675,39 @@ mod tests {
             origin: "https://webauthn.io",
             user_handle_b64: "YWxpY2U",
         };
-        let mut item = build_passkey_item(&params, &reg);
-        assert_eq!(item.passkey_rp_id, "webauthn.io");
-        assert_eq!(item.passkey_algorithm, -7);
-        assert_eq!(item.passkey_user_handle, "YWxpY2U");
-        assert_eq!(item.passkey_sign_count, 0);
-        assert!(!item.passkey_credential_id.is_empty());
-        assert!(item.custom_fields.is_empty());
-        assert_eq!(bump_passkey_sign_count(&mut item), 1);
-        assert_eq!(item.passkey_sign_count, 1);
+        let mut pk = new_passkey_credential(&params, &reg, 42);
+        assert_eq!(pk.rp_id, "webauthn.io");
+        assert_eq!(pk.algorithm, -7);
+        assert_eq!(pk.user_handle, "YWxpY2U");
+        assert_eq!(pk.user_name, "alice@example.com");
+        assert_eq!(pk.user_display_name, "Alice");
+        assert_eq!(pk.created_at, 42);
+        assert!(pk.backup_eligible);
+        assert!(!pk.credential_id.is_empty());
+        assert!(!pk.private_key.is_empty());
+
+        let item = new_login_for_passkey(&params, pk.clone());
+        assert_eq!(item.category, Category::Login);
+        assert_eq!(item.title, "WebAuthn.io");
+        assert_eq!(item.username, "alice@example.com");
+        assert_eq!(item.website_url, "https://webauthn.io");
+        assert!(item.password.is_empty());
+        assert_eq!(item.passkeys, [pk.clone()]);
+
+        let mut existing = VaultItem::default();
+        attach_passkey(&mut existing, pk.clone());
+        assert_eq!(existing.username, "alice@example.com");
+        assert_eq!(existing.passkeys.len(), 1);
+
+        // Signing works with the stored key and the counter stays at zero.
+        let assertion =
+            execute_passkey_assertion(&mut pk, "webauthn.io", "Yw", "https://webauthn.io", true)
+                .expect("assertion");
+        assert_eq!(assertion.authenticator_data[32] & 0x18, 0x18);
+        assert_eq!(pk.sign_count, 0);
+        // Legacy passkeys that already counted keep counting.
+        pk.sign_count = 5;
+        assert_eq!(bump_passkey_sign_count(&mut pk), 6);
     }
 
     #[test]

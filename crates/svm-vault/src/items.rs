@@ -3,10 +3,13 @@
 use std::path::Path;
 
 use svm_crypto::{evaluate_password_strength, generate_uuid_v4};
-use svm_domain::{Category, DomainError, ItemRevision, JsonValue, TrashItem, VaultItem};
+use svm_domain::{
+    Category, DomainError, ItemRevision, JsonValue, PasskeyCredential, TrashItem, VaultItem,
+};
 
 use crate::attachment::AttachmentMeta;
 use crate::defaults::current_timestamp_ms;
+use crate::migration::convert_legacy_passkey_item;
 use crate::service::VaultService;
 
 impl VaultService {
@@ -28,6 +31,12 @@ impl VaultService {
             .and_then(|f| f.get_string("category"))
             .filter(|c| !c.is_empty())
             .map(|c| Category::parse_str(&c));
+        // Passkeys are part of logins now; the old category means "has a passkey".
+        let passkey_only = category_filter == Some(Category::Passkey)
+            || filter
+                .as_ref()
+                .is_some_and(|f| f.get_bool_or("hasPasskey", false));
+        let category_filter = category_filter.filter(|c| *c != Category::Passkey);
         let search_filter = filter
             .as_ref()
             .and_then(|f| f.get_string("search").or_else(|| f.get_string("query")))
@@ -60,11 +69,15 @@ impl VaultService {
                     continue;
                 }
             }
+            if passkey_only && !item.has_passkey() {
+                continue;
+            }
             if let Some(ref q) = search_filter {
                 let matched = item.title.to_lowercase().contains(q)
                     || item.username.to_lowercase().contains(q)
                     || item.website_url.to_lowercase().contains(q)
-                    || item.notes.to_lowercase().contains(q);
+                    || item.notes.to_lowercase().contains(q)
+                    || item.passkeys.iter().any(|p| p.rp_id.contains(q.as_str()));
                 if !matched {
                     continue;
                 }
@@ -88,7 +101,7 @@ impl VaultService {
             return Err(DomainError::Locked);
         }
         if let Some(item) = self.items.iter().find(|it| it.id == item_id) {
-            Ok(item.to_json().to_json_string())
+            Ok(item.to_client_json().to_json_string())
         } else {
             Err(DomainError::NotFound(format!("Item {item_id} not found")))
         }
@@ -116,6 +129,7 @@ impl VaultService {
             return Err(DomainError::Locked);
         }
         let now = current_timestamp_ms();
+        convert_legacy_passkey_item(&mut item);
         if item.id.trim().is_empty() {
             item.id = generate_uuid_v4();
         }
@@ -137,6 +151,16 @@ impl VaultService {
 
         let out_id = item.id.clone();
         let existing = self.items.iter().position(|it| it.id == out_id);
+        let stored = existing
+            .map(|pos| &self.items[pos].passkeys[..])
+            .unwrap_or(&[]);
+        merge_stored_passkeys(&mut item.passkeys, stored);
+        if item.has_passkey() && item.category != Category::Login {
+            return Err(DomainError::InvalidArg(
+                "Only logins hold passkeys: remove the passkeys before changing the item type"
+                    .to_string(),
+            ));
+        }
         let undo = existing.map(|pos| (pos, self.items[pos].clone(), self.item_revisions(&out_id)));
         if let Some(pos) = existing {
             let prev = self.items[pos].clone();
@@ -165,7 +189,7 @@ impl VaultService {
         Ok(out_id)
     }
 
-    fn item_revisions(&self, item_id: &str) -> Option<(String, Vec<ItemRevision>)> {
+    pub(crate) fn item_revisions(&self, item_id: &str) -> Option<(String, Vec<ItemRevision>)> {
         self.revisions.iter().find(|(id, _)| id == item_id).cloned()
     }
 
@@ -191,6 +215,69 @@ impl VaultService {
                 }],
             ));
         }
+    }
+
+    /// Ghi lại một lần đăng nhập bằng passkey `credential_id` của mục `item_id`: bộ
+    /// đếm mới và thời điểm dùng.
+    ///
+    /// Không phải là chỉnh sửa: không tạo bản lịch sử, không đổi `updated_at`.
+    pub fn record_passkey_use(
+        &mut self,
+        item_id: &str,
+        credential_id: &str,
+        sign_count: u32,
+    ) -> Result<(), DomainError> {
+        if !self.unlocked {
+            return Err(DomainError::Locked);
+        }
+        let found = self.items.iter().enumerate().find_map(|(i, it)| {
+            let p = it
+                .passkeys
+                .iter()
+                .position(|p| p.credential_id == credential_id);
+            (it.id == item_id).then_some(p.map(|p| (i, p))).flatten()
+        });
+        let Some((i, p)) = found else {
+            return Err(DomainError::NotFound(format!(
+                "Passkey {credential_id} of item {item_id} not found"
+            )));
+        };
+        let passkey = &mut self.items[i].passkeys[p];
+        let before = (passkey.sign_count, passkey.last_used_at);
+        passkey.sign_count = passkey.sign_count.max(sign_count);
+        passkey.last_used_at = current_timestamp_ms();
+        if let Err(e) = self.persist() {
+            let passkey = &mut self.items[i].passkeys[p];
+            (passkey.sign_count, passkey.last_used_at) = before;
+            return Err(e);
+        }
+        Ok(())
+    }
+
+    /// Xóa passkey `credential_id` khỏi mục `item_id`. Là một lần sửa: có bản lịch sử,
+    /// nên khôi phục được.
+    pub fn remove_passkey(
+        &mut self,
+        item_id: &str,
+        credential_id: &str,
+    ) -> Result<(), DomainError> {
+        if !self.unlocked {
+            return Err(DomainError::Locked);
+        }
+        let mut item = self
+            .items
+            .iter()
+            .find(|it| it.id == item_id)
+            .cloned()
+            .ok_or_else(|| DomainError::NotFound(format!("Item {item_id} not found")))?;
+        let before = item.passkeys.len();
+        item.passkeys.retain(|p| p.credential_id != credential_id);
+        if item.passkeys.len() == before {
+            return Err(DomainError::NotFound(format!(
+                "Passkey {credential_id} not found"
+            )));
+        }
+        self.upsert_item(item).map(|_| ())
     }
 
     /// Đưa một mục vào Thùng rác (xóa mềm).
@@ -346,7 +433,10 @@ impl VaultService {
         let mut arr = JsonValue::new_array();
         if let Some((_, list)) = self.revisions.iter().find(|(id, _)| id == item_id) {
             for r in list {
-                arr.push(r.to_json());
+                let mut obj = r.to_json();
+                // History is shown in the app; passkey keys never leave the vault.
+                obj.insert("snapshot", r.snapshot.to_client_json());
+                arr.push(obj);
             }
         }
         Ok(arr.to_json_string())
@@ -449,4 +539,30 @@ impl VaultService {
         self.persist()?;
         Ok(())
     }
+}
+
+/// Ghép passkey của bản sắp lưu với bản đang lưu (`stored`) theo Credential ID.
+///
+/// Giao diện không bao giờ nhận khóa riêng tư (`VaultItem::to_client_json`), nên
+/// passkey thiếu khóa lấy lại khóa đã lưu. Những gì chỉ lõi ghi thì lấy từ bản đã lưu,
+/// và bộ đếm, lần dùng không bao giờ lùi (một trình sửa mở từ trước lần đăng nhập, hay
+/// một bản lịch sử cũ, không được làm trang web từ chối passkey như bị nhân bản).
+/// Passkey không có khóa ở cả hai phía thì không ký được nên bị bỏ.
+fn merge_stored_passkeys(incoming: &mut Vec<PasskeyCredential>, stored: &[PasskeyCredential]) {
+    for passkey in incoming.iter_mut() {
+        let Some(old) = stored
+            .iter()
+            .find(|p| p.credential_id == passkey.credential_id)
+        else {
+            continue;
+        };
+        if passkey.private_key.is_empty() {
+            passkey.private_key = old.private_key.clone();
+        }
+        passkey.backup_eligible = old.backup_eligible;
+        passkey.created_at = old.created_at;
+        passkey.sign_count = passkey.sign_count.max(old.sign_count);
+        passkey.last_used_at = passkey.last_used_at.max(old.last_used_at);
+    }
+    incoming.retain(|p| !p.private_key.is_empty());
 }

@@ -140,6 +140,15 @@ impl FfiContext {
         self.inner.unlocked.load(Ordering::Acquire)
     }
 
+    /// What the last unlock changed in passkey items from before v4, once:
+    /// `(merged into an existing login, turned into a login of their own)`.
+    pub fn take_passkey_migration(&self) -> Option<(usize, usize)> {
+        let mut rt = self.inner.runtime.lock().ok()?;
+        rt.vault_service
+            .take_migration_report()
+            .map(|r| (r.merged, r.converted))
+    }
+
     pub fn list_vaults(&self) -> ffi::FfiStringResult {
         if let Ok(rt) = self.inner.runtime.lock() {
             ffi_str_ok(rt.vault_service.list_vaults_json())
@@ -571,7 +580,11 @@ impl FfiContext {
         if !rt.vault_service.is_unlocked() {
             return ffi_str_err("Vault is locked");
         }
-        let tf = TransferFormat::from_code(format);
+        let Some(tf) = TransferFormat::from_code(format) else {
+            return ffi_str_err(
+                "Only .svm backups and JSON exports of Secure Vault Manager are supported",
+            );
+        };
         // Bản sao lưu niêm phong cho khóa hậu lượng tử của kho này: mở bằng khóa định danh.
         let identity = if file_is_sealed_backup(file_path) {
             match rt.vault_service.pq_identity() {
@@ -730,7 +743,11 @@ impl FfiContext {
         if !rt.vault_service.is_unlocked() {
             return ffi_bool_err("Vault is locked");
         }
-        let tf = TransferFormat::from_code(format);
+        let Some(tf) = TransferFormat::from_code(format) else {
+            return ffi_bool_err(
+                "Only .svm backups and JSON exports of Secure Vault Manager are supported",
+            );
+        };
         let vaults: Vec<VaultProfile> = rt
             .vault_service
             .vaults()

@@ -1,17 +1,18 @@
 //! # category
 //!
-//! Định nghĩa 9 danh mục nghiệp vụ chuyên biệt của kho dữ liệu SVM.
+//! Định nghĩa các danh mục nghiệp vụ của kho dữ liệu SVM.
 
-/// 9 danh mục nghiệp vụ độc lập được phân loại chuẩn hóa.
+/// Danh mục nghiệp vụ của một mục.
 ///
 /// Mỗi danh mục đại diện cho một loại thông tin bí mật với cấu trúc payload đặc thù.
-/// `Login` quản lý thông tin đăng nhập và mã TOTP 2FA, trong khi `Passkey` và `SshKey`
-/// là các cặp khóa mật mã bất đối xứng độc lập.
+/// `Login` là một tài khoản: mật khẩu, mã TOTP 2FA và passkey là các phương thức
+/// đăng nhập ngang hàng của nó. `Passkey` chỉ còn để đọc dữ liệu cũ (xem [`Category::CREATABLE`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Category {
     /// Thông tin đăng nhập tài khoản (Username, Password, URLs, mã TOTP 2FA).
     Login,
-    /// Khóa xác thực FIDO2 / WebAuthn Resident Key (Khóa bất đối xứng độc lập).
+    /// Loại mục cũ (trước định dạng kho v4): passkey đứng riêng. Chỉ còn được đọc;
+    /// kho chuyển mọi mục loại này thành `Login` khi mở khóa.
     Passkey,
     /// Thẻ thanh toán quốc tế / nội địa (Số thẻ, ngày hết hạn, CVV, PIN).
     Card,
@@ -30,6 +31,19 @@ pub enum Category {
 }
 
 impl Category {
+    /// Các loại mục người dùng tạo được, theo thứ tự hiển thị. Không có `Passkey`:
+    /// passkey là một phần của mục `Login`.
+    pub const CREATABLE: [Category; 8] = [
+        Category::Login,
+        Category::Card,
+        Category::Identity,
+        Category::SecureNote,
+        Category::SshKey,
+        Category::Database,
+        Category::Server,
+        Category::Wifi,
+    ];
+
     /// Trả về chuỗi định danh chuẩn (snake_case) của danh mục dùng cho serialize JSON.
     pub const fn as_str(&self) -> &'static str {
         match self {

@@ -171,6 +171,13 @@ mod tests {
             .contains(r#""vaultId":"personal""#));
         assert!(run(&["item", "move", &id, "missing"]).is_err());
 
+        // Passkeys live in logins: no passkey items, and the old filter lists logins with one.
+        let err = run(&["item", "add", "--title", "Key", "--category", "passkey"]).unwrap_err();
+        assert!(err.contains("--category login"), "{err}");
+        assert!(run(&["item", "edit", &id, "--category", "passkey"]).is_err());
+        let listed = run(&["item", "list", "--category", "passkey"]).expect("list");
+        assert!(!listed.contains(&id), "{listed}");
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

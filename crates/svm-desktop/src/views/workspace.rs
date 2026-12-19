@@ -47,6 +47,8 @@ enum ItemAction {
 pub enum Filter {
     All,
     Favorites,
+    /// Logins that hold a passkey. Passkeys are part of logins, not an item type.
+    Passkeys,
     Category(Category),
     Trash,
 }
@@ -58,6 +60,7 @@ impl Filter {
             _ if item.trashed => false,
             Self::All => true,
             Self::Favorites => item.favorite,
+            Self::Passkeys => item.has_passkey(),
             Self::Category(c) => item.category == c,
         }
     }
@@ -127,6 +130,7 @@ impl Workspace {
                     cx.notify();
                 }
                 if matches!(event, AppEvent::ItemsReloaded) {
+                    this.show_notice(window, cx);
                     this.recompute(cx);
                     // The selected item may have been purged elsewhere.
                     let selected = this.selected.clone();
@@ -404,6 +408,13 @@ impl Workspace {
         window.focus(&self.focus_handle, cx);
     }
 
+    /// Shows the message the last unlock left, such as passkeys that became logins.
+    fn show_notice(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(notice) = self.state.update(cx, |s, _| s.take_notice()) {
+            window.push_notification(notice, cx);
+        }
+    }
+
     pub fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
         // AppState owns the flag (the View menu reads it) and emits
         // `AppEvent::ToggleSidebar`, which re-renders this view.
@@ -565,6 +576,14 @@ impl Workspace {
                 p.warning,
                 tr("Favorites"),
                 Filter::Favorites,
+                cx,
+            ))
+            .child(self.nav_row(
+                "nav-passkeys",
+                fields::category_icon(Category::Passkey),
+                p.categories[fields::category_tone(Category::Passkey)],
+                tr("Passkeys"),
+                Filter::Passkeys,
                 cx,
             ))
             .child(self.nav_row(
@@ -754,6 +773,9 @@ impl Workspace {
                             )
                             .when(weak, |el| {
                                 el.child(widgets::tag(tr("Weak"), p.warning, p.warning_bg))
+                            })
+                            .when(item.has_passkey(), |el| {
+                                el.child(widgets::tag("Passkey", p.success, p.success_bg))
                             })
                             .when(item.has_totp, |el| {
                                 el.child(widgets::tag("2FA", p.info, p.info_bg))

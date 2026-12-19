@@ -35,10 +35,10 @@ pub fn print_help() {
     println!("  password strength <PASSWORD>            Evaluate password entropy & score");
     println!("  ssh keygen [--comment <COMMENT>]        Generate an OpenSSH Ed25519 keypair");
     println!("  identity                                Show this vault's post-quantum public key");
-    println!("  export --format <svm|json|csv> --output <FILE> [--key <BACKUP_PW>]");
+    println!("  export --format <svm|json> --output <FILE> [--key <BACKUP_PW>]");
     println!("  export --recipient <svmpq1:KEY|@FILE> --output <FILE>");
     println!("                                          Seal a backup for another vault (X25519+ML-KEM-768)");
-    println!("  import --format <svm|json|1pux|xml|csv> --input <FILE> [--key <BACKUP_PW>]");
+    println!("  import --format <svm|json> --input <FILE> [--key <BACKUP_PW>]");
     println!(
         "                                          Sealed backups open with this vault's own key"
     );
@@ -64,14 +64,14 @@ pub fn has_flag(args: &[String], flag: &str) -> bool {
     args.iter().any(|a| a == flag)
 }
 
-/// Ánh xạ tên định dạng trên CLI sang `TransferFormat`.
-pub fn parse_format_str(fmt: &str) -> TransferFormat {
+/// Ánh xạ tên định dạng trên CLI sang `TransferFormat`: chỉ `svm` và `json`.
+pub fn parse_format_str(fmt: &str) -> Result<TransferFormat, String> {
     match fmt.trim().to_ascii_lowercase().as_str() {
-        "svm" | "1" => TransferFormat::Svm,
-        "json" | "bitwarden" | "2" => TransferFormat::BitwardenJson,
-        "1pux" | "1password" | "3" => TransferFormat::OnePux,
-        "xml" | "keepass" | "4" => TransferFormat::KeePassXml,
-        _ => TransferFormat::Csv,
+        "svm" | "1" => Ok(TransferFormat::Svm),
+        "json" | "2" => Ok(TransferFormat::Json),
+        other => Err(format!(
+            "Unsupported format '{other}': use svm (encrypted) or json (plaintext)"
+        )),
     }
 }
 

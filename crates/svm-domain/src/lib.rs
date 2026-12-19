@@ -9,13 +9,19 @@
 pub mod category;
 pub mod custom_field;
 pub mod error;
+pub mod field_list;
 pub mod item;
 pub mod json;
+pub mod passkey;
 pub mod trash;
+pub mod website;
 
 pub use category::Category;
 pub use custom_field::{CustomField, FieldKind};
 pub use error::DomainError;
+pub use field_list::{parse_field_list, ListEntry};
 pub use item::{ItemRevision, VaultItem, VaultProfile};
 pub use json::JsonValue;
+pub use passkey::{generated_passkey_note, PasskeyCredential};
 pub use trash::TrashItem;
+pub use website::{AutofillMode, Website};

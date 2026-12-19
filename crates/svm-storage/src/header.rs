@@ -12,8 +12,12 @@ pub const VAULT_MAGIC: &[u8; 4] = b"SVM1";
 pub const VAULT_VERSION_V1: u8 = 1;
 /// Phiên bản định dạng cũ (PBKDF2, lưu số vòng KDF trong header).
 pub const VAULT_VERSION_V2: u8 = 2;
-/// Phiên bản định dạng hiện tại: ID thuật toán AEAD/KDF cho từng khe khóa, header được xác thực.
-pub const VAULT_VERSION: u8 = 3;
+/// Định dạng v3: ID thuật toán AEAD/KDF cho từng khe khóa, header được xác thực.
+pub const VAULT_VERSION_V3: u8 = 3;
+/// Phiên bản định dạng hiện tại. Bố cục giống hệt v3; con số tăng vì Payload đổi lược đồ
+/// (passkey nằm trong mục Login, xem `docs/13`), để bản app cũ từ chối mở thay vì
+/// âm thầm làm mất dữ liệu nó không hiểu khi lưu.
+pub const VAULT_VERSION: u8 = 4;
 /// Kích thước Header v1 gồm cả Payload Nonce (169 bytes).
 pub const HEADER_LEN_V1: usize = 4 + 1 + 16 + 12 + 48 + 16 + 12 + 48 + 12;
 /// Kích thước Header v2: v1 cộng hai số vòng KDF u32 little-endian (177 bytes).
@@ -134,11 +138,16 @@ impl VaultHeader {
         self.master_kdf.is_outdated() || self.recovery_kdf.is_outdated()
     }
 
-    /// Mã hóa header v3 (magic → khe Recovery, chưa gồm Payload Nonce).
+    /// Mã hóa header theo định dạng hiện tại (magic → khe Recovery, chưa gồm Payload Nonce).
     pub fn to_bytes_v3(&self) -> Vec<u8> {
+        self.to_bytes_as(VAULT_VERSION)
+    }
+
+    /// Mã hóa header với byte phiên bản `version` (v3 và v4 cùng bố cục).
+    pub fn to_bytes_as(&self, version: u8) -> Vec<u8> {
         let mut out = Vec::with_capacity(HEADER_PREFIX_LEN);
         out.extend_from_slice(VAULT_MAGIC);
-        out.push(VAULT_VERSION);
+        out.push(version);
         out.push(self.aead_id);
         for (kdf, salt, nonce, wrapped) in [
             (
@@ -207,8 +216,13 @@ impl VaultHeader {
     /// AAD của Payload v3: tiền tố cố định + toàn bộ header, nên sửa bất kỳ byte header nào
     /// (kể cả ID thuật toán) đều làm giải mã Payload thất bại.
     pub fn payload_aad_v3(&self) -> Vec<u8> {
+        self.payload_aad_as(VAULT_VERSION)
+    }
+
+    /// AAD của Payload cho tệp mang byte phiên bản `version` (đọc tệp v3 cũ).
+    pub fn payload_aad_as(&self, version: u8) -> Vec<u8> {
         let mut aad = AAD_PAYLOAD_V3.to_vec();
-        aad.extend_from_slice(&self.to_bytes_v3());
+        aad.extend_from_slice(&self.to_bytes_as(version));
         aad
     }
 }

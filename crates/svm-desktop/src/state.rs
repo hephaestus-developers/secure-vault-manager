@@ -13,7 +13,7 @@ use svm_domain::{JsonValue, VaultItem, VaultProfile};
 
 use crate::{
     core::{Core, CoreEvent, PromptRequest},
-    i18n::{self, Language},
+    i18n::{self, tr_args, Language},
     platform, theme,
 };
 
@@ -41,6 +41,20 @@ pub enum AppEvent {
     ToggleSidebar,
 }
 
+/// Tells, once, what unlocking changed in passkeys saved before they joined logins.
+fn migration_notice(merged: usize, converted: usize) -> String {
+    let (merged, converted) = (merged.to_string(), converted.to_string());
+    match (merged.as_str(), converted.as_str()) {
+        ("0", n) => tr_args("%1 passkeys are now logins of their own.", &[n]),
+        (n, "0") => tr_args("%1 passkeys moved into their matching logins.", &[n]),
+        (m, n) => tr_args(
+            "%1 passkeys moved into their matching logins; %2 are now logins of their own.",
+            &[m, n],
+        ),
+    }
+    .to_string()
+}
+
 /// Actions the menubar's Item menu runs on the item selected in the list.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ItemCommand {
@@ -52,6 +66,8 @@ pub enum ItemCommand {
 
 pub struct AppState {
     pub core: Core,
+    /// A message for the workspace to show once ([`AppState::take_notice`]).
+    notice: Option<String>,
     pub configured: bool,
     pub unlocked: bool,
     pub vaults: Vec<VaultProfile>,
@@ -88,6 +104,7 @@ impl AppState {
         let settings = core.settings();
         let list = core.list_vaults();
         let state = cx.new(|_| Self {
+            notice: None,
             unlocked: core.is_unlocked(),
             configured: list.configured,
             active_vault: primary_vault(&list.vaults),
@@ -144,6 +161,29 @@ impl AppState {
         })
         .detach();
         state
+    }
+
+    /// State over `core` without background services or session listeners.
+    #[cfg(test)]
+    pub fn for_test(core: Core, cx: &mut App) -> Entity<Self> {
+        let list = core.list_vaults();
+        cx.new(|_| Self {
+            notice: None,
+            unlocked: core.is_unlocked(),
+            configured: list.configured,
+            active_vault: primary_vault(&list.vaults),
+            vaults: list.vaults,
+            items: Vec::new(),
+            selected_item: None,
+            sidebar_collapsed: false,
+            settings: JsonValue::new_object(),
+            core,
+            last_activity: Instant::now(),
+            copied_secret_digest: None,
+            favicons: HashMap::new(),
+            new_item_requested: false,
+            pending_prompts: Vec::new(),
+        })
     }
 
     // ── Background services ────────────────────────────────────────────
@@ -305,7 +345,16 @@ impl AppState {
     // ── Lock lifecycle ─────────────────────────────────────────────────
 
     /// Called after a successful unlock or first-run setup.
+    /// The message left by the last unlock, if any; returned once.
+    pub fn take_notice(&mut self) -> Option<String> {
+        self.notice.take()
+    }
+
     pub fn mark_unlocked(&mut self, cx: &mut Context<Self>) {
+        self.notice = self
+            .core
+            .take_passkey_migration()
+            .map(|(merged, converted)| migration_notice(merged, converted));
         self.refresh_vaults();
         self.unlocked = true;
         self.last_activity = Instant::now();

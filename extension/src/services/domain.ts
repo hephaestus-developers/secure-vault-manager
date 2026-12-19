@@ -13,15 +13,41 @@ export type Category =
   | "database"
   | "wifi"
   | "software_license"
+  /** Only from apps before vault v4; passkeys are now part of logins. */
   | "passkey";
 
 export type FieldKind = "text" | "concealed" | "url" | "totp" | "date" | "boolean";
+
+/** How a saved website takes part in autofill. */
+export type AutofillMode = "anywhere" | "host" | "never";
+
+export interface Website {
+  url: string;
+  autofill: AutofillMode;
+}
 
 export interface CustomField {
   id: string;
   label: string;
   value: string;
   kind: FieldKind;
+  /** `value` holds one entry per line, in order. */
+  isList?: boolean;
+}
+
+/** A passkey of a login, as the app sends it (no private key). */
+export interface PasskeyCredential {
+  credentialId: string;
+  /** The site the passkey signs in to; it never signs for any other. */
+  rpId: string;
+  userHandle?: string;
+  userName?: string;
+  userDisplayName?: string;
+  algorithm?: number;
+  signCount?: number;
+  backupEligible?: boolean;
+  createdAt?: number;
+  lastUsedAt?: number;
 }
 
 export interface VaultItem {
@@ -32,16 +58,18 @@ export interface VaultItem {
   username: string;
   password: string;
   websiteUrl: string;
+  /** Autofill rule of `websiteUrl`; absent means `anywhere`. */
+  websiteAutofill?: AutofillMode;
+  additionalWebsites?: Website[];
   notes: string;
   favorite: boolean;
   trashed: boolean;
   hasTotp: boolean;
   totpSecret: string;
-  passkeyCredentialId?: string;
-  passkeyRpId?: string;
-  passkeyAlgorithm?: number;
-  passkeyUserHandle?: string;
-  passkeySignCount?: number;
+  /** Whether the login holds a passkey; set by the app on every item. */
+  hasPasskey?: boolean;
+  /** The login's passkeys. The app never sends their private keys. */
+  passkeys?: PasskeyCredential[];
   cardNumber?: string;
   cardExpiry?: string;
   cardCvv?: string;
@@ -155,6 +183,14 @@ function isLoopbackHost(host: string): boolean {
 }
 
 /**
+ * Trang web dùng để kiểm tra khi điền một mục: trang đã khớp với trang hiện tại
+ * (`fillUrl`, do ứng dụng Desktop tính theo quy tắc tự điền), hoặc trang chính.
+ */
+export function fillUrlOf(item: { fillUrl?: string; websiteUrl?: string }): string {
+  return (item.fillUrl || item.websiteUrl || "").trim();
+}
+
+/**
  * Điền mục này vào trang `pageOrigin` có làm lộ mật khẩu HTTPS qua kết nối HTTP hay không.
  * Phải khớp với `is_insecure_fill` trong `svm-webauthn`.
  */
@@ -199,4 +235,20 @@ export function isValidWebAuthnRpId(currentHostname: string, requestedRpId: stri
     return false;
   }
   return host === rp || host.endsWith(`.${rp}`);
+}
+
+/**
+ * Splits a site's passkeys by the logins listed for it. A passkey belongs to a
+ * login: that login's row is marked (`withPasskey`), and only a passkey whose
+ * login is not listed (e.g. one with no password) needs a row of its own.
+ */
+export function splitPasskeysByLogin<P extends { id: string; itemId?: string }>(
+  loginIds: string[],
+  passkeys: P[],
+): { withPasskey: Set<string>; unlisted: P[] } {
+  const listed = new Set(loginIds);
+  return {
+    withPasskey: new Set(passkeys.map((pk) => pk.itemId || pk.id)),
+    unlisted: passkeys.filter((pk) => !listed.has(pk.itemId || pk.id)),
+  };
 }

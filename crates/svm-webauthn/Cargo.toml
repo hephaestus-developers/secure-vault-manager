@@ -9,3 +9,5 @@ license.workspace = true
 svm-domain = { path = "../svm-domain" }
 svm-crypto = { path = "../svm-crypto" }
 ring = "0.17.14"
+# Public Suffix List, for "fill anywhere on this website" (registrable domains).
+psl = "2.1.281"

@@ -783,8 +783,8 @@ impl SettingsView {
         v_flex()
             .gap_4()
             .child(widgets::section_card(tr("Import Data"), cx).child(setting_row(
-                tr("Import from Password Managers"),
-                tr("Import logins, secure notes, credit cards, and SSH keys from other applications (.svm, .json, .1pux, .xml, .csv)."),
+                tr("Import a Backup or Export"),
+                tr("Import an encrypted .svm backup or a plaintext .json export of Secure Vault Manager."),
                 widgets::primary_button("import", tr("Select File & Import..."))
                     .w(metrics::SETTING_CONTROL_W)
                     .on_click(move |_, window, cx| {
@@ -839,7 +839,7 @@ impl SettingsView {
                     ))
                     .child(setting_row(
                         tr("Unencrypted Export"),
-                        tr("Export plaintext CSV/JSON. Warning: Anyone who gains access to this file can read your secrets."),
+                        tr("Export plaintext JSON with every field, passkeys included. Warning: Anyone who gains access to this file can read your secrets."),
                         widgets::input_action_button("export-plain", tr("Export Plaintext..."))
                             .w(metrics::SETTING_CONTROL_W)
                             .on_click(move |_, window, cx| {
@@ -1127,16 +1127,19 @@ fn import_file(core: Core, window: &mut Window, cx: &mut App) {
                 .unwrap_or_default();
             let is_svm_magic = svm_core::is_svm_backup(&magic);
             let is_sealed = svm_core::is_sealed_backup(&magic);
-            let format = if is_svm_magic || lower.ends_with(".svm") {
+            // Only this app's own files for now: an .svm backup or a .json export.
+            let format = if is_svm_magic || is_sealed || lower.ends_with(".svm") {
                 ExchangeFormat::Svm
-            } else if lower.ends_with(".1pux") {
-                ExchangeFormat::OnePassword
-            } else if lower.ends_with(".xml") {
-                ExchangeFormat::KeePassXml
-            } else if lower.ends_with(".csv") {
-                ExchangeFormat::Csv
+            } else if lower.ends_with(".json") {
+                ExchangeFormat::Json
             } else {
-                ExchangeFormat::BitwardenJson
+                let _ = cx.update(|window, cx| {
+                    window.push_notification(
+                        tr("Choose an .svm backup or a .json export of Secure Vault Manager."),
+                        cx,
+                    )
+                });
+                return;
             };
             let _ = cx.update(move |window, cx| {
                 let done = |count: String, window: &mut Window, cx: &mut App| {
@@ -1394,7 +1397,7 @@ fn export_plain(core: Core, vault_ids: Vec<String>, window: &mut Window, cx: &mu
             if !yes {
                 return;
             }
-            let target = cx.prompt_for_new_path(&documents_dir(), Some("svm_export.csv"));
+            let target = cx.prompt_for_new_path(&documents_dir(), Some("svm_export.json"));
             let core = core.clone();
             let vault_ids = vault_ids.clone();
             window.spawn(cx, async move |cx| {
@@ -1402,13 +1405,18 @@ fn export_plain(core: Core, vault_ids: Vec<String>, window: &mut Window, cx: &mu
                     return;
                 };
                 let path_str = path.to_string_lossy().to_string();
-                let format = if path_str.to_lowercase().ends_with(".json") {
-                    ExchangeFormat::BitwardenJson
-                } else {
-                    ExchangeFormat::Csv
-                };
+                // Plaintext exports are JSON only. Refuse another name rather than
+                // write JSON into it, or quietly save to a file nobody confirmed.
+                if !path_str.to_lowercase().ends_with(".json") {
+                    let _ = cx.update(|window, cx| {
+                        window.push_notification(tr("Choose a file name ending in .json."), cx)
+                    });
+                    return;
+                }
                 let result = cx
-                    .background_spawn(async move { core.export(format, &path_str, "", &vault_ids) })
+                    .background_spawn(async move {
+                        core.export(ExchangeFormat::Json, &path_str, "", &vault_ids)
+                    })
                     .await;
                 let _ = cx.update(move |window, cx| match result {
                     Ok(()) => window.push_notification(tr("Plaintext file exported successfully."), cx),

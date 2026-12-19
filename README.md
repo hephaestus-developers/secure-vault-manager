@@ -26,7 +26,7 @@ Không cần tài khoản. Không đồng bộ đám mây. Không theo dõi.
 | **Mã 2FA** | Tạo mã dùng một lần, quét mã QR ngay trên trang web |
 | **SSH Agent** | Dùng khóa Ed25519 và duyệt từng lần ký (Linux, macOS) |
 | **Mở khóa nhanh** | Dùng vân tay, Touch ID, Windows Hello hoặc mật khẩu hệ điều hành |
-| **Nhập dữ liệu** | Từ Bitwarden (JSON không mã hóa), 1Password (`.1pux`), KeePass (XML) và CSV |
+| **Nhập dữ liệu** | Từ bản sao lưu `.svm` hoặc tệp `.json` do chính ứng dụng xuất |
 | **Chia sẻ bản sao lưu** | Gửi bản sao lưu cho kho của người khác mà không cần chia sẻ mật khẩu |
 | **Giao diện** | Tiếng Việt và tiếng Anh, nền sáng và tối. Tiện ích trình duyệt dùng theo ứng dụng |
 
@@ -130,10 +130,9 @@ Mở **Cài đặt › Dữ liệu & Sao lưu**, hoặc vào menu **Kho dữ li�
 
 | Việc cần làm | Cách làm | Lưu ý |
 | :--- | :--- | :--- |
-| Chuyển từ trình quản lý khác | **Nhập dữ liệu** và chọn tệp Bitwarden, 1Password, KeePass hoặc CSV | Xóa tệp gốc sau khi nhập, vì tệp đó không được mã hóa |
 | Sao lưu kho | **Xuất bản sao lưu…** tạo tệp `.svm` đã mã hóa | Có thể cất tệp trên ổ ngoài hoặc dịch vụ đám mây |
 | Gửi dữ liệu cho người khác | Người nhận gửi bạn khóa công khai (**Sao chép khóa công khai**), bạn chọn **Xuất cho người nhận…** | Chỉ kho của người nhận mở được tệp, và không cần mật khẩu chung |
-| Xuất ra bảng tính | **Xuất văn bản thô…** tạo tệp CSV hoặc JSON | Tệp này **không được mã hóa**. Ai có tệp cũng đọc được mật khẩu, nên hãy xóa ngay khi dùng xong |
+| Xuất không mã hóa | **Xuất văn bản thô…** tạo tệp JSON giữ đủ mọi trường, kể cả passkey | Tệp này **không được mã hóa**. Ai có tệp cũng đọc được mật khẩu, nên hãy xóa ngay khi dùng xong |
 
 ### Dữ liệu nằm ở đâu
 

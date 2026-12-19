@@ -10,7 +10,7 @@ import {
   sendExtensionBridgeMessage,
   UpdateTotpResponsePayload,
 } from "../../services/protocol";
-import { isInsecureFill } from "../../services/domain";
+import { fillUrlOf, isInsecureFill } from "../../services/domain";
 import { createCredentialList } from "../components/CredentialList";
 import { createCloseIcon, createSearchIcon } from "../components/icons";
 import { copySecret, copyText, showToast } from "../components/toast";
@@ -25,7 +25,7 @@ import { t } from "../../services/i18n";
 let searchDebounceTimer: ReturnType<typeof setTimeout> | null = null;
 
 export async function handleFillCredential(item: CredentialSummary): Promise<void> {
-  if (isInsecureFill(item.websiteUrl || "", popupStore.getState().activeOrigin)) {
+  if (isInsecureFill(fillUrlOf(item), popupStore.getState().activeOrigin)) {
     showToast(t("Not filled: this page is not encrypted (http)"));
     return;
   }
@@ -48,7 +48,7 @@ export async function handleFillCredential(item: CredentialSummary): Promise<voi
           username: payload.username,
           password: payload.password,
           totpCode: payload.totpCode,
-          websiteUrl: item.websiteUrl,
+          websiteUrl: fillUrlOf(item),
         });
       }
     });
@@ -303,7 +303,7 @@ export function renderCredentialList(onRerender?: () => void): HTMLElement {
                   type: "SVM_FILL_ACTIVE_TAB",
                   username: item.username,
                   totpCode: code,
-                  websiteUrl: item.websiteUrl,
+                  websiteUrl: fillUrlOf(item),
                 });
               }
             },

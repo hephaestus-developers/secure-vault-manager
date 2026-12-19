@@ -7,9 +7,11 @@
 pub mod attachment;
 pub mod defaults;
 pub mod items;
+pub mod migration;
 pub mod service;
 
 pub use attachment::AttachmentMeta;
+pub use migration::{convert_legacy_passkey_item, migrate_legacy_passkeys, MigrationReport};
 pub use service::{zeroize_vault_item, VaultService};
 
 #[cfg(test)]
@@ -125,7 +127,10 @@ mod tests {
         assert!(svc.unlock_with_credentials("", "wrong").is_err());
         svc.unlock_with_credentials("", "pw").unwrap();
 
-        assert_eq!(fs::read(storage.vault_file_path()).unwrap()[4], 3);
+        assert_eq!(
+            fs::read(storage.vault_file_path()).unwrap()[4],
+            svm_storage::header::VAULT_VERSION
+        );
         let (h, d, _) = storage.unlock_with_password("pw").unwrap();
         assert_eq!(d, dek);
         assert_eq!(h.master_kdf, KdfParams::recommended());
@@ -174,10 +179,13 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         fs::write(storage.vault_file_path(), &f).unwrap();
 
-        // Mở bằng khóa khôi phục: chỉ khe Recovery được nâng, tệp đã chuyển sang v3.
+        // Mở bằng khóa khôi phục: chỉ khe Recovery được nâng, tệp đã chuyển sang định dạng hiện tại.
         let mut svc = VaultService::with_storage(storage.clone());
         svc.unlock_with_credentials("__recovery__", rec).unwrap();
-        assert_eq!(storage.vault_format_version(), Some(3));
+        assert_eq!(
+            storage.vault_format_version(),
+            Some(svm_storage::header::VAULT_VERSION)
+        );
         let (h, _, _) = storage.unlock_with_recovery(rec).unwrap();
         assert_eq!(h.recovery_kdf, KdfParams::recommended());
         assert_eq!(h.master_kdf, KdfParams::pbkdf2(KDF_ITERATIONS));
@@ -204,6 +212,198 @@ mod tests {
         assert!(svc.pq_public_key().is_err());
         svc.unlock_with_credentials("", "pw").unwrap();
         assert_eq!(svc.pq_public_key().unwrap(), pk1);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    fn passkey(credential_id: &str) -> svm_domain::PasskeyCredential {
+        svm_domain::PasskeyCredential {
+            credential_id: credential_id.to_string(),
+            rp_id: "github.com".to_string(),
+            user_name: "octocat".to_string(),
+            private_key: format!("key-{credential_id}"),
+            ..Default::default()
+        }
+    }
+
+    fn fresh_vault(name: &str) -> (VaultService, String) {
+        let dir = format!("/tmp/svm_test_vault_{name}_{}", generate_uuid_v4());
+        let mut svc = VaultService::with_storage(VaultStorage::new(&dir));
+        svc.create_vault("Personal Vault", "StrongMaster#2026")
+            .expect("create vault");
+        (svc, dir)
+    }
+
+    #[test]
+    fn passkey_sign_ins_are_not_edits() {
+        let (mut svc, dir) = fresh_vault("passkey_use");
+        let mut legacy_counter = passkey("c1");
+        legacy_counter.sign_count = 4;
+        let item = VaultItem {
+            title: "GitHub".to_string(),
+            passkeys: vec![legacy_counter, passkey("c2")],
+            ..VaultItem::default()
+        };
+        let id = svc.upsert_item(item).expect("upsert");
+        let stale = svc.items().iter().find(|it| it.id == id).unwrap().clone();
+        let updated_at = stale.updated_at;
+
+        svc.record_passkey_use(&id, "c1", 5).expect("record use");
+        let used = svc.items().iter().find(|it| it.id == id).unwrap().clone();
+        assert_eq!(used.passkeys[0].sign_count, 5);
+        assert!(used.passkeys[0].last_used_at > 0);
+        assert_eq!(used.passkeys[1].last_used_at, 0);
+        assert_eq!(used.updated_at, updated_at);
+        assert_eq!(svc.list_history_json(&id).expect("history"), "[]");
+
+        // Saving a copy taken before the sign-in keeps the newer usage record.
+        svc.upsert_item(stale).expect("save stale copy");
+        let saved = svc.items().iter().find(|it| it.id == id).unwrap();
+        assert_eq!(saved.passkeys[0].sign_count, 5);
+        assert_eq!(
+            saved.passkeys[0].last_used_at,
+            used.passkeys[0].last_used_at
+        );
+
+        // And it is on disk.
+        svc.lock();
+        svc.unlock_with_credentials("personal", "StrongMaster#2026")
+            .expect("unlock");
+        let reloaded = svc.items().iter().find(|it| it.id == id).unwrap();
+        assert_eq!(reloaded.passkeys[0].sign_count, 5);
+        assert!(svc.record_passkey_use(&id, "missing", 1).is_err());
+        assert!(svc.record_passkey_use("missing", "c1", 1).is_err());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn passkey_keys_never_leave_the_vault_but_survive_client_saves() {
+        let (mut svc, dir) = fresh_vault("passkey_keys");
+        let id = svc
+            .upsert_item(VaultItem {
+                title: "GitHub".to_string(),
+                password: "hunter2".to_string(),
+                passkeys: vec![passkey("c1"), passkey("c2")],
+                ..VaultItem::default()
+            })
+            .expect("upsert");
+
+        // What the app sees has no key, and saving it back keeps the keys.
+        let client = svc.get_item_json(&id).expect("get");
+        assert!(!client.contains("key-c1"));
+        let mut edited = svc.get_item_json(&id).expect("get");
+        edited = edited.replace("\"hunter2\"", "\"hunter3\"");
+        svc.upsert_item_json(&edited).expect("save from client");
+        let saved = svc.items().iter().find(|it| it.id == id).unwrap();
+        assert_eq!(saved.password, "hunter3");
+        assert_eq!(saved.passkeys[0].private_key, "key-c1");
+        assert_eq!(saved.passkeys[1].private_key, "key-c2");
+        let history = svc.list_history_json(&id).expect("history");
+        assert!(!history.contains("key-c"));
+
+        // A passkey without a key anywhere cannot sign and is dropped.
+        let mut forged = saved.clone();
+        forged.passkeys.push(svm_domain::PasskeyCredential {
+            credential_id: "forged".to_string(),
+            ..Default::default()
+        });
+        svc.upsert_item(forged).expect("save");
+        assert_eq!(
+            svc.items()
+                .iter()
+                .find(|it| it.id == id)
+                .unwrap()
+                .passkeys
+                .len(),
+            2
+        );
+
+        // Removing one passkey is an edit that history can undo.
+        svc.remove_passkey(&id, "c1").expect("remove");
+        let item = svc.items().iter().find(|it| it.id == id).unwrap();
+        assert_eq!(item.passkeys.len(), 1);
+        assert!(svc.remove_passkey(&id, "c1").is_err());
+        let last = svc.item_revisions(&id).unwrap().1.last().unwrap().revision;
+        svc.restore_history(&id, last).expect("restore");
+        let item = svc.items().iter().find(|it| it.id == id).unwrap();
+        assert_eq!(item.passkeys.len(), 2);
+        assert_eq!(item.passkeys[0].private_key, "key-c1");
+
+        // Only logins hold passkeys.
+        let mut note = item.clone();
+        note.category = svm_domain::Category::SecureNote;
+        assert!(svc.upsert_item(note).is_err());
+
+        // "Passkeys" in the sidebar is a filter on logins.
+        let other = svc
+            .upsert_item(VaultItem {
+                title: "No passkey".to_string(),
+                ..VaultItem::default()
+            })
+            .expect("upsert");
+        for filter in [r#"{"hasPasskey":true}"#, r#"{"category":"passkey"}"#] {
+            let list = svc.list_items_json(Some(filter)).expect("list");
+            assert!(list.contains(&id), "{filter}");
+            assert!(!list.contains(&other), "{filter}");
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unlocking_turns_legacy_passkey_items_into_logins_once() {
+        let (mut svc, dir) = fresh_vault("passkey_migration");
+        let login = svc
+            .upsert_item(VaultItem {
+                title: "GitHub".to_string(),
+                username: "octocat".to_string(),
+                password: "hunter2".to_string(),
+                website_url: "https://github.com/login".to_string(),
+                ..VaultItem::default()
+            })
+            .expect("login");
+        // Items as the previous release stored them.
+        let mut merged = VaultItem {
+            id: "legacy-1".to_string(),
+            title: "github.com Passkey".to_string(),
+            category: svm_domain::Category::Passkey,
+            username: "octocat".to_string(),
+            vault_id: "personal".to_string(),
+            passkeys: vec![passkey("c1")],
+            ..VaultItem::default()
+        };
+        let mut apart = merged.clone();
+        apart.id = "legacy-2".to_string();
+        apart.username = "hubot".to_string();
+        apart.passkeys = vec![passkey("c2")];
+        svc.items.push(merged.clone());
+        svc.items.push(apart);
+        svc.persist().expect("persist");
+        svc.lock();
+
+        svc.unlock_with_credentials("personal", "StrongMaster#2026")
+            .expect("unlock");
+        let report = svc.take_migration_report().expect("report");
+        assert_eq!((report.merged, report.converted), (1, 1));
+        assert!(svc.take_migration_report().is_none());
+        let gh = svc.items().iter().find(|it| it.id == login).unwrap();
+        assert_eq!(gh.passkeys[0].private_key, "key-c1");
+        assert_eq!(gh.password, "hunter2");
+        assert!(svc.items().iter().all(|it| it.id != "legacy-1"));
+        let hubot = svc.items().iter().find(|it| it.id == "legacy-2").unwrap();
+        assert_eq!(hubot.category, svm_domain::Category::Login);
+        assert_eq!(hubot.title, "github.com");
+
+        // Written back at once, so the next unlock has nothing to do.
+        svc.lock();
+        svc.unlock_with_credentials("personal", "StrongMaster#2026")
+            .expect("unlock again");
+        assert!(svc.take_migration_report().is_none());
+
+        // Imports of old backups convert the same way.
+        merged.id = "legacy-3".to_string();
+        svc.upsert_item(merged).expect("import");
+        let imported = svc.items().iter().find(|it| it.id == "legacy-3").unwrap();
+        assert_eq!(imported.category, svm_domain::Category::Login);
         let _ = fs::remove_dir_all(&dir);
     }
 }

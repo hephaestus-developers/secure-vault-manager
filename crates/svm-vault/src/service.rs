@@ -10,6 +10,7 @@ use svm_storage::{VaultHeader, VaultStorage};
 
 use crate::attachment::AttachmentMeta;
 use crate::defaults::{build_default_vaults, current_timestamp_ms};
+use crate::migration::{migrate_legacy_passkeys, MigrationReport};
 
 /// Xóa trắng mọi trường của một mục trong bộ nhớ.
 pub fn zeroize_vault_item(item: &mut VaultItem) {
@@ -21,11 +22,15 @@ pub fn zeroize_vault_item(item: &mut VaultItem) {
     zeroize_string(&mut item.website_url);
     zeroize_string(&mut item.notes);
     zeroize_string(&mut item.totp_secret);
-    zeroize_string(&mut item.passkey_credential_id);
-    zeroize_string(&mut item.passkey_rp_id);
-    zeroize_string(&mut item.passkey_user_handle);
-    item.passkey_algorithm = 0;
-    item.passkey_sign_count = 0;
+    for passkey in &mut item.passkeys {
+        zeroize_string(&mut passkey.private_key);
+        zeroize_string(&mut passkey.credential_id);
+        zeroize_string(&mut passkey.rp_id);
+        zeroize_string(&mut passkey.user_handle);
+        zeroize_string(&mut passkey.user_name);
+        zeroize_string(&mut passkey.user_display_name);
+    }
+    item.passkeys.clear();
     zeroize_string(&mut item.ssh_public_key);
     zeroize_string(&mut item.ssh_fingerprint);
     zeroize_string(&mut item.card_number);
@@ -63,6 +68,8 @@ pub struct VaultService {
     pub(crate) auto_empty_trash: bool,
     pub(crate) ssh_prompt_approval: bool,
     pub(crate) favicon_fetch_enabled: bool,
+    /// Passkey cũ vừa được chuyển vào tài khoản lúc mở khóa; chờ báo cho người dùng.
+    pub(crate) migration_report: Option<MigrationReport>,
 }
 
 impl VaultService {
@@ -91,6 +98,7 @@ impl VaultService {
             auto_empty_trash: false,
             ssh_prompt_approval: true,
             favicon_fetch_enabled: false,
+            migration_report: None,
         };
         svc.apply_settings_json(&initial_settings);
         svc
@@ -155,6 +163,7 @@ impl VaultService {
         mem_unlock(&self.dek);
         zeroize_slice(&mut self.dek);
         self.idle_ms = 0;
+        self.migration_report = None;
         self.unlocked = false;
     }
 
@@ -377,7 +386,45 @@ impl VaultService {
             self.revisions = parsed_revs;
         }
 
+        self.migrate_legacy_passkeys();
         Ok(())
+    }
+
+    /// Chuyển các mục passkey cũ (trước định dạng v4) thành tài khoản `Login`. Lần
+    /// ghi kế tiếp nâng tệp lên v4, có bản sao v3 trước đó (`VaultStorage`).
+    fn migrate_legacy_passkeys(&mut self) {
+        let attachments = &self.attachments;
+        let (report, removed) = migrate_legacy_passkeys(&mut self.items, |id| {
+            attachments.iter().any(|a| a.item_id == id)
+        });
+        if report.is_empty() {
+            return;
+        }
+        for id in &removed {
+            if let Some(pos) = self.revisions.iter().position(|(rid, _)| rid == id) {
+                let (_, mut revs) = self.revisions.remove(pos);
+                for rev in &mut revs {
+                    zeroize_vault_item(&mut rev.snapshot);
+                }
+            }
+        }
+        self.trash.retain(|t| !removed.contains(&t.item_id));
+        self.migration_report = Some(report);
+    }
+
+    /// Báo cáo chuyển đổi passkey của lần mở khóa vừa rồi, một lần duy nhất.
+    pub fn take_migration_report(&mut self) -> Option<MigrationReport> {
+        self.migration_report.take()
+    }
+
+    /// Ghi ngay sau khi mở khóa nếu tệp còn định dạng cũ hoặc dữ liệu vừa được
+    /// chuyển đổi, để tệp trên đĩa không lệch với RAM.
+    fn persist_upgrades(&mut self) {
+        let legacy_format =
+            matches!(self.storage.vault_format_version(), Some(v) if v < VAULT_VERSION);
+        if legacy_format || self.migration_report.is_some() {
+            let _ = self.persist();
+        }
     }
 
     pub(crate) fn persist(&self) -> Result<(), DomainError> {
@@ -542,6 +589,7 @@ impl VaultService {
                 self.persist()?;
             }
             self.upgrade_kdf_if_needed(None);
+            self.persist_upgrades();
             return Ok(());
         }
 
@@ -556,6 +604,7 @@ impl VaultService {
         mem_lock(&self.dek);
         self.unlocked = true;
         self.upgrade_kdf_if_needed(Some(password_or_payload));
+        self.persist_upgrades();
         if self.auto_empty_trash {
             let _ = self.purge_expired_trash(30);
         }
@@ -670,6 +719,7 @@ impl VaultService {
         zeroize_slice(&mut dek);
         mem_lock(&self.dek);
         self.unlocked = true;
+        self.persist_upgrades();
         if self.auto_empty_trash {
             let _ = self.purge_expired_trash(30);
         }

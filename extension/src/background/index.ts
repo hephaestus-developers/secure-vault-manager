@@ -3,7 +3,7 @@
  * @brief Điểm nhập Background Service Worker (Manifest V3) điều phối Autofill, TOTP và Passkey.
  */
 
-import { isDomainMatch, isInsecureFill, isValidWebAuthnRpId } from "../services/domain";
+import { fillUrlOf, isDomainMatch, isInsecureFill, isValidWebAuthnRpId } from "../services/domain";
 import {
   BridgeRequest,
   createBridgeRequest,
@@ -349,12 +349,12 @@ if (chromeApi?.runtime?.onMessage) {
             fromPopup: !isContentScript,
           });
           const resp = await transport.dispatch<{
-            credentials?: Array<{ id: string; websiteUrl?: string }>;
+            credentials?: Array<{ id: string; websiteUrl?: string; fillUrl?: string }>;
           }>(req);
           // Lọc cả ở đây để vẫn an toàn khi Desktop App là bản cũ
           if (isContentScript && Array.isArray(resp.payload?.credentials)) {
             resp.payload.credentials = resp.payload.credentials.filter(
-              (it) => !isInsecureFill(it.websiteUrl || "", senderOrigin),
+              (it) => !isInsecureFill(fillUrlOf(it), senderOrigin),
             );
           }
           if (resp.ok && Array.isArray(resp.payload?.credentials) && senderTabId) {

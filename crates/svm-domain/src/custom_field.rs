@@ -50,9 +50,21 @@ pub struct CustomField {
     pub value: String,
     /// Phân loại kiểu hiển thị và bảo vệ bộ nhớ.
     pub kind: FieldKind,
+    /// Trường chứa một danh sách có thứ tự (ví dụ mã khôi phục): `value` lưu
+    /// mỗi giá trị trên một dòng. Chỉ áp dụng cho `Text` và `Concealed`.
+    pub is_list: bool,
 }
 
 impl CustomField {
+    /// Các giá trị của trường theo thứ tự; trường đơn có đúng một giá trị.
+    pub fn values(&self) -> Vec<&str> {
+        if self.is_list {
+            self.value.lines().filter(|v| !v.is_empty()).collect()
+        } else {
+            vec![&self.value]
+        }
+    }
+
     /// Chuyển đổi `CustomField` sang đối tượng `JsonValue`.
     pub fn to_json(&self) -> JsonValue {
         let mut obj = JsonValue::new_object();
@@ -60,6 +72,10 @@ impl CustomField {
         obj.insert("label", JsonValue::String(self.label.clone()));
         obj.insert("value", JsonValue::String(self.value.clone()));
         obj.insert("kind", JsonValue::String(self.kind.as_str().to_string()));
+        // Chỉ ghi khi cần, để bản ghi của trường đơn giữ nguyên như trước.
+        if self.is_list {
+            obj.insert("isList", JsonValue::Bool(true));
+        }
         obj
     }
 
@@ -70,12 +86,48 @@ impl CustomField {
             .get_string("id")
             .unwrap_or_else(|| format!("cf-{}", label.len()));
         let value = val.get_string("value").unwrap_or_default();
-        let kind_str = val.get_str_or("kind", "text");
+        let kind = FieldKind::parse_str(val.get_str_or("kind", "text"));
+        let is_list = matches!(kind, FieldKind::Text | FieldKind::Concealed)
+            && val.get("isList").and_then(|v| v.as_bool()).unwrap_or(false);
         Some(Self {
             id,
             label,
             value,
-            kind: FieldKind::parse_str(kind_str),
+            kind,
+            is_list,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn field(value: &str, is_list: bool) -> CustomField {
+        CustomField {
+            id: "cf-1".into(),
+            label: "Codes".into(),
+            value: value.into(),
+            kind: FieldKind::Concealed,
+            is_list,
+        }
+    }
+
+    #[test]
+    fn list_fields_round_trip_in_order() {
+        let list = field("b2\na1\nc3", true);
+        let restored = CustomField::from_json(&list.to_json()).expect("field");
+        assert_eq!(restored, list);
+        assert_eq!(restored.values(), ["b2", "a1", "c3"]);
+    }
+
+    #[test]
+    fn single_fields_keep_their_format() {
+        // Giá trị nhiều dòng sẵn có (khóa PEM, địa chỉ) không bị coi là danh sách.
+        let single = field("line 1\nline 2", false);
+        let json = single.to_json();
+        assert!(json.get("isList").is_none());
+        let restored = CustomField::from_json(&json).expect("field");
+        assert_eq!(restored.values(), ["line 1\nline 2"]);
     }
 }

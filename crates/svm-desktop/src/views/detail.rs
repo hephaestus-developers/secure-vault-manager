@@ -7,17 +7,20 @@ use std::{
 };
 
 use gpui_kit::component::button::Button;
+use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::date_picker::{DatePicker, DatePickerState};
 use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
 use gpui_kit::component::menu::DropdownMenu as _;
 use gpui_kit::component::switch::Switch;
-use gpui_kit::component::{h_flex, v_flex, Side, WindowExt as _};
+use gpui_kit::component::{h_flex, v_flex, Disableable as _, Side, WindowExt as _};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     div, px, relative, AnyElement, App, Context, Entity, EventEmitter, FontWeight, Hsla,
     SharedString, Task, Window,
 };
-use svm_domain::{Category, CustomField, FieldKind, VaultItem};
+use svm_domain::{
+    parse_field_list, AutofillMode, Category, CustomField, FieldKind, ListEntry, VaultItem, Website,
+};
 
 use super::fields::{self, Field, FieldSpec, ALL_CATEGORIES};
 use super::{dialogs, history};
@@ -52,6 +55,8 @@ enum CustomValue {
     /// Text and concealed fields, and date fields whose stored value is not
     /// an ISO date (kept verbatim rather than dropped).
     Text(Entity<InputState>),
+    /// Ordered values of a list field, text or concealed.
+    List(Vec<Entity<InputState>>),
     /// Yes/no fields.
     Flag(bool),
     /// Date fields, stored as `YYYY-MM-DD`.
@@ -72,6 +77,20 @@ fn parse_field_date(value: &str) -> Option<jiff::civil::Date> {
 }
 
 impl CustomValue {
+    fn list<'a>(
+        kind: FieldKind,
+        values: impl IntoIterator<Item = &'a str>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self {
+        Self::List(
+            values
+                .into_iter()
+                .map(|value| list_value_input(kind, value, window, cx))
+                .collect(),
+        )
+    }
+
     fn new(kind: FieldKind, value: &str, window: &mut Window, cx: &mut App) -> Self {
         let text = |masked: bool, window: &mut Window, cx: &mut App| {
             let value = value.to_string();
@@ -102,6 +121,12 @@ impl CustomValue {
     fn value(&self, cx: &App) -> String {
         match self {
             Self::Text(input) => input.read(cx).value().to_string(),
+            Self::List(inputs) => inputs
+                .iter()
+                .map(|input| input.read(cx).value().trim().to_string())
+                .filter(|value| !value.is_empty())
+                .collect::<Vec<_>>()
+                .join("\n"),
             Self::Flag(on) => on.to_string(),
             Self::Date(picker) => match picker.read(cx).date() {
                 gpui_kit::component::calendar::Date::Single(Some(date)) => {
@@ -113,13 +138,136 @@ impl CustomValue {
     }
 }
 
+fn list_value_input(
+    kind: FieldKind,
+    value: &str,
+    window: &mut Window,
+    cx: &mut App,
+) -> Entity<InputState> {
+    let value = value.to_string();
+    cx.new(|cx| {
+        InputState::new(window, cx)
+            .masked(kind == FieldKind::Concealed)
+            .placeholder(tr("Value"))
+            .default_value(value)
+    })
+}
+
+/// A pasted list waiting to become a custom field. It lives in the editor, so
+/// the pasted secrets are dropped with it (save, cancel, vault lock).
+struct ListImport {
+    /// Parsed values and whether each one is selected.
+    entries: Vec<(ListEntry, bool)>,
+    /// Name of the one field that holds the list.
+    name: Entity<InputState>,
+    concealed: bool,
+    revealed: bool,
+    /// Set when the list was pasted into a custom field's value input.
+    source: Option<PasteSource>,
+}
+
+struct PasteSource {
+    /// Id of the custom field the paste was aimed at.
+    field_id: String,
+    /// The input itself, and the pasted text on one line, for inserting it
+    /// there after all.
+    input: Entity<InputState>,
+    text: String,
+}
+
+/// Most values one pasted list may hold.
+const MAX_LIST_ENTRIES: usize = 100;
+
+/// Joins pasted lines with spaces: a single-line input drops the line breaks
+/// and would otherwise glue the values together.
+fn single_line(text: &str) -> String {
+    text.lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Splits the selected `entries` into the values of the list, in order, and
+/// the `label: value` pairs, which become fields of their own.
+fn selected_values(entries: &[(ListEntry, bool)]) -> (Vec<String>, Vec<(String, String)>) {
+    let mut values = Vec::new();
+    let mut labelled = Vec::new();
+    for (entry, _) in entries.iter().filter(|(_, selected)| *selected) {
+        match &entry.label {
+            Some(label) => labelled.push((label.clone(), entry.value.clone())),
+            None => values.push(entry.value.clone()),
+        }
+    }
+    (values, labelled)
+}
+
+fn new_custom_field_id() -> String {
+    let mut raw = [0u8; 8];
+    svm_crypto::random_bytes(&mut raw);
+    format!(
+        "cf-{}",
+        raw.iter().map(|b| format!("{b:02x}")).collect::<String>()
+    )
+}
+
+/// Short name of an autofill rule, for the button that picks it.
+fn autofill_short(mode: AutofillMode) -> SharedString {
+    tr(match mode {
+        AutofillMode::Anywhere => "Anywhere",
+        AutofillMode::ExactHost => "Exact Host",
+        AutofillMode::Never => "Never Fill",
+    })
+}
+
+/// Full name of an autofill rule, for its menu entry.
+fn autofill_label(mode: AutofillMode) -> SharedString {
+    tr(match mode {
+        AutofillMode::Anywhere => "Fill anywhere on this website",
+        AutofillMode::ExactHost => "Only fill on this exact host",
+        AutofillMode::Never => "Never fill on this website",
+    })
+}
+
+/// What `mode` does for `url`, naming the actual site; `None` without a host.
+fn autofill_caption(mode: AutofillMode, url: &str) -> Option<SharedString> {
+    let host = svm_webauthn::extract_normalized_host(url)?;
+    Some(match mode {
+        AutofillMode::Anywhere => match svm_webauthn::registrable_domain(&host) {
+            Some(domain) => tr_args(
+                "This item will fill anywhere on %1, including its subdomains.",
+                &[&domain],
+            ),
+            None => tr_args("This item will fill only on %1.", &[&host]),
+        },
+        AutofillMode::ExactHost => tr_args(
+            "This item will fill only on %1, never on its subdomains or parent domains.",
+            &[&host],
+        ),
+        AutofillMode::Never => tr_args(
+            "This website is ignored when filling on %1; it is kept as a link.",
+            &[&host],
+        ),
+    })
+}
+
+/// An additional website being edited.
+struct WebsiteEditor {
+    url: Entity<InputState>,
+    autofill: AutofillMode,
+}
+
 struct Editor {
     is_new: bool,
     category: Category,
     title: Entity<InputState>,
     inputs: Vec<(FieldSpec, Entity<InputState>)>,
+    /// Autofill rule of the primary website, edited among `inputs`.
+    website_autofill: AutofillMode,
+    additional_websites: Vec<WebsiteEditor>,
     notes: Entity<TextareaState>,
     custom: Vec<CustomFieldEditor>,
+    list_import: Option<ListImport>,
 }
 
 pub struct ItemDetail {
@@ -133,11 +281,20 @@ pub struct ItemDetail {
     confirm_purge: bool,
     error: Option<SharedString>,
     attachments: Vec<Attachment>,
+    /// Id of the copy button showing its confirmation, and the timer ending it.
+    copied: Option<(SharedString, Task<()>)>,
+    /// Credential ids of the passkeys showing their technical details.
+    open_passkeys: HashSet<String>,
+    /// Credential id of the passkey whose Remove button asks for confirmation.
+    confirm_remove_passkey: Option<String>,
     _totp_task: Option<Task<()>>,
 }
 
 /// How long a revealed secret stays visible.
 const REVEAL_DURATION: Duration = Duration::from_secs(10);
+
+/// How long a copy button shows that it copied.
+const COPIED_DURATION: Duration = Duration::from_millis(1500);
 
 impl EventEmitter<DetailEvent> for ItemDetail {}
 
@@ -166,6 +323,9 @@ impl ItemDetail {
             confirm_purge: false,
             error: None,
             attachments: Vec::new(),
+            copied: None,
+            open_passkeys: HashSet::new(),
+            confirm_remove_passkey: None,
             _totp_task: None,
         }
     }
@@ -180,6 +340,9 @@ impl ItemDetail {
         self.confirm_purge = false;
         self.error = None;
         self.attachments.clear();
+        self.copied = None;
+        self.open_passkeys.clear();
+        self.confirm_remove_passkey = None;
         self._totp_task = None;
         cx.notify();
     }
@@ -510,11 +673,12 @@ impl ItemDetail {
 
     // ── Clipboard ──────────────────────────────────────────────────────
 
+    /// Copies `value` and confirms it on the copy button `button`.
     fn copy(
         &mut self,
+        button: SharedString,
         value: String,
         sensitive: bool,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if value.is_empty() {
@@ -522,8 +686,32 @@ impl ItemDetail {
         }
         self.state
             .update(cx, |s, cx| s.copy_to_clipboard(value, sensitive, cx));
-        use gpui_kit::component::WindowExt as _;
-        window.push_notification(tr("Copied to clipboard"), cx);
+        let timer = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(COPIED_DURATION).await;
+            let _ = this.update(cx, |this, cx| {
+                this.copied = None;
+                cx.notify();
+            });
+        });
+        // Replacing the previous timer cancels it.
+        self.copied = Some((button, timer));
+        cx.notify();
+    }
+
+    /// The copy button of an inspector row.
+    fn copy_button(
+        &self,
+        id: impl Into<SharedString>,
+        tooltip: SharedString,
+        value: String,
+        sensitive: bool,
+        cx: &mut Context<Self>,
+    ) -> Button {
+        let id = id.into();
+        let copied = self.copied.as_ref().is_some_and(|(b, _)| *b == id);
+        widgets::copy_button(id.clone(), tooltip, copied, cx).on_click(
+            cx.listener(move |this, _, _, cx| this.copy(id.clone(), value.clone(), sensitive, cx)),
+        )
     }
 
     // ── Mutations ──────────────────────────────────────────────────────
@@ -553,6 +741,40 @@ impl ItemDetail {
         };
         match result {
             Ok(()) => cx.emit(DetailEvent::Removed),
+            Err(err) => self.error = Some(err.into()),
+        }
+        cx.notify();
+    }
+
+    fn toggle_passkey_details(&mut self, credential_id: &str, cx: &mut Context<Self>) {
+        if !self.open_passkeys.remove(credential_id) {
+            self.open_passkeys.insert(credential_id.to_string());
+        }
+        cx.notify();
+    }
+
+    /// Removes a passkey from the login after a second click. The site keeps
+    /// its copy of the public key, so it still lists it until removed there.
+    fn remove_passkey(&mut self, credential_id: &str, cx: &mut Context<Self>) {
+        if self.confirm_remove_passkey.as_deref() != Some(credential_id) {
+            self.confirm_remove_passkey = Some(credential_id.to_string());
+            cx.notify();
+            return;
+        }
+        self.confirm_remove_passkey = None;
+        let Some(mut item) = self.item.clone() else {
+            return;
+        };
+        // Saved like any edit, so the revision history can bring it back. The
+        // vault keeps the private keys of the passkeys still listed.
+        item.passkeys.retain(|p| p.credential_id != credential_id);
+        let core = self.state.read(cx).core.clone();
+        match core.upsert_item(&item) {
+            Ok(_) => {
+                self.open_passkeys.remove(credential_id);
+                self.item = Some(item);
+                self.state.update(cx, |s, cx| s.reload_items(cx));
+            }
             Err(err) => self.error = Some(err.into()),
         }
         cx.notify();
@@ -589,7 +811,6 @@ impl ItemDetail {
         let title = text_input(item.title.clone(), "Title", false, window, cx);
         let inputs = fields::fields(item.category)
             .into_iter()
-            .filter(|spec| !spec.read_only)
             .map(|spec| {
                 let input = text_input(
                     fields::get(item, spec.field),
@@ -606,6 +827,20 @@ impl ItemDetail {
                 .placeholder(tr("Add notes or remarks..."))
                 .default_value(item.notes.clone())
         });
+        let additional_websites = item
+            .additional_websites
+            .iter()
+            .map(|w| WebsiteEditor {
+                url: text_input(
+                    w.url.clone(),
+                    "https://example.com/login",
+                    false,
+                    window,
+                    cx,
+                ),
+                autofill: w.autofill,
+            })
+            .collect();
         let custom = item
             .custom_fields
             .iter()
@@ -613,16 +848,27 @@ impl ItemDetail {
                 id: f.id.clone(),
                 kind: f.kind,
                 label: text_input(f.label.clone(), "Label", false, window, cx),
-                value: CustomValue::new(f.kind, &f.value, window, cx),
+                value: if f.is_list {
+                    CustomValue::list(f.kind, f.values(), window, cx)
+                } else {
+                    CustomValue::new(f.kind, &f.value, window, cx)
+                },
             })
             .collect();
         Editor {
             is_new,
-            category: item.category,
+            // Passkey items from before v4 are saved as the logins they are.
+            category: match item.category {
+                Category::Passkey => Category::Login,
+                category => category,
+            },
             title,
             inputs,
+            website_autofill: item.website_autofill,
+            additional_websites,
             notes,
             custom,
+            list_import: None,
         }
     }
 
@@ -643,7 +889,10 @@ impl ItemDetail {
             return;
         };
         item.category = category;
-        self.editor = Some(Self::build_editor(&item, true, window, cx));
+        let list_import = self.editor.as_mut().and_then(|e| e.list_import.take());
+        let mut editor = Self::build_editor(&item, true, window, cx);
+        editor.list_import = list_import;
+        self.editor = Some(editor);
         self.item = Some(item);
         cx.notify();
     }
@@ -657,6 +906,20 @@ impl ItemDetail {
         for (spec, input) in &editor.inputs {
             fields::set(&mut item, spec.field, input.read(cx).value().to_string());
         }
+        // Only logins show the autofill rules and the other websites; other
+        // categories must not keep rules nobody can see.
+        if item.category == Category::Login {
+            item.website_autofill = editor.website_autofill;
+            item.additional_websites = editor
+                .additional_websites
+                .iter()
+                .map(|w| Website::new(w.url.read(cx).value().trim(), w.autofill))
+                .filter(|w| !w.url.is_empty())
+                .collect();
+        } else {
+            item.website_autofill = AutofillMode::Anywhere;
+            item.additional_websites.clear();
+        }
         item.notes = editor.notes.read(cx).value().to_string();
         item.custom_fields = editor
             .custom
@@ -666,19 +929,26 @@ impl ItemDetail {
                 label: f.label.read(cx).value().trim().to_string(),
                 value: f.value.value(cx),
                 kind: f.kind,
+                is_list: matches!(f.value, CustomValue::List(_)),
             })
             // A yes/no field always has a value; keep it only once labelled.
             .filter(|f| {
                 !f.label.is_empty() || (f.kind != FieldKind::Boolean && !f.value.is_empty())
             })
             .collect();
-        if item.category == Category::Passkey {
-            item.has_passkey = true;
-        }
         Some(item)
     }
 
     pub fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Saving now would silently drop the values still in the preview.
+        if self
+            .editor
+            .as_ref()
+            .is_some_and(|e| e.list_import.is_some())
+        {
+            window.push_notification(tr("Add or cancel the pasted list before saving."), cx);
+            return;
+        }
         let Some(mut item) = self.collect(cx) else {
             return;
         };
@@ -714,12 +984,7 @@ impl ItemDetail {
         let Some(editor) = &mut self.editor else {
             return;
         };
-        let mut raw = [0u8; 8];
-        svm_crypto::random_bytes(&mut raw);
-        let id = format!(
-            "cf-{}",
-            raw.iter().map(|b| format!("{b:02x}")).collect::<String>()
-        );
+        let id = new_custom_field_id();
         let label = cx.new(|cx| InputState::new(window, cx).placeholder(tr("Label")));
         let value = CustomValue::new(kind, "", window, cx);
         label.update(cx, |input, cx| input.focus(window, cx));
@@ -732,7 +997,420 @@ impl ItemDetail {
         cx.notify();
     }
 
+    fn add_website(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editor) = &mut self.editor else {
+            return;
+        };
+        let url =
+            cx.new(|cx| InputState::new(window, cx).placeholder(tr("https://example.com/login")));
+        url.update(cx, |input, cx| input.focus(window, cx));
+        editor.additional_websites.push(WebsiteEditor {
+            url,
+            autofill: AutofillMode::Anywhere,
+        });
+        cx.notify();
+    }
+
+    /// Removes the primary website (`None`), the next one taking its place,
+    /// or additional website `Some(ix)`.
+    fn remove_website(&mut self, site: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editor) = &mut self.editor else {
+            return;
+        };
+        match site {
+            Some(ix) => {
+                if ix < editor.additional_websites.len() {
+                    editor.additional_websites.remove(ix);
+                }
+            }
+            None => {
+                let next = (!editor.additional_websites.is_empty())
+                    .then(|| editor.additional_websites.remove(0));
+                let (url, autofill) = match next {
+                    Some(next) => (next.url.read(cx).value().to_string(), next.autofill),
+                    None => (String::new(), AutofillMode::Anywhere),
+                };
+                editor.website_autofill = autofill;
+                if let Some((_, input)) = editor
+                    .inputs
+                    .iter()
+                    .find(|(spec, _)| spec.field == Field::Website)
+                {
+                    input.update(cx, |input, cx| input.set_value(url, window, cx));
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    /// Sets the autofill rule of the primary website (`None`) or of
+    /// additional website `Some(ix)`.
+    fn set_autofill(&mut self, site: Option<usize>, mode: AutofillMode, cx: &mut Context<Self>) {
+        let Some(editor) = &mut self.editor else {
+            return;
+        };
+        match site {
+            None => editor.website_autofill = mode,
+            Some(ix) => {
+                if let Some(website) = editor.additional_websites.get_mut(ix) {
+                    website.autofill = mode;
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    /// Previews the list on the clipboard as a new custom field.
+    fn paste_list(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = cx
+            .read_from_clipboard()
+            .and_then(|item| item.text())
+            .unwrap_or_default();
+        let entries = parse_field_list(&text);
+        if entries.is_empty() {
+            window.push_notification(tr("The clipboard does not contain a list."), cx);
+        } else if entries.len() > MAX_LIST_ENTRIES {
+            window.push_notification(
+                tr_args(
+                    "The list is too long (at most %1 values).",
+                    &[&MAX_LIST_ENTRIES.to_string()],
+                ),
+                cx,
+            );
+        } else {
+            self.open_list_import(entries, true, None, window, cx);
+        }
+    }
+
+    /// Offers to split a list pasted into the value of a custom field. Returns
+    /// whether it took the paste; anything else is left to the input.
+    fn offer_list_import(
+        &mut self,
+        field_id: &str,
+        input: &Entity<InputState>,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if text.trim().lines().count() < 2 {
+            return false;
+        }
+        let entries = parse_field_list(text);
+        if entries.len() > MAX_LIST_ENTRIES || entries.iter().filter(|e| e.likely).count() < 2 {
+            return false;
+        }
+        let Some(field) = self
+            .editor
+            .as_ref()
+            .and_then(|e| e.custom.iter().find(|f| f.id == field_id))
+        else {
+            return false;
+        };
+        let concealed = field.kind == FieldKind::Concealed;
+        let source = PasteSource {
+            field_id: field_id.to_string(),
+            input: input.clone(),
+            text: single_line(text),
+        };
+        self.open_list_import(entries, concealed, Some(source), window, cx);
+        true
+    }
+
+    fn open_list_import(
+        &mut self,
+        entries: Vec<ListEntry>,
+        concealed: bool,
+        source: Option<PasteSource>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(editor) = &mut self.editor else {
+            return;
+        };
+        // A label already typed next to the target input names the list.
+        let name = source
+            .as_ref()
+            .and_then(|s| editor.custom.iter().find(|f| f.id == s.field_id))
+            .map(|f| f.label.read(cx).value().trim().to_string())
+            .filter(|label| !label.is_empty())
+            .unwrap_or_else(|| tr("Recovery code").to_string());
+        editor.list_import = Some(ListImport {
+            entries: entries
+                .into_iter()
+                .map(|entry| {
+                    let selected = entry.likely;
+                    (entry, selected)
+                })
+                .collect(),
+            name: cx.new(|cx| {
+                InputState::new(window, cx)
+                    .placeholder(tr("Label"))
+                    .default_value(name)
+            }),
+            concealed,
+            revealed: false,
+            source,
+        });
+        cx.notify();
+    }
+
+    fn update_list_import(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut ListImport)) {
+        if let Some(import) = self.editor.as_mut().and_then(|e| e.list_import.as_mut()) {
+            f(import);
+            cx.notify();
+        }
+    }
+
+    /// Turns the selected values of the preview into one custom field. A list
+    /// pasted into an existing field extends the values it already has.
+    fn confirm_list_import(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editor) = &mut self.editor else {
+            return;
+        };
+        let Some(import) = editor.list_import.take() else {
+            return;
+        };
+        let (pasted, labelled) = selected_values(&import.entries);
+        let kind = if import.concealed {
+            FieldKind::Concealed
+        } else {
+            FieldKind::Text
+        };
+        let name = import.name.read(cx).value().trim().to_string();
+        let name = if name.is_empty() {
+            tr("Recovery code").to_string()
+        } else {
+            name
+        };
+
+        let mut at = editor.custom.len();
+        let mut id = new_custom_field_id();
+        let mut values: Vec<String> = Vec::new();
+        if let Some(ix) = import
+            .source
+            .as_ref()
+            .and_then(|s| editor.custom.iter().position(|f| f.id == s.field_id))
+        {
+            let current = editor.custom[ix].value.value(cx);
+            values.extend(current.lines().map(str::to_string));
+            if pasted.is_empty() && !values.is_empty() {
+                // Only labelled pairs were pasted: leave the field as it is.
+                values.clear();
+                at = ix + 1;
+            } else {
+                id = editor.custom.remove(ix).id;
+                at = ix;
+            }
+        }
+        values.extend(pasted);
+
+        let mut added = Vec::with_capacity(labelled.len() + 1);
+        if !values.is_empty() {
+            let value = match values.as_slice() {
+                [only] => CustomValue::new(kind, only, window, cx),
+                _ => CustomValue::list(kind, values.iter().map(String::as_str), window, cx),
+            };
+            added.push((id, name, value));
+        }
+        for (label, value) in labelled {
+            let value = CustomValue::new(kind, &value, window, cx);
+            added.push((new_custom_field_id(), label, value));
+        }
+        let added: Vec<CustomFieldEditor> = added
+            .into_iter()
+            .map(|(id, label, value)| CustomFieldEditor {
+                id,
+                kind,
+                label: cx.new(|cx| {
+                    InputState::new(window, cx)
+                        .placeholder(tr("Label"))
+                        .default_value(label)
+                }),
+                value,
+            })
+            .collect();
+        editor.custom.splice(at..at, added);
+        cx.notify();
+    }
+
+    /// Inserts the intercepted paste into its input as one value after all.
+    fn paste_list_as_one(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let import = self.editor.as_mut().and_then(|e| e.list_import.take());
+        if let Some(source) = import.and_then(|i| i.source) {
+            source.input.update(cx, |input, cx| {
+                input.replace(source.text, window, cx);
+                input.focus(window, cx);
+            });
+        }
+        cx.notify();
+    }
+
+    /// Adds an empty value at the end of list field `field`.
+    fn add_list_value(&mut self, field: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let field = self.editor.as_mut().and_then(|e| e.custom.get_mut(field));
+        if let Some(CustomFieldEditor {
+            kind,
+            value: CustomValue::List(inputs),
+            ..
+        }) = field
+        {
+            let input = list_value_input(*kind, "", window, cx);
+            input.update(cx, |input, cx| input.focus(window, cx));
+            inputs.push(input);
+            cx.notify();
+        }
+    }
+
+    fn remove_list_value(&mut self, field: usize, value: usize, cx: &mut Context<Self>) {
+        let field = self.editor.as_mut().and_then(|e| e.custom.get_mut(field));
+        if let Some(CustomValue::List(inputs)) = field.map(|f| &mut f.value) {
+            if value < inputs.len() {
+                inputs.remove(value);
+                cx.notify();
+            }
+        }
+    }
+
     // ── Rendering ──────────────────────────────────────────────────────
+
+    /// Preview of a pasted list: the field's name and its values, in order.
+    fn render_list_import(&self, import: &ListImport, cx: &mut Context<Self>) -> AnyElement {
+        let p = *Palette::get(cx);
+        let selected = import.entries.iter().filter(|(_, on)| *on).count();
+        let hidden = import.concealed && !import.revealed;
+        let mut number = 0;
+        let rows: Vec<AnyElement> = import
+            .entries
+            .iter()
+            .enumerate()
+            .map(|(ix, (entry, on))| {
+                // Lines that look like headings stay readable, so it is clear
+                // why they are not selected.
+                let value = if hidden && (entry.likely || *on) {
+                    widgets::masked(&entry.value)
+                } else {
+                    entry.value.clone().into()
+                };
+                let text: SharedString = match &entry.label {
+                    Some(label) => format!("{label}: {value}").into(),
+                    // Numbered as it will be in the field.
+                    None if *on => {
+                        number += 1;
+                        format!("{number}.  {value}").into()
+                    }
+                    None => value,
+                };
+                Checkbox::new(("list-entry", ix))
+                    .checked(*on)
+                    .label(text)
+                    .on_click(cx.listener(move |this, next: &bool, _, cx| {
+                        let next = *next;
+                        this.update_list_import(cx, |import| {
+                            if let Some((_, on)) = import.entries.get_mut(ix) {
+                                *on = next;
+                            }
+                        });
+                    }))
+                    .into_any_element()
+            })
+            .collect();
+
+        v_flex()
+            .gap_3()
+            .p_3()
+            .rounded(px(6.))
+            .border_1()
+            .border_color(p.border)
+            .bg(p.field)
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_sm()
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(tr_args(
+                                "Pasted list: %1 of %2 values selected",
+                                &[&selected.to_string(), &import.entries.len().to_string()],
+                            )),
+                    )
+                    .when(import.concealed, |el| {
+                        el.child(
+                            widgets::row_icon_button(
+                                "list-reveal",
+                                if import.revealed { "eye_off" } else { "eye" },
+                                if import.revealed {
+                                    tr("Hide")
+                                } else {
+                                    tr("Reveal")
+                                },
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.update_list_import(cx, |i| i.revealed = !i.revealed)
+                            })),
+                        )
+                    }),
+            )
+            .child(
+                v_flex()
+                    .gap_1()
+                    .child(widgets::field_label(tr("Field name"), cx))
+                    .child(Input::new(&import.name)),
+            )
+            .child(
+                v_flex()
+                    .id("list-entries")
+                    .gap_2()
+                    .max_h(px(260.))
+                    .overflow_y_scroll()
+                    .children(rows),
+            )
+            .child(
+                Checkbox::new("list-concealed")
+                    .checked(import.concealed)
+                    .label(tr("Hide values"))
+                    .on_click(cx.listener(|this, next: &bool, _, cx| {
+                        let next = *next;
+                        this.update_list_import(cx, |i| i.concealed = next)
+                    })),
+            )
+            .child(
+                h_flex()
+                    .flex_wrap()
+                    .justify_end()
+                    .gap_2()
+                    .child(
+                        widgets::secondary_button("list-cancel", tr("Cancel")).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                if let Some(editor) = &mut this.editor {
+                                    editor.list_import = None;
+                                }
+                                cx.notify();
+                            }),
+                        ),
+                    )
+                    .when(import.source.is_some(), |el| {
+                        el.child(
+                            widgets::secondary_button("list-as-one", tr("Paste as One Value"))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.paste_list_as_one(window, cx)
+                                })),
+                        )
+                    })
+                    .child(
+                        widgets::primary_button(
+                            "list-confirm",
+                            tr_args("Add %1 Values", &[&selected.to_string()]),
+                        )
+                        .disabled(selected == 0)
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.confirm_list_import(window, cx)),
+                        ),
+                    ),
+            )
+            .into_any_element()
+    }
 
     fn card(title: SharedString, cx: &App) -> gpui_kit::Div {
         widgets::section_card(title, cx)
@@ -768,6 +1446,14 @@ impl ItemDetail {
         if field == Field::TotpSecret {
             return item.has_totp.then(|| self.render_totp_row(cx));
         }
+        // A login with several websites or a non-default rule lists them all.
+        if field == Field::Website && item.category == Category::Login {
+            let websites = item.websites();
+            let plain = websites.len() == 1 && websites[0].autofill == AutofillMode::Anywhere;
+            if !websites.is_empty() && !plain {
+                return Some(self.render_websites(tr(spec.label), &websites, cx));
+            }
+        }
         let value = fields::get(item, field);
         if value.is_empty() {
             return None;
@@ -784,77 +1470,117 @@ impl ItemDetail {
         // Scored on save (1-49 = weak); see `VaultService::upsert_item`.
         let weak = field == Field::Password && (1..50).contains(&item.password_strength_score);
 
-        Some(
-            h_flex()
-                .gap_2()
-                .items_start()
-                .child(
-                    v_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .gap_0p5()
-                        .child(
-                            h_flex()
-                                .gap(metrics::SPACE_SM)
-                                .items_center()
-                                .child(widgets::field_label(tr(spec.label), cx))
-                                .when(weak, |el| {
-                                    el.child(widgets::tag(tr("Weak"), p.warning, p.warning_bg))
-                                }),
-                        )
-                        .child(
-                            div()
-                                .text_sm()
-                                .overflow_hidden()
-                                .when(spec.mono, |el| el.font_family(widgets::mono_font(cx)))
-                                .when(is_url, |el| el.text_color(p.info))
-                                .child(shown),
-                        ),
+        let actions = h_flex()
+            .flex_none()
+            .gap_2()
+            .when(spec.concealed, |el| {
+                el.child(
+                    widgets::icon_button(
+                        SharedString::from(format!("reveal-{row_id}")),
+                        if revealed { "eye_off" } else { "eye" },
+                        if revealed { tr("Hide") } else { tr("Reveal") },
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if !this.revealed.remove(&field) {
+                            this.revealed.insert(field);
+                            this.schedule_hide(Some(field), None, cx);
+                        }
+                        cx.notify();
+                    })),
                 )
-                .when(spec.concealed, |el| {
-                    el.child(
-                        widgets::row_icon_button(
-                            SharedString::from(format!("reveal-{row_id}")),
-                            if revealed { "eye_off" } else { "eye" },
-                            if revealed { tr("Hide") } else { tr("Reveal") },
-                        )
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if !this.revealed.remove(&field) {
-                                this.revealed.insert(field);
-                                this.schedule_hide(Some(field), None, cx);
-                            }
-                            cx.notify();
-                        })),
+            })
+            .when(is_url, |el| {
+                let url = value.clone();
+                el.child(
+                    widgets::icon_button(
+                        SharedString::from(format!("open-{row_id}")),
+                        "external_link",
+                        tr("Open Website"),
                     )
-                })
-                .when(is_url, |el| {
-                    let url = value.clone();
-                    el.child(
-                        widgets::row_icon_button(
-                            SharedString::from(format!("open-{row_id}")),
-                            "external_link",
-                            tr("Open Website"),
-                        )
-                        .on_click(move |_, _, cx| cx.open_url(&url)),
+                    .on_click(move |_, _, cx| cx.open_url(&url)),
+                )
+            })
+            .map(|el| {
+                let sensitive = spec.concealed;
+                el.child(self.copy_button(
+                    format!("copy-{row_id}"),
+                    tr("Copy"),
+                    value.clone(),
+                    sensitive,
+                    cx,
+                ))
+            });
+        let label = h_flex()
+            .gap(metrics::SPACE_SM)
+            .items_center()
+            .child(widgets::field_label(tr(spec.label), cx))
+            .when(weak, |el| {
+                el.child(widgets::tag(tr("Weak"), p.warning, p.warning_bg))
+            });
+        let value = div()
+            .text_sm()
+            .overflow_hidden()
+            .when(spec.mono, |el| el.font_family(widgets::mono_font(cx)))
+            .when(is_url, |el| el.text_color(p.info))
+            .child(shown);
+        Some(widgets::value_row(label, actions, value).into_any_element())
+    }
+
+    /// Every website of a login, each with its own Open and Copy buttons and
+    /// its autofill rule when it is not the default one.
+    fn render_websites(
+        &self,
+        label: SharedString,
+        websites: &[Website],
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let p = *Palette::get(cx);
+        let rows: Vec<AnyElement> = websites
+            .iter()
+            .enumerate()
+            .map(|(ix, website)| {
+                let url = website.url.clone();
+                let openable = url.starts_with("https://") || url.starts_with("http://");
+                let rule = (website.autofill != AutofillMode::Anywhere)
+                    .then(|| autofill_label(website.autofill));
+                h_flex()
+                    .gap_2()
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .overflow_hidden()
+                                    .when(openable, |el| el.text_color(p.info))
+                                    .child(url.clone()),
+                            )
+                            .when_some(rule, |el, rule| {
+                                el.child(div().text_xs().text_color(p.muted_foreground).child(rule))
+                            }),
                     )
-                })
-                .when(!spec.read_only || spec.mono, |el| {
-                    let sensitive = spec.concealed;
-                    el.child(
-                        widgets::row_icon_button(
-                            SharedString::from(format!("copy-{row_id}")),
-                            "copy",
-                            tr("Copy"),
+                    .when(openable, |el| {
+                        let url = url.clone();
+                        el.child(
+                            widgets::icon_button(
+                                SharedString::from(format!("open-site-{ix}")),
+                                "external_link",
+                                tr("Open Website"),
+                            )
+                            .on_click(move |_, _, cx| cx.open_url(&url)),
                         )
-                        .on_click(cx.listener(
-                            move |this, _, window, cx| {
-                                this.copy(value.clone(), sensitive, window, cx)
-                            },
-                        )),
-                    )
-                })
-                .into_any_element(),
+                    })
+                    .child(self.copy_button(format!("copy-site-{ix}"), tr("Copy"), url, false, cx))
+                    .into_any_element()
+            })
+            .collect();
+        widgets::value_row(
+            widgets::field_label(label, cx),
+            div(),
+            v_flex().gap_1().children(rows),
         )
+        .into_any_element()
     }
 
     fn render_totp_row(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -893,12 +1619,13 @@ impl ItemDetail {
                                     .text_color(bar_color)
                                     .child(format!("{remaining}s")),
                             )
-                            .child(
-                                widgets::row_icon_button("copy-totp", "copy", tr("Copy 2FA Code"))
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.copy(code.clone(), true, window, cx)
-                                    })),
-                            ),
+                            .child(self.copy_button(
+                                "copy-totp",
+                                tr("Copy 2FA Code"),
+                                code.clone(),
+                                true,
+                                cx,
+                            )),
                     ),
             )
             .child(
@@ -1093,6 +1820,9 @@ impl ItemDetail {
                         .children(interleave_dividers(rows, p.border)),
                 )
             })
+            .when(item.has_passkey(), |el| {
+                el.child(self.render_passkeys(item, cx))
+            })
             .when(!custom_rows.is_empty(), |el| {
                 el.child(
                     Self::card(tr("Custom Fields"), cx)
@@ -1118,23 +1848,168 @@ impl ItemDetail {
                                     .child(notes_text.clone())
                             }))
                             .when(!notes_empty, |el| {
-                                el.child(
-                                    widgets::row_icon_button(
-                                        "copy-notes",
-                                        "copy",
-                                        tr("Copy Notes"),
-                                    )
-                                    .on_click(cx.listener(
-                                        move |this, _, window, cx| {
-                                            this.copy(notes_text.clone(), false, window, cx)
-                                        },
-                                    )),
-                                )
+                                el.child(self.copy_button(
+                                    "copy-notes",
+                                    tr("Copy Notes"),
+                                    notes_text,
+                                    false,
+                                    cx,
+                                ))
                             }),
                     ),
                 )
             })
             .child(self.render_attachments(item.trashed, cx))
+            .into_any_element()
+    }
+
+    /// The passkeys of a login: where each signs in and when it was used, with
+    /// the technical values behind a toggle.
+    fn render_passkeys(&self, item: &VaultItem, cx: &mut Context<Self>) -> AnyElement {
+        let p = *Palette::get(cx);
+        let rows: Vec<AnyElement> = item
+            .passkeys
+            .iter()
+            .enumerate()
+            .map(|(i, pk)| {
+                let cid = pk.credential_id.clone();
+                let open = self.open_passkeys.contains(&cid);
+                let confirming = self.confirm_remove_passkey.as_deref() == Some(cid.as_str());
+                // The account name the site gave, when it is not the login's own.
+                let account = (!pk.user_name.is_empty()
+                    && !pk.user_name.eq_ignore_ascii_case(&item.username))
+                .then(|| pk.user_name.clone());
+                let used = if pk.last_used_at > 0 {
+                    tr_args(
+                        "Last used %1",
+                        &[&widgets::format_timestamp(pk.last_used_at)],
+                    )
+                } else {
+                    tr("Not used yet")
+                };
+                let created = tr_args("Created %1", &[&widgets::format_timestamp(pk.created_at)]);
+                let toggle = {
+                    let cid = cid.clone();
+                    widgets::link_button(
+                        SharedString::from(format!("passkey-details-{i}")),
+                        if open {
+                            tr("Hide Details")
+                        } else {
+                            tr("Show Details")
+                        },
+                    )
+                    .on_click(
+                        cx.listener(move |this, _, _, cx| this.toggle_passkey_details(&cid, cx)),
+                    )
+                };
+                let remove = {
+                    let cid = cid.clone();
+                    let id = SharedString::from(format!("passkey-remove-{i}"));
+                    if confirming {
+                        widgets::danger_button(id, tr("Confirm Remove"))
+                    } else {
+                        widgets::icon_button(id, "trash", tr("Remove Passkey"))
+                    }
+                    .on_click(cx.listener(move |this, _, _, cx| this.remove_passkey(&cid, cx)))
+                };
+                v_flex()
+                    .gap_2()
+                    .child(
+                        h_flex()
+                            .gap_3()
+                            .items_start()
+                            .child(widgets::icon(
+                                fields::category_icon(Category::Passkey),
+                                px(18.),
+                                p.success,
+                            ))
+                            .child(
+                                v_flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .gap_0p5()
+                                    .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(
+                                        match &account {
+                                            Some(name) => format!("{} ({name})", pk.rp_id),
+                                            None => pk.rp_id.clone(),
+                                        },
+                                    ))
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(p.muted_foreground)
+                                            .child(format!("{created}. {used}.")),
+                                    )
+                                    // Its own row, so the link keeps to the left.
+                                    .child(h_flex().child(toggle)),
+                            )
+                            .when(!item.trashed, |el| el.child(remove)),
+                    )
+                    .when(confirming, |el| {
+                        el.child(widgets::banner(
+                            Tone::Warning,
+                            tr("The website still lists this passkey. Remove it there too."),
+                            cx,
+                        ))
+                    })
+                    .when(open, |el| {
+                        el.child(
+                            v_flex()
+                                .gap_2()
+                                .pl(px(30.))
+                                .child(widgets::value_row(
+                                    widgets::field_label(tr("Credential ID"), cx),
+                                    self.copy_button(
+                                        format!("copy-passkey-id-{i}"),
+                                        tr("Copy Credential ID"),
+                                        pk.credential_id.clone(),
+                                        false,
+                                        cx,
+                                    ),
+                                    div()
+                                        .text_sm()
+                                        .font_family(widgets::mono_font(cx))
+                                        .whitespace_normal()
+                                        .child(pk.credential_id.clone()),
+                                ))
+                                .when(!pk.user_handle.is_empty(), |el| {
+                                    el.child(passkey_detail(
+                                        "User Handle",
+                                        pk.user_handle.clone(),
+                                        true,
+                                        cx,
+                                    ))
+                                })
+                                .when(!pk.user_display_name.is_empty(), |el| {
+                                    el.child(passkey_detail(
+                                        "Display Name",
+                                        pk.user_display_name.clone(),
+                                        false,
+                                        cx,
+                                    ))
+                                })
+                                .child(passkey_detail(
+                                    "Algorithm",
+                                    fields::format_passkey_algorithm(pk.algorithm),
+                                    false,
+                                    cx,
+                                ))
+                                // Kept at 0 by passkeys created now; only older ones count.
+                                .when(pk.sign_count > 0, |el| {
+                                    el.child(passkey_detail(
+                                        "Sign Count",
+                                        pk.sign_count.to_string(),
+                                        true,
+                                        cx,
+                                    ))
+                                }),
+                        )
+                    })
+                    .into_any_element()
+            })
+            .collect();
+        Self::card(tr("Passkeys"), cx)
+            .children(interleave_dividers(rows, p.border))
             .into_any_element()
     }
 
@@ -1211,6 +2086,57 @@ impl ItemDetail {
         card.into_any_element()
     }
 
+    /// The numbered values of a list field, each with its own copy button.
+    fn render_list_values(&self, f: &CustomField, cx: &mut Context<Self>) -> gpui_kit::Div {
+        let p = *Palette::get(cx);
+        let concealed = f.kind == FieldKind::Concealed;
+        let hidden = concealed && !self.revealed_custom.contains(&f.id);
+        let rows: Vec<AnyElement> = f
+            .values()
+            .into_iter()
+            .enumerate()
+            .map(|(ix, value)| {
+                let shown = if hidden {
+                    widgets::masked(value)
+                } else {
+                    value.to_string().into()
+                };
+                let number = (ix + 1).to_string();
+                h_flex()
+                    .gap_2()
+                    .child(Self::list_number(ix, p.muted_foreground))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .when(concealed, |el| el.font_family(widgets::mono_font(cx)))
+                            .child(shown),
+                    )
+                    .child(self.copy_button(
+                        format!("copy-cf-{}-{number}", f.id),
+                        tr_args("Copy Value %1", &[&number]),
+                        value.to_string(),
+                        concealed,
+                        cx,
+                    ))
+                    .into_any_element()
+            })
+            .collect();
+        v_flex().gap_0p5().children(rows)
+    }
+
+    /// The position of a value in its list; right-aligned so digits line up.
+    fn list_number(ix: usize, color: Hsla) -> gpui_kit::Div {
+        div()
+            .flex_none()
+            .w(px(24.))
+            .text_sm()
+            .text_right()
+            .text_color(color)
+            .child(format!("{}.", ix + 1))
+    }
+
     fn render_custom_row(&self, f: &CustomField, cx: &mut Context<Self>) -> AnyElement {
         let concealed = f.kind == FieldKind::Concealed;
         let revealed = self.revealed_custom.contains(&f.id);
@@ -1226,25 +2152,13 @@ impl ItemDetail {
             _ => f.value.clone().into(),
         };
         let (id, value) = (f.id.clone(), f.value.clone());
-        h_flex()
+        let actions = h_flex()
+            .flex_none()
             .gap_2()
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .gap_0p5()
-                    .child(widgets::field_label(f.label.clone(), cx))
-                    .child(
-                        div()
-                            .text_sm()
-                            .when(concealed, |el| el.font_family(widgets::mono_font(cx)))
-                            .child(shown),
-                    ),
-            )
             .when(concealed, |el| {
                 let id = id.clone();
                 el.child(
-                    widgets::row_icon_button(
+                    widgets::icon_button(
                         SharedString::from(format!("reveal-cf-{id}")),
                         if revealed { "eye_off" } else { "eye" },
                         if revealed { tr("Hide") } else { tr("Reveal") },
@@ -1258,15 +2172,130 @@ impl ItemDetail {
                     })),
                 )
             })
-            .child(
-                widgets::row_icon_button(
-                    SharedString::from(format!("copy-cf-{id}")),
-                    "copy",
-                    tr("Copy"),
+            .child(self.copy_button(
+                format!("copy-cf-{id}"),
+                if f.is_list {
+                    tr("Copy All")
+                } else {
+                    tr("Copy")
+                },
+                value,
+                concealed,
+                cx,
+            ));
+        let label = widgets::field_label(f.label.clone(), cx);
+        let value = div().text_sm().overflow_hidden().map(|el| {
+            if f.is_list {
+                el.child(self.render_list_values(f, cx))
+            } else {
+                el.when(concealed, |el| el.font_family(widgets::mono_font(cx)))
+                    .child(shown)
+            }
+        });
+        widgets::value_row(label, actions, value).into_any_element()
+    }
+
+    /// Button that picks the autofill rule of a website in the editor.
+    fn autofill_button(
+        &self,
+        site: Option<usize>,
+        mode: AutofillMode,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let id = match site {
+            None => SharedString::from("autofill-site"),
+            Some(ix) => SharedString::from(format!("autofill-site-{ix}")),
+        };
+        let detail = cx.entity().downgrade();
+        Button::new(id)
+            .outline()
+            .w(px(136.))
+            .label(autofill_short(mode))
+            .dropdown_caret(true)
+            .tooltip(tr("Autofill"))
+            .dropdown_menu(move |mut menu, _, _| {
+                menu = menu.min_w(px(280.)).check_side(Side::Right);
+                for option in AutofillMode::ALL {
+                    let detail = detail.clone();
+                    menu = menu.item(
+                        widgets::menu_item(autofill_label(option))
+                            .checked(option == mode)
+                            .on_click(move |_, _, cx| {
+                                let _ = detail
+                                    .update(cx, |this, cx| this.set_autofill(site, option, cx));
+                            }),
+                    );
+                }
+                menu
+            })
+            .into_any_element()
+    }
+
+    /// The websites of a login in the editor: each address with its autofill
+    /// rule, explained for that very site.
+    fn render_website_inputs(
+        &self,
+        editor: &Editor,
+        primary: &Entity<InputState>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let p = *Palette::get(cx);
+        let sites: Vec<(Option<usize>, Entity<InputState>, AutofillMode)> =
+            std::iter::once((None, primary.clone(), editor.website_autofill))
+                .chain(
+                    editor
+                        .additional_websites
+                        .iter()
+                        .enumerate()
+                        .map(|(ix, w)| (Some(ix), w.url.clone(), w.autofill)),
                 )
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.copy(value.clone(), concealed, window, cx)
-                })),
+                .collect();
+        let rows: Vec<AnyElement> = sites
+            .into_iter()
+            .map(|(site, input, mode)| {
+                let caption = autofill_caption(mode, &input.read(cx).value());
+                v_flex()
+                    .gap_1()
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .child(div().flex_1().min_w_0().child(Input::new(&input)))
+                            .child(self.autofill_button(site, mode, cx))
+                            .child(
+                                widgets::icon_button(
+                                    SharedString::from(match site {
+                                        None => "remove-site".to_string(),
+                                        Some(ix) => format!("remove-site-{ix}"),
+                                    }),
+                                    "minus",
+                                    tr("Remove Website"),
+                                )
+                                .on_click(cx.listener(
+                                    move |this, _, window, cx| {
+                                        this.remove_website(site, window, cx)
+                                    },
+                                )),
+                            ),
+                    )
+                    .when_some(caption, |el, caption| {
+                        el.child(
+                            div()
+                                .text_xs()
+                                .text_color(p.muted_foreground)
+                                .child(caption),
+                        )
+                    })
+                    .into_any_element()
+            })
+            .collect();
+        v_flex()
+            .gap_3()
+            .children(rows)
+            .child(
+                h_flex().child(
+                    widgets::toolbar_icon_button("add-website", "plus", tr("Add Another Website"))
+                        .on_click(cx.listener(|this, _, window, cx| this.add_website(window, cx))),
+                ),
             )
             .into_any_element()
     }
@@ -1375,6 +2404,10 @@ impl ItemDetail {
                 .iter()
                 .enumerate()
                 .map(|(ix, (spec, input))| {
+                    if spec.field == Field::Website && editor.category == Category::Login {
+                        return labeled(tr(spec.label), self.render_website_inputs(editor, input, cx))
+                            .into_any_element();
+                    }
                     let generate = spec.field == Field::Password;
                 let scan = spec.field == Field::TotpSecret;
                     labeled(
@@ -1418,14 +2451,81 @@ impl ItemDetail {
             .iter()
             .enumerate()
             .map(|(i, f)| {
+                // Pasting a list into any value offers to split it.
+                let value_input = |input: &Entity<InputState>, cx: &mut Context<Self>| {
+                    let view = cx.entity().downgrade();
+                    let (field_id, target) = (f.id.clone(), input.clone());
+                    Input::new(input)
+                        .when(f.kind == FieldKind::Concealed, |el| el.mask_toggle())
+                        .on_paste(move |clipboard, window, cx| {
+                            let Some(text) = clipboard.text() else {
+                                return false;
+                            };
+                            view.update(cx, |this, cx| {
+                                this.offer_list_import(&field_id, &target, &text, window, cx)
+                            })
+                            .unwrap_or(false)
+                        })
+                };
                 h_flex()
                     .gap_2()
+                    .items_start()
                     .child(div().w(px(160.)).child(Input::new(&f.label)))
                     .child(
                         div().flex_1().min_w_0().child(match &f.value {
-                            CustomValue::Text(input) => Input::new(input)
-                                .when(f.kind == FieldKind::Concealed, |el| el.mask_toggle())
-                                .into_any_element(),
+                            CustomValue::Text(input) => value_input(input, cx).into_any_element(),
+                            CustomValue::List(inputs) => {
+                                let rows: Vec<AnyElement> = inputs
+                                    .iter()
+                                    .enumerate()
+                                    .map(|(n, input)| {
+                                        h_flex()
+                                            .gap_2()
+                                            .child(Self::list_number(n, p.muted_foreground))
+                                            .child(
+                                                div()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .child(value_input(input, cx)),
+                                            )
+                                            .child(
+                                                widgets::icon_button(
+                                                    SharedString::from(format!(
+                                                        "remove-value-{i}-{n}"
+                                                    )),
+                                                    "minus",
+                                                    tr_args(
+                                                        "Remove Value %1",
+                                                        &[&(n + 1).to_string()],
+                                                    ),
+                                                )
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.remove_list_value(i, n, cx)
+                                                })),
+                                            )
+                                            .into_any_element()
+                                    })
+                                    .collect();
+                                v_flex()
+                                    .gap_2()
+                                    .children(rows)
+                                    .child(
+                                        // Lined up with the inputs, past the numbers.
+                                        h_flex().pl(px(32.)).child(
+                                            widgets::toolbar_icon_button(
+                                                ("add-value", i),
+                                                "plus",
+                                                tr("Add Value"),
+                                            )
+                                            .on_click(
+                                                cx.listener(move |this, _, window, cx| {
+                                                    this.add_list_value(i, window, cx)
+                                                }),
+                                            ),
+                                        ),
+                                    )
+                                    .into_any_element()
+                            }
                             CustomValue::Date(picker) => DatePicker::new(picker)
                                 .placeholder(tr("Pick a date"))
                                 .cleanable(true)
@@ -1453,20 +2553,27 @@ impl ItemDetail {
                         }),
                     )
                     .child(
-                        widgets::icon_button(("remove-cf", i), "trash", tr("Delete")).on_click(
-                            cx.listener(move |this, _, _, cx| {
-                                if let Some(editor) = &mut this.editor {
-                                    if i < editor.custom.len() {
-                                        editor.custom.remove(i);
+                        // Centred on the first input, also next to a taller list.
+                        h_flex().h(px(32.)).child(
+                            widgets::icon_button(("remove-cf", i), "trash", tr("Delete")).on_click(
+                                cx.listener(move |this, _, _, cx| {
+                                    if let Some(editor) = &mut this.editor {
+                                        if i < editor.custom.len() {
+                                            editor.custom.remove(i);
+                                        }
                                     }
-                                }
-                                cx.notify();
-                            }),
+                                    cx.notify();
+                                }),
+                            ),
                         ),
                     )
                     .into_any_element()
             })
             .collect();
+        let list_import = editor
+            .list_import
+            .as_ref()
+            .map(|import| self.render_list_import(import, cx));
 
         v_flex()
             .gap_4()
@@ -1493,8 +2600,10 @@ impl ItemDetail {
                         )
                     })
                     .children(custom_inputs)
+                    .children(list_import)
                     .child(
                         h_flex()
+                            .flex_wrap()
                             .gap_2()
                             .child(
                                 widgets::toolbar_icon_button(
@@ -1543,6 +2652,19 @@ impl ItemDetail {
                                         this.add_custom_field(FieldKind::Date, window, cx)
                                     },
                                 )),
+                            )
+                            .child(
+                                widgets::toolbar_icon_button(
+                                    "paste-list",
+                                    "copy",
+                                    tr("Paste List"),
+                                )
+                                .tooltip(tr(
+                                    "Create one field holding the copied list, e.g. recovery codes",
+                                ))
+                                .on_click(
+                                    cx.listener(|this, _, window, cx| this.paste_list(window, cx)),
+                                ),
                             ),
                     ),
             )
@@ -1600,6 +2722,20 @@ fn interleave_dividers(rows: Vec<AnyElement>, border: Hsla) -> Vec<AnyElement> {
 }
 
 /// Human-readable file size (B, KB, MB, GB).
+/// One technical value of a passkey; `code` sets it in the monospace face.
+fn passkey_detail(label: &str, value: String, code: bool, cx: &App) -> gpui_kit::Div {
+    v_flex()
+        .gap_0p5()
+        .child(widgets::field_label(tr(label), cx))
+        .child(
+            div()
+                .text_sm()
+                .when(code, |el| el.font_family(widgets::mono_font(cx)))
+                .whitespace_normal()
+                .child(value),
+        )
+}
+
 fn format_size(bytes: u64) -> String {
     const UNITS: [&str; 4] = ["B", "KB", "MB", "GB"];
     let mut size = bytes as f64;
@@ -1620,6 +2756,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn selected_values_keep_order_and_set_labelled_pairs_apart() {
+        let entries: Vec<_> = parse_field_list("My codes\n1. a1b2-c3d4\nPIN: 4821\n2. e5f6-g7h8")
+            .into_iter()
+            .map(|e| {
+                let on = e.likely;
+                (e, on)
+            })
+            .collect();
+        let (values, labelled) = selected_values(&entries);
+        assert_eq!(values, ["a1b2-c3d4", "e5f6-g7h8"]);
+        assert_eq!(labelled, [("PIN".to_string(), "4821".to_string())]);
+        assert_eq!(single_line("a1\r\n\n b2 \n"), "a1 b2");
+    }
+
+    #[test]
     fn custom_flag_and_date_values_parse() {
         for yes in ["true", "1", "yes", "On", " TRUE "] {
             assert!(flag_value(yes), "{yes}");
@@ -1631,5 +2782,361 @@ mod tests {
         assert_eq!(date.strftime("%Y-%m-%d").to_string(), "2026-12-16");
         assert!(parse_field_date("16/12/2026").is_none());
         assert!(parse_field_date("2026-02-30").is_none());
+    }
+
+    const CODES: &str = "GitHub recovery codes\n1. a1b2-c3d4\n2. e5f6-g7h8\n3. i9j0-k1l2\n";
+
+    /// Runs `f` on an inspector in a headless window, over an unlocked vault
+    /// in a temporary directory.
+    fn with_detail(
+        cx: &mut gpui_kit::TestAppContext,
+        f: impl FnOnce(&Entity<ItemDetail>, &mut Window, &mut App),
+    ) {
+        use gpui_kit::base::Root;
+
+        let dir = std::env::temp_dir().join(format!("svm-desktop-{}", new_custom_field_id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let core = crate::core::Core::open_at(&dir);
+        core.create_initial_vault("Test", "correct horse battery", "recovery-key")
+            .expect("vault");
+        let state = cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::theme::init(false, cx);
+            AppState::for_test(core, cx)
+        });
+        let mut detail = None;
+        let window = cx.open_window(gpui_kit::size(px(1000.), px(2000.)), |window, cx| {
+            let view = cx.new(|cx| ItemDetail::new(state, window, cx));
+            detail = Some(view.clone());
+            Root::new(view, window, cx)
+        });
+        let detail = detail.expect("inspector");
+        cx.update_window(window.into(), |_, window, cx| {
+            detail.update(cx, |this, cx| this.create(Category::Login, window, cx));
+            f(&detail, window, cx);
+        })
+        .expect("window");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn custom_fields(detail: &Entity<ItemDetail>, cx: &App) -> Vec<(String, String, FieldKind)> {
+        let item = detail.read(cx).collect(cx).expect("editor");
+        item.custom_fields
+            .into_iter()
+            .map(|f| (f.label, f.value, f.kind))
+            .collect()
+    }
+
+    /// Copies `text` and pastes it into the value of the last custom field.
+    fn paste_into_last(detail: &Entity<ItemDetail>, text: &str, window: &mut Window, cx: &mut App) {
+        use gpui_kit::test::TestWindowExt as _;
+
+        cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(text.into()));
+        detail.update(cx, |this, cx| {
+            let field = this.editor.as_ref().and_then(|e| e.custom.last());
+            let input = match field.map(|f| &f.value) {
+                Some(CustomValue::Text(input)) => input,
+                Some(CustomValue::List(inputs)) => inputs.last().expect("a value"),
+                _ => panic!("no text input"),
+            };
+            input.update(cx, |input, cx| input.focus(window, cx));
+        });
+        window.render_frame(cx);
+        window.press("secondary-v", cx);
+        window.render_frame(cx);
+    }
+
+    #[gpui_kit::test]
+    fn paste_list_button_creates_and_saves_one_list_field(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::test::TestWindowExt as _;
+
+        with_detail(cx, |detail, window, cx| {
+            cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(CODES.into()));
+            window.render_frame(cx);
+            window.click("paste-list", cx);
+            window.render_frame(cx);
+            assert!(custom_fields(detail, cx).is_empty(), "only a preview yet");
+
+            // Saving is held back until the preview is resolved.
+            detail.update(cx, |this, cx| this.save(window, cx));
+            assert!(detail.read(cx).is_editing());
+
+            // The heading is not selected; leave out the last code as well.
+            window.click(("list-entry", 3usize), cx);
+            window.click("list-confirm", cx);
+            let expected = vec![(
+                tr("Recovery code").to_string(),
+                "a1b2-c3d4\ne5f6-g7h8".to_string(),
+                FieldKind::Concealed,
+            )];
+            assert_eq!(custom_fields(detail, cx), expected);
+
+            detail.update(cx, |this, cx| this.save(window, cx));
+            assert!(!detail.read(cx).is_editing());
+            let saved = detail.read(cx).item.clone().expect("saved item");
+            let [field] = saved.custom_fields.as_slice() else {
+                panic!("one field expected");
+            };
+            assert!(field.is_list);
+            assert_eq!(field.values(), ["a1b2-c3d4", "e5f6-g7h8"]);
+
+            // Every value is copied on its own; the field copies them all.
+            let text = |cx: &App| cx.read_from_clipboard().and_then(|c| c.text());
+            window.render_frame(cx);
+            window.click(SharedString::from(format!("copy-cf-{}-2", field.id)), cx);
+            assert_eq!(text(cx).as_deref(), Some("e5f6-g7h8"));
+            window.click(SharedString::from(format!("copy-cf-{}", field.id)), cx);
+            assert_eq!(text(cx).as_deref(), Some("a1b2-c3d4\ne5f6-g7h8"));
+
+            // A used code is removed, a new one added; the rest renumber.
+            detail.update(cx, |this, cx| this.edit(window, cx));
+            window.render_frame(cx);
+            window.click("remove-value-0-0", cx);
+            window.click(("add-value", 0usize), cx);
+            window.input("new1-new2", cx);
+            let fields = custom_fields(detail, cx);
+            assert_eq!(fields[0].1, "e5f6-g7h8\nnew1-new2");
+        });
+    }
+
+    #[gpui_kit::test]
+    fn pasting_a_list_into_a_value_offers_to_split_it(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::test::TestWindowExt as _;
+
+        with_detail(cx, |detail, window, cx| {
+            let pending = |cx: &App| {
+                let editor = detail.read(cx).editor.as_ref();
+                editor.is_some_and(|e| e.list_import.is_some())
+            };
+            detail.update(cx, |this, cx| {
+                this.add_custom_field(FieldKind::Concealed, window, cx)
+            });
+
+            // A single value is pasted as usual.
+            paste_into_last(detail, "x9y8-z7w6", window, cx);
+            assert!(!pending(cx));
+            assert_eq!(custom_fields(detail, cx)[0].1, "x9y8-z7w6");
+
+            // A list is held back, and can still be pasted as one value.
+            detail.update(cx, |this, cx| {
+                this.add_custom_field(FieldKind::Text, window, cx)
+            });
+            paste_into_last(detail, "a1b2-c3d4\ne5f6-g7h8", window, cx);
+            assert!(pending(cx));
+            assert_eq!(custom_fields(detail, cx).len(), 1);
+            window.click("list-as-one", cx);
+            assert!(!pending(cx));
+            assert_eq!(custom_fields(detail, cx)[1].1, "a1b2-c3d4 e5f6-g7h8");
+
+            // Splitting fills the field, keeping its label and kind.
+            detail.update(cx, |this, cx| {
+                this.add_custom_field(FieldKind::Text, window, cx);
+                let label = &this.editor.as_ref().expect("editor").custom[2].label;
+                label.update(cx, |input, cx| input.set_value("Code", window, cx));
+            });
+            paste_into_last(detail, CODES, window, cx);
+            window.click("list-confirm", cx);
+            let codes = "a1b2-c3d4\ne5f6-g7h8\ni9j0-k1l2";
+            let fields = custom_fields(detail, cx);
+            assert_eq!(fields.len(), 3);
+            assert_eq!(fields[2], ("Code".into(), codes.into(), FieldKind::Text));
+
+            // Pasting into a list extends that same field.
+            paste_into_last(detail, "m1n2-o3p4\nq5r6-s7t8", window, cx);
+            window.click("list-confirm", cx);
+            let fields = custom_fields(detail, cx);
+            assert_eq!(fields.len(), 3);
+            assert_eq!(fields[2].1, format!("{codes}\nm1n2-o3p4\nq5r6-s7t8"));
+
+            // Locking the vault drops a pending list with the editor.
+            detail.update(cx, |this, cx| {
+                this.add_custom_field(FieldKind::Text, window, cx)
+            });
+            paste_into_last(detail, CODES, window, cx);
+            assert!(pending(cx));
+            detail.update(cx, |this, cx| this.clear(cx));
+            assert!(!pending(cx));
+        });
+    }
+
+    #[gpui_kit::test]
+    fn copy_button_confirms_in_place(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::test::TestWindowExt as _;
+
+        with_detail(cx, |detail, window, cx| {
+            let copied = |cx: &App| {
+                let copied = detail.read(cx).copied.as_ref();
+                copied.map(|(id, _)| id.to_string())
+            };
+            detail.update(cx, |this, cx| {
+                this.editor = None;
+                if let Some(item) = &mut this.item {
+                    item.username = "ada".into();
+                    item.website_url = "https://example.com".into();
+                }
+                cx.notify();
+            });
+            window.render_frame(cx);
+            window.click("copy-Username", cx);
+            assert_eq!(copied(cx).as_deref(), Some("copy-Username"));
+            let text = |cx: &App| cx.read_from_clipboard().and_then(|c| c.text());
+            assert_eq!(text(cx).as_deref(), Some("ada"));
+
+            // Only the last copied row is confirmed.
+            window.click("copy-Website", cx);
+            assert_eq!(copied(cx).as_deref(), Some("copy-Website"));
+            assert_eq!(text(cx).as_deref(), Some("https://example.com"));
+
+            // Copy keeps the right-hand column; Open Website sits before it.
+            let (user, site) = (window.find("copy-Username"), window.find("copy-Website"));
+            assert_eq!(user.bounds().right(), site.bounds().right());
+            let open = window.find("open-Website").bounds();
+            assert!(open.right() < site.bounds().left());
+
+            window.click("open-Website", cx);
+        });
+        assert_eq!(cx.opened_url().as_deref(), Some("https://example.com"));
+    }
+
+    #[gpui_kit::test]
+    fn logins_keep_several_websites_with_their_own_rules(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::test::TestWindowExt as _;
+
+        with_detail(cx, |detail, window, cx| {
+            let website_input = |cx: &App| {
+                let editor = detail.read(cx).editor.as_ref().expect("editor");
+                let (_, input) = editor
+                    .inputs
+                    .iter()
+                    .find(|(spec, _)| spec.field == Field::Website)
+                    .expect("website input");
+                input.clone()
+            };
+            let primary = website_input(cx);
+            primary.update(cx, |input, cx| {
+                input.set_value("https://accounts.google.com", window, cx)
+            });
+            window.render_frame(cx);
+            window.click("add-website", cx);
+            window.input("https://youtube.com", cx);
+            detail.update(cx, |this, cx| {
+                this.set_autofill(None, AutofillMode::ExactHost, cx);
+                this.add_website(window, cx);
+                this.set_autofill(Some(1), AutofillMode::Never, cx);
+            });
+            // Removing a website drops it; the empty third one is dropped on save.
+            detail.update(cx, |this, cx| {
+                this.add_website(window, cx);
+                let sites = &this.editor.as_ref().expect("editor").additional_websites;
+                sites[2].url.update(cx, |input, cx| {
+                    input.set_value("https://old.example", window, cx)
+                });
+            });
+            detail.update(cx, |this, cx| this.remove_website(Some(2), window, cx));
+            detail.update(cx, |this, cx| this.save(window, cx));
+            let item = detail.read(cx).item.clone().expect("saved");
+            assert_eq!(item.website_autofill, AutofillMode::ExactHost);
+            assert_eq!(
+                item.additional_websites,
+                [Website::new("https://youtube.com", AutofillMode::Anywhere)]
+            );
+            assert_eq!(
+                svm_webauthn::fill_website(&item, "m.youtube.com").map(|w| w.url),
+                Some("https://youtube.com".into())
+            );
+            assert!(svm_webauthn::fill_website(&item, "mail.google.com").is_none());
+
+            // The view lists both websites, each with its own buttons.
+            window.render_frame(cx);
+            window.click("copy-site-1", cx);
+            let text = cx.read_from_clipboard().and_then(|c| c.text());
+            assert_eq!(text.as_deref(), Some("https://youtube.com"));
+            assert!(window.try_find("open-site-0").is_some());
+
+            // Removing the primary website promotes the next one.
+            detail.update(cx, |this, cx| this.edit(window, cx));
+            detail.update(cx, |this, cx| this.remove_website(None, window, cx));
+            let item = detail.read(cx).collect(cx).expect("editor");
+            assert_eq!(item.website_url, "https://youtube.com");
+            assert_eq!(item.website_autofill, AutofillMode::Anywhere);
+            assert!(item.additional_websites.is_empty());
+        });
+        assert_eq!(
+            autofill_caption(AutofillMode::Anywhere, "https://accounts.google.com/x")
+                .map(|c| c.to_string()),
+            Some(
+                tr_args(
+                    "This item will fill anywhere on %1, including its subdomains.",
+                    &["google.com"]
+                )
+                .to_string()
+            )
+        );
+        assert!(autofill_caption(AutofillMode::Never, "").is_none());
+    }
+
+    #[gpui_kit::test]
+    fn logins_list_their_passkeys_and_remove_one_on_confirmation(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use gpui_kit::test::TestWindowExt as _;
+        use svm_domain::PasskeyCredential;
+
+        let passkey = |cid: &str, user_name: &str| PasskeyCredential {
+            credential_id: cid.into(),
+            rp_id: "github.com".into(),
+            user_handle: "2eO7iE7BT7GOYnC3Qa9x4g".into(),
+            user_name: user_name.into(),
+            user_display_name: "The Octocat".into(),
+            algorithm: -7,
+            private_key: "pkcs8".into(),
+            backup_eligible: true,
+            created_at: 1_766_102_400_000,
+            ..Default::default()
+        };
+        with_detail(cx, |detail, window, cx| {
+            let core = detail.read(cx).state.read(cx).core.clone();
+            let login = VaultItem {
+                title: "GitHub".into(),
+                username: "octocat".into(),
+                password: "hunter2".into(),
+                website_url: "https://github.com".into(),
+                passkeys: vec![passkey("cid-1", "octocat"), passkey("cid-2", "work")],
+                ..VaultItem::default()
+            };
+            let id = core.upsert_item(&login).expect("save login");
+
+            detail.update(cx, |this, cx| this.show(Some(id.clone()), window, cx));
+            window.render_frame(cx);
+            // The inspector never holds a private key.
+            let shown = detail.read(cx).item.clone().expect("shown");
+            assert!(shown.passkeys.iter().all(|p| p.private_key.is_empty()));
+            assert!(window.try_find("passkey-details-1").is_some());
+            assert!(window.try_find("copy-passkey-id-0").is_none());
+            detail.update(cx, |this, cx| this.toggle_passkey_details("cid-1", cx));
+            window.render_frame(cx);
+            assert!(window.try_find("copy-passkey-id-0").is_some());
+
+            // Editing the login keeps its passkeys and their keys.
+            detail.update(cx, |this, cx| this.edit(window, cx));
+            detail.update(cx, |this, cx| this.save(window, cx));
+            let saved = core.get_item(&id).expect("reload");
+            assert_eq!(saved.passkeys.len(), 2);
+            assert_eq!(saved.password, "hunter2");
+
+            // The first click only asks; the second removes that passkey alone.
+            detail.update(cx, |this, cx| this.remove_passkey("cid-2", cx));
+            assert_eq!(core.get_item(&id).expect("reload").passkeys.len(), 2);
+            window.render_frame(cx);
+            detail.update(cx, |this, cx| this.remove_passkey("cid-2", cx));
+            let saved = core.get_item(&id).expect("reload");
+            let left: Vec<_> = saved
+                .passkeys
+                .iter()
+                .map(|p| p.credential_id.as_str())
+                .collect();
+            assert_eq!(left, ["cid-1"]);
+            assert!(saved.passkeys[0].backup_eligible);
+        });
     }
 }

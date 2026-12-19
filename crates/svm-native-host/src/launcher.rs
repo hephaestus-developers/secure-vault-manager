@@ -13,7 +13,7 @@ use std::time::Duration;
 use std::os::unix::net::UnixStream;
 
 use svm_crypto::{evaluate_password_strength, generate_password};
-use svm_domain::{Category, JsonValue, VaultItem};
+use svm_domain::{Category, DomainError, JsonValue, VaultItem};
 use svm_ipc::IpcEndpoint;
 use svm_storage::VaultStorage;
 use svm_totp::generate_totp;
@@ -215,7 +215,7 @@ pub fn launch_desktop_app() -> bool {
 /// Why a content-script request may not read `item_url`'s secrets, if so.
 /// Mirrors svm-core's check: the popup may read anything; a page must name its
 /// site (`callerDomain`), and a missing one is refused (fail closed).
-fn caller_refusal(payload: &JsonValue, item_url: &str) -> Option<(&'static str, &'static str)> {
+fn caller_refusal(payload: &JsonValue, item: &VaultItem) -> Option<(&'static str, &'static str)> {
     if payload.get_bool_or("fromPopup", false) {
         return None;
     }
@@ -226,9 +226,7 @@ fn caller_refusal(payload: &JsonValue, item_url: &str) -> Option<(&'static str, 
             "Request from a web page has no caller domain",
         ));
     }
-    if !item_url.trim().is_empty()
-        && !svm_webauthn::is_matching_login_domain(item_url, caller_domain)
-    {
+    if !svm_webauthn::site_may_fill(item, caller_domain) {
         return Some((
             "DOMAIN_MISMATCH",
             "Credential does not match the current website domain",
@@ -358,15 +356,17 @@ impl NativeHostRouter {
                     if item.trashed || item.category != Category::Login {
                         continue;
                     }
+                    let mut matched_url = None;
                     let matches_entry = if from_popup && !query.is_empty() {
                         item.title.to_lowercase().contains(&query)
                             || item.username.to_lowercase().contains(&query)
-                            || item.website_url.to_lowercase().contains(&query)
+                            || svm_webauthn::websites_contain(item, &query)
                     } else if domain.is_empty() {
                         false
-                    } else if svm_webauthn::is_matching_login_domain(&item.website_url, &domain) {
+                    } else if let Some(website) = svm_webauthn::fill_website(item, &domain) {
+                        matched_url = Some(website.url);
                         true
-                    } else if item.website_url.trim().is_empty() {
+                    } else if item.websites().is_empty() {
                         let title_low = item.title.to_lowercase();
                         domain.len() >= 4
                             && (title_low == domain || title_low.ends_with(&format!(".{domain}")))
@@ -379,6 +379,9 @@ impl NativeHostRouter {
                         cred.insert("title", JsonValue::String(item.title.clone()));
                         cred.insert("username", JsonValue::String(item.username.clone()));
                         cred.insert("websiteUrl", JsonValue::String(item.website_url.clone()));
+                        if let Some(url) = matched_url {
+                            cred.insert("fillUrl", JsonValue::String(url));
+                        }
                         cred.insert("hasTotp", JsonValue::Bool(!item.totp_secret.is_empty()));
                         if !item.totp_secret.is_empty() {
                             let (code, remaining) = generate_totp(&item.totp_secret, 0);
@@ -419,7 +422,7 @@ impl NativeHostRouter {
                 else {
                     return Self::error_envelope(request_id, "NOT_FOUND", "Credential not found");
                 };
-                if let Some((code, message)) = caller_refusal(&payload, &item.website_url) {
+                if let Some((code, message)) = caller_refusal(&payload, item) {
                     return Self::error_envelope(request_id, code, message);
                 }
                 let mut data = JsonValue::new_object();
@@ -465,8 +468,7 @@ impl NativeHostRouter {
                             !it.trashed
                                 && it.category == Category::Login
                                 && it.username.eq_ignore_ascii_case(username)
-                                && (!url.trim().is_empty()
-                                    && svm_webauthn::is_matching_login_domain(&it.website_url, url))
+                                && (!url.trim().is_empty() && svm_webauthn::same_site(it, url))
                         })
                         .cloned()
                 } else {
@@ -529,7 +531,7 @@ impl NativeHostRouter {
                         .iter()
                         .find(|it| !it.trashed && it.id == item_id);
                     if let Some(it) = found {
-                        if let Some((code, message)) = caller_refusal(&payload, &it.website_url) {
+                        if let Some((code, message)) = caller_refusal(&payload, it) {
                             return Self::error_envelope(request_id, code, message);
                         }
                         it.totp_secret.clone()
@@ -601,69 +603,62 @@ impl NativeHostRouter {
                 let default_origin = format!("https://{rp_id}");
                 let origin = payload.get_str_or("origin", &default_origin);
                 let user_handle_b64 = payload.get_str_or("userHandle", "");
+                let target_item_id = payload.get_str_or("targetItemId", "");
                 let exclude_creds = payload
                     .get("excludeCredentials")
                     .and_then(|v| v.as_array())
                     .map(|a| a.to_vec())
                     .unwrap_or_default();
-                if !exclude_creds.is_empty() {
-                    let exists = self.vault.items().iter().any(|it| {
-                        !it.trashed
-                            && it.category == Category::Passkey
-                            && svm_webauthn::matches_passkey_rp_id(it, rp_id)
-                            && svm_webauthn::passkey_matches_credential_list(it, &exclude_creds)
-                    });
-                    if exists {
-                        return Self::error_envelope(
-                            request_id,
-                            "CREDENTIAL_EXISTS",
-                            "Passkey already registered for this account",
-                        );
-                    }
+                if svm_webauthn::passkey_already_registered(
+                    self.vault.items(),
+                    rp_id,
+                    &exclude_creds,
+                ) {
+                    return Self::error_envelope(
+                        request_id,
+                        "CREDENTIAL_EXISTS",
+                        "Passkey already registered for this account",
+                    );
                 }
 
-                match svm_webauthn::create_passkey_credential(rp_id, challenge, origin, false) {
-                    Ok(reg) => {
-                        let cred_id_b64 = svm_webauthn::encode_base64url(&reg.credential_id);
-                        let att_b64 = svm_webauthn::encode_base64url(&reg.attestation_object);
-                        let client_json_b64 =
-                            svm_webauthn::encode_base64url(reg.client_data_json.as_bytes());
-                        let chosen_vid = payload.get_str_or("vaultId", "");
-                        let default_vid = self.vault.default_vault_id();
-                        let target_vid = if !chosen_vid.is_empty() {
-                            chosen_vid
-                        } else {
-                            &default_vid
-                        };
-                        let params = svm_webauthn::PasskeyItemParams {
-                            vault_id: target_vid,
-                            rp_id,
-                            rp_name,
-                            user_name,
-                            user_display,
-                            origin,
-                            user_handle_b64,
-                        };
-                        let item = svm_webauthn::build_passkey_item(&params, &reg);
-                        let saved_id = match self.vault.upsert_item(item) {
-                            Ok(id) => id,
-                            Err(e) => {
-                                return Self::error_envelope(
-                                    request_id,
-                                    "PASSKEY_SAVE_FAILED",
-                                    e.message(),
-                                )
-                            }
-                        };
-
-                        let mut data = JsonValue::new_object();
-                        data.insert("itemId", JsonValue::String(saved_id));
-                        data.insert("credentialId", JsonValue::String(cred_id_b64));
-                        data.insert("clientDataJSON", JsonValue::String(client_json_b64));
-                        data.insert("attestationObject", JsonValue::String(att_b64));
-                        Self::ok_envelope(request_id, "passkey_created", data)
-                    }
-                    Err(e) => Self::error_envelope(request_id, "PASSKEY_CREATE_FAILED", &e),
+                let reg = match svm_webauthn::create_passkey_credential(
+                    rp_id, challenge, origin, false,
+                ) {
+                    Ok(reg) => reg,
+                    Err(e) => return Self::error_envelope(request_id, "PASSKEY_CREATE_FAILED", &e),
+                };
+                let chosen_vid = payload.get_str_or("vaultId", "");
+                let vault_id = if chosen_vid.is_empty() {
+                    self.vault.default_vault_id()
+                } else {
+                    chosen_vid.to_string()
+                };
+                let params = svm_webauthn::PasskeyItemParams {
+                    vault_id: &vault_id,
+                    rp_id,
+                    rp_name,
+                    user_name,
+                    user_display,
+                    origin,
+                    user_handle_b64,
+                };
+                let passkey =
+                    svm_webauthn::new_passkey_credential(&params, &reg, svm_webauthn::now_ms());
+                let saved = svm_webauthn::item_for_new_passkey(
+                    self.vault.items(),
+                    target_item_id,
+                    &params,
+                    passkey,
+                )
+                .map_err(DomainError::InvalidArg)
+                .and_then(|item| self.vault.upsert_item(item));
+                match saved {
+                    Ok(id) => Self::ok_envelope(
+                        request_id,
+                        "passkey_created",
+                        svm_webauthn::registration_payload(&id, &reg),
+                    ),
+                    Err(e) => Self::error_envelope(request_id, "PASSKEY_SAVE_FAILED", e.message()),
                 }
             }
             "passkey_get" => {
@@ -686,21 +681,14 @@ impl NativeHostRouter {
                     .map(|a| a.to_vec())
                     .unwrap_or_default();
 
-                let target_item = self
-                    .vault
-                    .items()
-                    .iter()
-                    .find(|it| {
-                        !it.trashed
-                            && it.category == Category::Passkey
-                            && (selected_item_id.is_empty() || it.id == selected_item_id)
-                            && svm_webauthn::matches_passkey_rp_id(it, rp_id)
-                            && (allow_creds.is_empty()
-                                || svm_webauthn::passkey_matches_credential_list(it, &allow_creds))
-                    })
-                    .cloned();
-
-                let Some(mut item) = target_item else {
+                let target = svm_webauthn::find_passkey(
+                    self.vault.items(),
+                    rp_id,
+                    selected_item_id,
+                    &allow_creds,
+                )
+                .map(|m| (m.item.id.clone(), m.passkey.clone()));
+                let Some((item_id, mut passkey)) = target else {
                     return Self::error_envelope(
                         request_id,
                         "NOT_FOUND",
@@ -708,35 +696,25 @@ impl NativeHostRouter {
                     );
                 };
 
-                let cred_id_str = svm_webauthn::extract_passkey_credential_id(&item);
                 match svm_webauthn::execute_passkey_assertion(
-                    &mut item, rp_id, challenge, origin, false,
+                    &mut passkey,
+                    rp_id,
+                    challenge,
+                    origin,
+                    false,
                 ) {
                     Ok(assertion) => {
-                        let _ = self.vault.upsert_item(item);
-                        let cred_id_b64 = if !cred_id_str.is_empty() {
-                            cred_id_str
-                        } else {
-                            svm_webauthn::encode_base64url(&assertion.credential_id)
-                        };
-                        let auth_data_b64 =
-                            svm_webauthn::encode_base64url(&assertion.authenticator_data);
-                        let sig_b64 = svm_webauthn::encode_base64url(&assertion.signature);
-                        let client_json_b64 =
-                            svm_webauthn::encode_base64url(assertion.client_data_json.as_bytes());
-
-                        let mut data = JsonValue::new_object();
-                        data.insert("credentialId", JsonValue::String(cred_id_b64));
-                        data.insert("clientDataJSON", JsonValue::String(client_json_b64));
-                        data.insert("authenticatorData", JsonValue::String(auth_data_b64));
-                        data.insert("signature", JsonValue::String(sig_b64));
-                        if let Some(uh) = assertion.user_handle {
-                            data.insert(
-                                "userHandle",
-                                JsonValue::String(svm_webauthn::encode_base64url(&uh)),
-                            );
-                        }
-                        Self::ok_envelope(request_id, "passkey_assertion", data)
+                        // A sign-in, not an edit: no revision, `updated_at` unchanged.
+                        let _ = self.vault.record_passkey_use(
+                            &item_id,
+                            &passkey.credential_id,
+                            passkey.sign_count,
+                        );
+                        Self::ok_envelope(
+                            request_id,
+                            "passkey_assertion",
+                            svm_webauthn::assertion_payload(&passkey.credential_id, &assertion),
+                        )
                     }
                     Err(e) => Self::error_envelope(request_id, "PASSKEY_ASSERTION_FAILED", &e),
                 }
@@ -796,7 +774,10 @@ mod tests {
     #[test]
     fn caller_check_fails_closed_without_caller_domain() {
         let parse = |s: &str| JsonValue::parse(s).unwrap();
-        let url = "https://github.com";
+        let url = &VaultItem {
+            website_url: "https://github.com".into(),
+            ..VaultItem::default()
+        };
         assert_eq!(
             caller_refusal(&parse("{}"), url).unwrap().0,
             "MISSING_CALLER"

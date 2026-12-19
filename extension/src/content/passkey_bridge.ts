@@ -166,6 +166,10 @@ export function setupPasskeyBridge(): void {
       if (consentResult.selectedVaultId) {
         getPayload.vaultId = consentResult.selectedVaultId;
       }
+      // The login the new passkey joins; the app checks it belongs to this site.
+      if (action === "passkey_create" && consentResult.selectedTargetItemId) {
+        getPayload.targetItemId = consentResult.selectedTargetItemId;
+      }
 
       const response = await sendExtensionBridgeMessage(action, getPayload);
       window.postMessage(

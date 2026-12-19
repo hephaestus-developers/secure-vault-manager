@@ -63,7 +63,7 @@ use crate::atomic::{
 use crate::header::{
     VaultHeader, AAD_ATTACHMENT, AAD_ATTACHMENT_V2, AAD_BIOMETRIC, AAD_MASTER_DEK, AAD_PAYLOAD,
     AAD_RECOVERY_DEK, HEADER_LEN, HEADER_LEN_V1, HEADER_LEN_V2, HEADER_PREFIX_LEN, VAULT_MAGIC,
-    VAULT_VERSION, VAULT_VERSION_V1, VAULT_VERSION_V2,
+    VAULT_VERSION, VAULT_VERSION_V1, VAULT_VERSION_V2, VAULT_VERSION_V3,
 };
 
 /// Phong bì `vault.svm` đã tách: header, Payload Nonce, Payload mã hóa và AAD tương ứng phiên bản.
@@ -246,6 +246,7 @@ impl VaultStorage {
         payload_json: &str,
     ) -> Result<(), DomainError> {
         self.ensure_dirs()?;
+        self.backup_before_upgrade()?;
         let mut payload_nonce = [0u8; 12];
         random_bytes(&mut payload_nonce);
 
@@ -266,7 +267,30 @@ impl VaultStorage {
         Self::atomic_write(&self.vault_file_path(), &file_bytes)
     }
 
-    /// Đọc tệp `vault.svm` (v1, v2 hoặc v3) và tách header, Payload Nonce, Payload mã hóa.
+    /// Đường dẫn bản sao giữ lại khi nâng tệp phiên bản `from` lên định dạng hiện tại.
+    pub fn upgrade_backup_path(&self, from: u8) -> PathBuf {
+        Path::new(&self.base_path).join(format!("vault.svm.v{from}-backup"))
+    }
+
+    /// Trước lần ghi đầu tiên lên tệp định dạng cũ, sao nguyên tệp (vẫn mã hóa) sang
+    /// `vault.svm.v<cũ>-backup`, một lần duy nhất: bản app cũ không đọc được định dạng
+    /// mới, và việc chuyển đổi dữ liệu đi kèm cần đường lùi. Không sao được thì không ghi.
+    fn backup_before_upgrade(&self) -> Result<(), DomainError> {
+        let Some(from) = self.vault_format_version() else {
+            return Ok(());
+        };
+        if from >= VAULT_VERSION {
+            return Ok(());
+        }
+        let target = self.upgrade_backup_path(from);
+        if target.exists() {
+            return Ok(());
+        }
+        let bytes = fs::read(self.vault_file_path()).map_err(|e| DomainError::Io(e.to_string()))?;
+        Self::atomic_write(&target, &bytes)
+    }
+
+    /// Đọc tệp `vault.svm` (v1, v2, v3 hoặc v4) và tách header, Payload Nonce, Payload mã hóa.
     fn read_raw_envelope(&self) -> Result<RawEnvelope, DomainError> {
         let path = self.vault_file_path();
         let bytes = fs::read(&path).map_err(|e| DomainError::Io(e.to_string()))?;
@@ -280,14 +304,14 @@ impl VaultStorage {
             ));
         }
 
-        if bytes[4] == VAULT_VERSION {
+        if bytes[4] == VAULT_VERSION || bytes[4] == VAULT_VERSION_V3 {
             if bytes.len() < HEADER_LEN + 16 {
                 return Err(too_short());
             }
             let header = VaultHeader::from_bytes_v3(&bytes[..HEADER_PREFIX_LEN])?;
             let mut payload_nonce = [0u8; 12];
             payload_nonce.copy_from_slice(&bytes[HEADER_PREFIX_LEN..HEADER_LEN]);
-            let payload_aad = header.payload_aad_v3();
+            let payload_aad = header.payload_aad_as(bytes[4]);
             return Ok(RawEnvelope {
                 header,
                 payload_nonce,

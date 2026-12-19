@@ -171,7 +171,16 @@ pub fn execute_cli(args: &[String]) -> Result<String, String> {
                 "list" => {
                     let mut filter = JsonValue::new_object();
                     if let Some(cat) = find_flag_value(args, "--category") {
-                        filter.insert("category", JsonValue::String(cat));
+                        if Category::parse_str(&cat) == Category::Passkey {
+                            // Passkeys are part of logins since v4; this lists the
+                            // logins that hold one.
+                            eprintln!(
+                                "warning: --category passkey is deprecated; listing logins with a passkey"
+                            );
+                            filter.insert("hasPasskey", JsonValue::Bool(true));
+                        } else {
+                            filter.insert("category", JsonValue::String(cat));
+                        }
                     }
                     if let Some(q) = find_flag_value(args, "--search") {
                         filter.insert("search", JsonValue::String(q));
@@ -192,7 +201,8 @@ pub fn execute_cli(args: &[String]) -> Result<String, String> {
                     }
                     let mut item = find_item(&svc, id)?;
                     mask_secrets(&mut item);
-                    let out = item.to_json().to_json_string();
+                    // Passkey private keys never leave the vault, masked or not.
+                    let out = item.to_client_json().to_json_string();
                     zeroize_vault_item(&mut item);
                     Ok(out)
                 }
@@ -219,7 +229,7 @@ pub fn execute_cli(args: &[String]) -> Result<String, String> {
                     let item = VaultItem {
                         vault_id,
                         title,
-                        category: Category::parse_str(&cat_str),
+                        category: item_category(&cat_str)?,
                         username,
                         password,
                         website_url: url,
@@ -259,7 +269,10 @@ pub fn execute_cli(args: &[String]) -> Result<String, String> {
                     set(&mut item.notes, &["--notes"]);
                     set(&mut item.totp_secret, &["--totp"]);
                     if let Some(cat) = find_flag_value(args, "--category") {
-                        item.category = Category::parse_str(&cat);
+                        if !item.passkeys.is_empty() && item_category(&cat)? != Category::Login {
+                            return Err("A login with a passkey stays a login".to_string());
+                        }
+                        item.category = item_category(&cat)?;
                         changed = true;
                     }
                     if has_flag(args, "--favorite") || has_flag(args, "--unfavorite") {
@@ -425,7 +438,7 @@ pub fn execute_cli(args: &[String]) -> Result<String, String> {
                 return Ok(out.to_json_string());
             }
             let svc = open_vault_service(args)?;
-            let fmt = parse_format_str(&fmt_str);
+            let fmt = parse_format_str(&fmt_str)?;
             export_items_to_file(fmt, svc.items(), &output_path, &key)
                 .map_err(|e| e.message().to_string())?;
             let mut out = JsonValue::new_object();
@@ -441,7 +454,7 @@ pub fn execute_cli(args: &[String]) -> Result<String, String> {
                 .ok_or_else(|| "Missing --input <FILE>".to_string())?;
             let key = find_flag_value(args, "--key").unwrap_or_default();
             let mut svc = open_vault_service(args)?;
-            let fmt = parse_format_str(&fmt_str);
+            let fmt = parse_format_str(&fmt_str)?;
             let sealed = std::fs::read(&input_path)
                 .map(|b| is_sealed_backup(&b))
                 .unwrap_or(false);
@@ -469,6 +482,18 @@ pub fn execute_cli(args: &[String]) -> Result<String, String> {
 }
 
 /// A copy of the item with `id` (the caller zeroizes it).
+/// The type `--category` names. Passkeys are not a type: browsers save them
+/// into logins.
+fn item_category(name: &str) -> Result<Category, String> {
+    match Category::parse_str(name) {
+        Category::Passkey => Err(
+            "Passkeys are saved into logins by the browser extension; use --category login"
+                .to_string(),
+        ),
+        category => Ok(category),
+    }
+}
+
 fn find_item(svc: &VaultService, id: &str) -> Result<VaultItem, String> {
     svc.items()
         .iter()

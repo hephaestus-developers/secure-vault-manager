@@ -12,6 +12,7 @@ import {
   createTotpClockIcon,
   createUserIcon,
 } from "./icons";
+import { splitPasskeysByLogin } from "../../services/domain";
 import { t } from "../../services/i18n";
 
 export interface CredentialListProps {
@@ -34,6 +35,10 @@ export function createCredentialList(props: CredentialListProps): HTMLElement {
   const container = document.createElement("div");
   container.className = "credList";
   const passkeys = props.passkeys || [];
+  const { withPasskey: loginsWithPasskey, unlisted: unlistedPasskeys } = splitPasskeysByLogin(
+    props.items.map((item) => item.id),
+    passkeys,
+  );
 
   if (props.items.length === 0 && passkeys.length === 0) {
     const empty = document.createElement("div");
@@ -132,6 +137,14 @@ export function createCredentialList(props: CredentialListProps): HTMLElement {
       titleRow.appendChild(vBadge);
     }
 
+    if (loginsWithPasskey.has(item.id)) {
+      const pkBadge = document.createElement("span");
+      pkBadge.className = "passkeyBadge";
+      pkBadge.textContent = t("Passkey");
+      pkBadge.title = t("This login also signs in with a passkey");
+      titleRow.appendChild(pkBadge);
+    }
+
     const itemUrl = item.websiteUrl || (item as any).url || "";
     const subtitle = document.createElement("div");
     subtitle.className = "credSubtitle";
@@ -219,7 +232,7 @@ export function createCredentialList(props: CredentialListProps): HTMLElement {
     container.appendChild(card);
   }
 
-  for (const pk of passkeys) {
+  for (const pk of unlistedPasskeys) {
     const card = document.createElement("div");
     card.className = "credCard";
 

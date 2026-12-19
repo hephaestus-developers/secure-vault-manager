@@ -210,6 +210,8 @@ export async function clearPendingTotpSetup(): Promise<void> {
 
 export function matchesDomain(item: CredentialSummary, domain: string): boolean {
   if (!domain) return false;
+  // The app matched it by the item's own autofill rules.
+  if (item.fillUrl) return true;
   const rawUrl = (item.websiteUrl || (item as any).url || "").trim();
   if (rawUrl && isDomainMatch(rawUrl, domain)) {
     return true;

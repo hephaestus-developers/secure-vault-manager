@@ -3,7 +3,11 @@
  * @brief Hộp thoại xác nhận tương tác Passkey (Tạo / Xác thực / Mở khóa tại chỗ) trong Shadow DOM cô lập.
  */
 
-import { sendExtensionBridgeMessage, VaultStatusPayload } from "../../services/protocol";
+import {
+  PasskeyTarget,
+  sendExtensionBridgeMessage,
+  VaultStatusPayload,
+} from "../../services/protocol";
 import {
   createCloseIcon,
   createDesktopIcon,
@@ -36,6 +40,8 @@ export interface PasskeyConsentResult {
   selectedItemId?: string;
   useFallbackNative?: boolean;
   selectedVaultId?: string;
+  /** Login a new passkey joins; empty saves it as a new login. */
+  selectedTargetItemId?: string;
 }
 
 const PASSKEY_MODAL_HOST_ID = "svm-passkey-modal-host";
@@ -299,6 +305,7 @@ export function promptPasskeyConsent(params: PasskeyModalParams): Promise<Passke
       useFallbackNative = false,
       selectedVaultId?: string,
       selectedItemId?: string,
+      selectedTargetItemId?: string,
     ) {
       if (isResolved) return;
       isResolved = true;
@@ -312,6 +319,7 @@ export function promptPasskeyConsent(params: PasskeyModalParams): Promise<Passke
         selectedItemId,
         useFallbackNative,
         selectedVaultId,
+        selectedTargetItemId,
       });
     }
 
@@ -632,6 +640,66 @@ export function promptPasskeyConsent(params: PasskeyModalParams): Promise<Passke
 
       body.appendChild(infoBox);
 
+      // A passkey belongs to an account: offer the logins of this site, with
+      // the one the app picked (same username) already chosen.
+      let targets: PasskeyTarget[] = [];
+      let defaultTargetId = "";
+      if (isCreate) {
+        const targetsResp = await sendExtensionBridgeMessage<{
+          targets?: PasskeyTarget[];
+          defaultTargetId?: string;
+        }>("passkey_query", { rpId, userName: params.userName || "", forCreate: true });
+        if (targetsResp.ok && Array.isArray(targetsResp.payload?.targets)) {
+          targets = targetsResp.payload.targets;
+          defaultTargetId = targetsResp.payload.defaultTargetId || "";
+        }
+      }
+      if (targets.length > 0) {
+        const targetList = document.createElement("div");
+        targetList.className = "svm-accounts-list";
+        const heading = document.createElement("div");
+        heading.className = "svm-accounts-heading";
+        heading.textContent = t("Save to:");
+        targetList.appendChild(heading);
+        const options = [
+          ...targets.map((target) => ({
+            id: target.id,
+            main: target.username || target.title || rpId,
+            sub: target.hasPasskey
+              ? t("{title} (already has a passkey)", { title: target.title || rpId })
+              : target.title || rpId,
+          })),
+          { id: "", main: t("New login"), sub: t("Keep this passkey as its own account") },
+        ];
+        for (const option of options) {
+          const label = document.createElement("label");
+          label.className = "svm-account-option";
+          const radio = document.createElement("input");
+          radio.type = "radio";
+          radio.name = "svm-save-target";
+          radio.value = option.id;
+          radio.checked = option.id === defaultTargetId;
+          // The vault only matters for a new login; an account keeps its own.
+          radio.addEventListener("change", () => {
+            if (vaultSelectEl) vaultSelectEl.disabled = option.id !== "";
+          });
+          const textWrap = document.createElement("div");
+          const mainDiv = document.createElement("div");
+          mainDiv.className = "svm-account-user";
+          mainDiv.textContent = option.main;
+          const subDiv = document.createElement("div");
+          subDiv.className = "svm-account-title";
+          subDiv.textContent = option.sub;
+          textWrap.appendChild(mainDiv);
+          textWrap.appendChild(subDiv);
+          label.appendChild(radio);
+          label.appendChild(textWrap);
+          targetList.appendChild(label);
+        }
+        if (vaultSelectEl) vaultSelectEl.disabled = defaultTargetId !== "";
+        body.appendChild(targetList);
+      }
+
       // Accounts list if multiple passkeys match
       if (!isCreate && matched.length > 1) {
         const accList = document.createElement("div");
@@ -709,7 +777,11 @@ export function promptPasskeyConsent(params: PasskeyModalParams): Promise<Passke
         if (isCreate && vaultSelectEl) {
           selectedVaultId = vaultSelectEl.value;
         }
-        cleanup(true, selectedCredId, false, selectedVaultId, selectedItemId);
+        const selectedTargetItemId = isCreate
+          ? (body.querySelector<HTMLInputElement>("input[name='svm-save-target']:checked")?.value ??
+            "")
+          : undefined;
+        cleanup(true, selectedCredId, false, selectedVaultId, selectedItemId, selectedTargetItemId);
       });
 
       actions.appendChild(btnCancel);
