@@ -24,6 +24,50 @@ mod tests {
     use super::*;
 
     #[test]
+    fn card_and_identity_details_are_saved_revealed_and_dropped_with_the_type() {
+        let dir = std::env::temp_dir().join(format!("svm_details_{}", generate_uuid_v4()));
+        let mut svc = VaultService::with_storage(VaultStorage::new(dir.to_str().unwrap()));
+        svc.create_vault("Personal", "pw").unwrap();
+        let card = svc
+            .upsert_item_json(
+                r#"{"title":"Visa","category":"card","cardNumber":"4111111111111111","cardDetails":{"pin":"4821"}}"#,
+            )
+            .unwrap();
+        // The contact field of older versions, saved in `websiteUrl`.
+        let identity = svc
+            .upsert_item_json(
+                r#"{"title":"Me","category":"identity","websiteUrl":"an@example.com / 0901234567","identityDetails":{"reminderAnswer":"Rex"}}"#,
+            )
+            .unwrap();
+
+        svc.lock();
+        svc.unlock_with_credentials("personal", "pw").unwrap();
+        assert_eq!(svc.reveal_field(&card, "cardPin").unwrap(), "4821");
+        assert_eq!(
+            svc.reveal_field(&identity, "custom:Reminder Answer")
+                .unwrap(),
+            "Rex"
+        );
+        let find = |svc: &VaultService, id: &str| {
+            svc.items().iter().find(|it| it.id == id).unwrap().clone()
+        };
+        assert_eq!(find(&svc, &card).card_details.card_type, "Visa");
+        let mut item = find(&svc, &identity);
+        assert_eq!(item.identity_details.email, "an@example.com");
+        assert_eq!(item.identity_details.phone_default, "0901234567");
+        assert_eq!(item.website_url, "");
+        let list = svc
+            .list_items_json(Some(r#"{"search":"an@example"}"#))
+            .unwrap();
+        assert!(list.contains(&identity) && !list.contains("0901234567"));
+
+        item.category = svm_domain::Category::SecureNote;
+        svc.upsert_item(item).unwrap();
+        assert!(find(&svc, &identity).identity_details.is_empty());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn test_vault_service_lifecycle_and_crud() {
         let dir = format!("/tmp/svm_test_vault_svc_{}", generate_uuid_v4());
         let mut svc = VaultService::with_storage(VaultStorage::new(&dir));

@@ -2,10 +2,13 @@
 //!
 //! Thực thể cốt lõi `VaultItem` và `VaultProfile` đại diện cho hồ sơ kho và mục dữ liệu bí mật.
 
+use crate::card::{detect_card_type, CardDetails};
 use crate::category::Category;
 use crate::custom_field::CustomField;
+use crate::identity::IdentityDetails;
 use crate::json::JsonValue;
 use crate::passkey::PasskeyCredential;
+use crate::suggestion::adopt_former_fields;
 use crate::website::{AutofillMode, Website};
 
 /// Hồ sơ một kho lưu trữ độc lập (Vault Profile).
@@ -110,6 +113,10 @@ pub struct VaultItem {
     pub card_expiry: String,
     /// Mã bảo mật CVV/CVC.
     pub card_cvv: String,
+    /// Thông tin mở rộng của thẻ (loại thẻ, ngân hàng, PIN, hạn mức, ...).
+    pub card_details: CardDetails,
+    /// Thông tin mở rộng của danh tính (tên, công việc, địa chỉ, liên hệ, ...).
+    pub identity_details: IdentityDetails,
     /// Loại hệ quản trị cơ sở dữ liệu (postgresql, mysql, redis, mongodb, minio, elasticsearch, ...).
     pub db_type: String,
     /// Máy chủ cơ sở dữ liệu (Host:Port).
@@ -157,6 +164,8 @@ impl Default for VaultItem {
             card_number: String::new(),
             card_expiry: String::new(),
             card_cvv: String::new(),
+            card_details: CardDetails::default(),
+            identity_details: IdentityDetails::default(),
             db_type: String::new(),
             db_host: String::new(),
             db_port: 5432,
@@ -182,6 +191,31 @@ impl VaultItem {
         .chain(self.additional_websites.iter().cloned())
         .filter(|w| !w.url.trim().is_empty())
         .collect()
+    }
+
+    /// Chuẩn hóa thông tin mở rộng trước khi lưu: mục không giữ thông tin của loại
+    /// khác mà giao diện không hiển thị; thẻ chưa chọn loại nhận loại đoán từ số thẻ;
+    /// email hoặc điện thoại nằm trong trang web của `Identity` về đúng trường.
+    pub fn normalize_details(&mut self) {
+        if self.category != Category::Card {
+            self.card_details = CardDetails::default();
+        } else if self.card_details.card_type.trim().is_empty() {
+            self.card_details.card_type = detect_card_type(&self.card_number)
+                .unwrap_or_default()
+                .to_string();
+        }
+        if self.category != Category::Identity {
+            self.identity_details = IdentityDetails::default();
+        }
+        self.move_legacy_contact();
+    }
+
+    /// Trước đây `Identity` lưu email hoặc điện thoại liên hệ trong `website_url`.
+    fn move_legacy_contact(&mut self) {
+        if self.category == Category::Identity {
+            self.identity_details
+                .take_legacy_contact(&mut self.website_url);
+        }
     }
 
     /// Mục có ít nhất một passkey.
@@ -272,6 +306,8 @@ impl VaultItem {
         obj.insert("cardNumber", JsonValue::String(self.card_number.clone()));
         obj.insert("cardExpiry", JsonValue::String(self.card_expiry.clone()));
         obj.insert("cardCvv", JsonValue::String(self.card_cvv.clone()));
+        insert_details(&mut obj, "cardDetails", self.card_details.to_json());
+        insert_details(&mut obj, "identityDetails", self.identity_details.to_json());
         obj.insert("dbType", JsonValue::String(self.db_type.clone()));
         obj.insert("dbHost", JsonValue::String(self.db_host.clone()));
         obj.insert("dbPort", JsonValue::Number(self.db_port as f64));
@@ -298,7 +334,8 @@ impl VaultItem {
     }
 
     /// Chuyển đổi `VaultItem` sang JSON tóm tắt dùng cho danh sách (`list_items`),
-    /// ẩn toàn bộ trường nhạy cảm (`password`, `totpSecret`, `cardNumber`, `cardCvv`, `notes`, `customFields`).
+    /// ẩn toàn bộ trường nhạy cảm (`password`, `totpSecret`, `cardNumber`, `cardCvv`, `notes`, `customFields`)
+    /// và chỉ giữ phần `summary()` của `cardDetails` và `identityDetails`.
     pub fn to_summary_json(&self) -> JsonValue {
         let mut obj = JsonValue::new_object();
         obj.insert("id", JsonValue::String(self.id.clone()));
@@ -329,6 +366,16 @@ impl VaultItem {
             JsonValue::String(self.ssh_fingerprint.clone()),
         );
         obj.insert("cardExpiry", JsonValue::String(self.card_expiry.clone()));
+        insert_details(
+            &mut obj,
+            "cardDetails",
+            self.card_details.summary().to_json(),
+        );
+        insert_details(
+            &mut obj,
+            "identityDetails",
+            self.identity_details.summary().to_json(),
+        );
         obj.insert("dbType", JsonValue::String(self.db_type.clone()));
         obj.insert("dbHost", JsonValue::String(self.db_host.clone()));
         obj.insert("dbPort", JsonValue::Number(self.db_port as f64));
@@ -381,6 +428,7 @@ impl VaultItem {
                 }
             }
         }
+        adopt_former_fields(category, val, &mut custom_fields);
 
         let totp_secret = val
             .get_string("totpSecret")
@@ -411,7 +459,7 @@ impl VaultItem {
             .map(|arr| arr.iter().filter_map(Website::from_json).collect())
             .unwrap_or_default();
 
-        Some(Self {
+        let mut item = Self {
             id,
             vault_id,
             title,
@@ -439,6 +487,14 @@ impl VaultItem {
             card_number: val.get_string("cardNumber").unwrap_or_default(),
             card_expiry: val.get_string("cardExpiry").unwrap_or_default(),
             card_cvv: val.get_string("cardCvv").unwrap_or_default(),
+            card_details: val
+                .get("cardDetails")
+                .map(CardDetails::from_json)
+                .unwrap_or_default(),
+            identity_details: val
+                .get("identityDetails")
+                .map(IdentityDetails::from_json)
+                .unwrap_or_default(),
             db_type: val
                 .get_string("dbType")
                 .or_else(|| val.get_string("db_type"))
@@ -454,7 +510,17 @@ impl VaultItem {
             created_at,
             updated_at: val.get_i64_or("updatedAt", 0),
             password_strength_score: val.get_i64_or("passwordStrengthScore", 85) as i32,
-        })
+        };
+        item.move_legacy_contact();
+        Some(item)
+    }
+}
+
+/// Ghi nhóm thông tin mở rộng `details` khi có dữ liệu, để bản ghi của các mục khác
+/// giữ nguyên như trước.
+fn insert_details(obj: &mut JsonValue, key: &str, details: JsonValue) {
+    if details.as_object().is_some_and(|pairs| !pairs.is_empty()) {
+        obj.insert(key, details);
     }
 }
 
@@ -528,6 +594,125 @@ mod tests {
         assert_eq!(legacy.category, Category::Database);
         assert_eq!(legacy.db_type, "");
         assert_eq!(legacy.db_port, 3306);
+    }
+
+    #[test]
+    fn card_details_round_trip_and_keep_secrets_out_of_summaries() {
+        let item = VaultItem {
+            category: Category::Card,
+            card_details: CardDetails {
+                card_type: "JCB".into(),
+                issuing_bank: "ACB".into(),
+                phone_intl: "+84 28 3824 7247".into(),
+                pin: "pin-4821".into(),
+                credit_limit: "50000000".into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        assert_eq!(VaultItem::from_json(&item.to_json()).unwrap(), item);
+        let summary = item.to_summary_json();
+        assert_eq!(
+            VaultItem::from_json(&summary).unwrap().card_details,
+            item.card_details.summary()
+        );
+        let text = summary.to_json_string();
+        assert!(!text.contains("pin-4821") && !text.contains("50000000"));
+
+        // Cards saved before these fields existed, and every other item.
+        assert!(VaultItem::default().to_json().get("cardDetails").is_none());
+        let old = JsonValue::parse(r#"{"id":"c","category":"card","cardCvv":"123"}"#).unwrap();
+        let old = VaultItem::from_json(&old).unwrap();
+        assert!(old.card_details.is_empty());
+        assert_eq!(old.card_cvv, "123");
+    }
+
+    #[test]
+    fn identity_details_round_trip_and_keep_private_data_out_of_summaries() {
+        let item = VaultItem {
+            category: Category::Identity,
+            website_url: "https://example.com".into(),
+            identity_details: IdentityDetails {
+                first_name: "An".into(),
+                email: "an@example.com".into(),
+                birth_date: "birth-1990".into(),
+                street: "street-12".into(),
+                phone_cell: "0901234567".into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        assert_eq!(VaultItem::from_json(&item.to_json()).unwrap(), item);
+        let summary = item.to_summary_json().to_json_string();
+        assert!(summary.contains("an@example.com"));
+        for private in ["birth-1990", "street-12", "0901234567"] {
+            assert!(!summary.contains(private), "{private}");
+        }
+        assert!(VaultItem::default()
+            .to_json()
+            .get("identityDetails")
+            .is_none());
+    }
+
+    #[test]
+    fn former_fixed_fields_become_custom_fields_once() {
+        let json = JsonValue::parse(
+            r#"{"id":"i","category":"identity","identityDetails":
+                {"email":"an@example.com","zalo":"0901","reminderAnswer":"Rex"}}"#,
+        )
+        .unwrap();
+        let item = VaultItem::from_json(&json).unwrap();
+        let fields: Vec<_> = item
+            .custom_fields
+            .iter()
+            .map(|f| (f.label.as_str(), f.value.as_str(), f.kind, f.group.as_str()))
+            .collect();
+        use crate::custom_field::FieldKind::{Concealed, Text};
+        assert_eq!(
+            fields,
+            [
+                ("Zalo", "0901", Text, "internet"),
+                ("Reminder Answer", "Rex", Concealed, "internet"),
+            ]
+        );
+        assert_eq!(VaultItem::from_json(&item.to_json()).unwrap(), item);
+        // The fields left their old place.
+        let saved = item.to_json();
+        assert!(saved.get("identityDetails").unwrap().get("zalo").is_none());
+    }
+
+    #[test]
+    fn only_identities_move_the_old_contact_out_of_the_website() {
+        let load = |category: &str| {
+            let json = format!(
+                r#"{{"id":"i","category":"{category}","username":"An","websiteUrl":"an@example.com"}}"#
+            );
+            VaultItem::from_json(&JsonValue::parse(&json).unwrap()).unwrap()
+        };
+        let identity = load("identity");
+        assert_eq!(identity.identity_details.email, "an@example.com");
+        assert_eq!(identity.website_url, "");
+        assert_eq!(identity.username, "An");
+        let login = load("login");
+        assert_eq!(login.website_url, "an@example.com");
+        assert!(login.identity_details.is_empty());
+    }
+
+    #[test]
+    fn card_type_is_filled_in_only_when_missing_and_only_for_cards() {
+        let mut item = VaultItem {
+            category: Category::Card,
+            card_number: "4111 1111 1111 1111".into(),
+            ..Default::default()
+        };
+        item.normalize_details();
+        assert_eq!(item.card_details.card_type, "Visa");
+        item.card_details.card_type = "Visa Electron".into();
+        item.normalize_details();
+        assert_eq!(item.card_details.card_type, "Visa Electron");
+        item.category = Category::Login;
+        item.normalize_details();
+        assert!(item.card_details.is_empty());
     }
 
     #[test]

@@ -19,7 +19,8 @@ use gpui_kit::{
     SharedString, Task, Window,
 };
 use svm_domain::{
-    parse_field_list, AutofillMode, Category, CustomField, FieldKind, ListEntry, VaultItem, Website,
+    detect_card_type, field_suggestions, parse_field_list, AutofillMode, Category, CustomField,
+    FieldKind, ListEntry, VaultItem, Website, CARD_TYPES,
 };
 
 use super::fields::{self, Field, FieldSpec, ALL_CATEGORIES};
@@ -45,6 +46,8 @@ pub enum DetailEvent {
 
 struct CustomFieldEditor {
     id: String,
+    /// See [`CustomField::group`].
+    group: String,
     kind: FieldKind,
     label: Entity<InputState>,
     value: CustomValue,
@@ -268,6 +271,8 @@ struct Editor {
     notes: Entity<TextareaState>,
     custom: Vec<CustomFieldEditor>,
     list_import: Option<ListImport>,
+    /// Titles of the optional field groups that are unfolded.
+    open_groups: HashSet<&'static str>,
 }
 
 pub struct ItemDetail {
@@ -809,6 +814,17 @@ impl ItemDetail {
                 })
             };
         let title = text_input(item.title.clone(), "Title", false, window, cx);
+        // Groups holding a value start unfolded, so nothing saved is out of sight.
+        let open_groups = fields::fields(item.category)
+            .into_iter()
+            .filter(|spec| !fields::get(item, spec.field).is_empty())
+            .filter_map(|spec| spec.group)
+            .chain(
+                item.custom_fields
+                    .iter()
+                    .filter_map(|f| fields::custom_group(item.category, &f.group)),
+            )
+            .collect();
         let inputs = fields::fields(item.category)
             .into_iter()
             .map(|spec| {
@@ -846,6 +862,7 @@ impl ItemDetail {
             .iter()
             .map(|f| CustomFieldEditor {
                 id: f.id.clone(),
+                group: f.group.clone(),
                 kind: f.kind,
                 label: text_input(f.label.clone(), "Label", false, window, cx),
                 value: if f.is_list {
@@ -869,6 +886,7 @@ impl ItemDetail {
             notes,
             custom,
             list_import: None,
+            open_groups,
         }
     }
 
@@ -930,8 +948,11 @@ impl ItemDetail {
                 value: f.value.value(cx),
                 kind: f.kind,
                 is_list: matches!(f.value, CustomValue::List(_)),
+                group: f.group.clone(),
             })
             // A yes/no field always has a value; keep it only once labelled.
+            // A suggested field that was never filled in is not worth keeping.
+            .filter(|f| f.group.is_empty() || !f.value.is_empty())
             .filter(|f| {
                 !f.label.is_empty() || (f.kind != FieldKind::Boolean && !f.value.is_empty())
             })
@@ -981,15 +1002,38 @@ impl ItemDetail {
     }
 
     fn add_custom_field(&mut self, kind: FieldKind, window: &mut Window, cx: &mut Context<Self>) {
+        self.insert_custom_field(kind, "", "", window, cx);
+    }
+
+    /// Adds an empty custom field to `group`; a given `label` stays editable.
+    fn insert_custom_field(
+        &mut self,
+        kind: FieldKind,
+        label: &str,
+        group: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(editor) = &mut self.editor else {
             return;
         };
         let id = new_custom_field_id();
-        let label = cx.new(|cx| InputState::new(window, cx).placeholder(tr("Label")));
+        let labelled = !label.is_empty();
+        let label = label.to_string();
+        let label = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(tr("Label"))
+                .default_value(label)
+        });
         let value = CustomValue::new(kind, "", window, cx);
-        label.update(cx, |input, cx| input.focus(window, cx));
+        let first = match &value {
+            CustomValue::Text(input) if labelled => input,
+            _ => &label,
+        };
+        first.update(cx, |input, cx| input.focus(window, cx));
         editor.custom.push(CustomFieldEditor {
             id,
+            group: group.to_string(),
             kind,
             label,
             value,
@@ -1185,6 +1229,8 @@ impl ItemDetail {
 
         let mut at = editor.custom.len();
         let mut id = new_custom_field_id();
+        // What is pasted into a field stays in the group of that field.
+        let mut group = String::new();
         let mut values: Vec<String> = Vec::new();
         if let Some(ix) = import
             .source
@@ -1192,6 +1238,7 @@ impl ItemDetail {
             .and_then(|s| editor.custom.iter().position(|f| f.id == s.field_id))
         {
             let current = editor.custom[ix].value.value(cx);
+            group = editor.custom[ix].group.clone();
             values.extend(current.lines().map(str::to_string));
             if pasted.is_empty() && !values.is_empty() {
                 // Only labelled pairs were pasted: leave the field as it is.
@@ -1220,6 +1267,7 @@ impl ItemDetail {
             .into_iter()
             .map(|(id, label, value)| CustomFieldEditor {
                 id,
+                group: group.clone(),
                 kind,
                 label: cx.new(|cx| {
                     InputState::new(window, cx)
@@ -1786,15 +1834,40 @@ impl ItemDetail {
                     .into_any_element()
             });
 
-        let rows: Vec<AnyElement> = fields::fields(item.category)
+        // One card per field group; a group without any value is left out.
+        let mut groups: Vec<(Option<&'static str>, Vec<AnyElement>)> =
+            fields::groups(item.category)
+                .into_iter()
+                .map(|group| (group, Vec::new()))
+                .collect();
+        for spec in fields::fields(item.category) {
+            if let Some(row) = self.render_field_row(spec, item, cx) {
+                if let Some((_, rows)) = groups.iter_mut().find(|(g, _)| *g == spec.group) {
+                    rows.push(row);
+                }
+            }
+        }
+        let mut custom_rows: Vec<AnyElement> = Vec::new();
+        for f in &item.custom_fields {
+            let row = self.render_custom_row(f, cx);
+            let title = fields::custom_group(item.category, &f.group);
+            match groups
+                .iter_mut()
+                .find(|(group, _)| group.is_some() && *group == title)
+            {
+                Some((_, rows)) => rows.push(row),
+                None => custom_rows.push(row),
+            }
+        }
+        let field_cards: Vec<AnyElement> = groups
             .into_iter()
-            .filter_map(|spec| self.render_field_row(spec, item, cx))
-            .collect();
-
-        let custom_rows: Vec<AnyElement> = item
-            .custom_fields
-            .iter()
-            .map(|f| self.render_custom_row(f, cx))
+            .filter(|(_, rows)| !rows.is_empty())
+            .map(|(group, rows)| {
+                let title = group.unwrap_or(fields::section_title(item.category));
+                Self::card(tr(title), cx)
+                    .children(interleave_dividers(rows, p.border))
+                    .into_any_element()
+            })
             .collect();
 
         let is_note = item.category == Category::SecureNote;
@@ -1814,12 +1887,7 @@ impl ItemDetail {
             .when_some(self.error.clone(), |el, err| {
                 el.child(widgets::banner(Tone::Danger, err, cx))
             })
-            .when(!rows.is_empty(), |el| {
-                el.child(
-                    Self::card(tr(fields::section_title(item.category)), cx)
-                        .children(interleave_dividers(rows, p.border)),
-                )
-            })
+            .children(field_cards)
             .when(item.has_passkey(), |el| {
                 el.child(self.render_passkeys(item, cx))
             })
@@ -2300,6 +2368,115 @@ impl ItemDetail {
             .into_any_element()
     }
 
+    /// What the card type input shows while empty: the type recognised from the
+    /// card number, as saving uses it.
+    fn card_type_caption(
+        editor: &Editor,
+        input: &Entity<InputState>,
+        cx: &App,
+    ) -> Option<SharedString> {
+        if !input.read(cx).value().trim().is_empty() {
+            return None;
+        }
+        let (_, number) = editor
+            .inputs
+            .iter()
+            .find(|(spec, _)| spec.field == Field::CardNumber)?;
+        let name = detect_card_type(&number.read(cx).value())?;
+        Some(tr_args(
+            "Recognised from the card number: %1. It is saved unless you enter another type.",
+            &[name],
+        ))
+    }
+
+    /// A text input whose value can also be picked from `choices`.
+    fn render_choice_input(
+        id: &'static str,
+        input: &Entity<InputState>,
+        choices: Vec<SharedString>,
+        caption: Option<SharedString>,
+        cx: &App,
+    ) -> AnyElement {
+        let p = *Palette::get(cx);
+        let current = input.read(cx).value().trim().to_lowercase();
+        let target = input.clone();
+        v_flex()
+            .gap_1()
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(div().flex_1().min_w_0().child(Input::new(input)))
+                    .child(
+                        Button::new(id)
+                            .outline()
+                            .label(tr("Choose"))
+                            .dropdown_caret(true)
+                            .dropdown_menu(move |mut menu, _, _| {
+                                menu = menu.min_w(px(180.)).check_side(Side::Right);
+                                for choice in choices.clone() {
+                                    let target = target.clone();
+                                    menu = menu.item(
+                                        widgets::menu_item(choice.clone())
+                                            .checked(choice.to_lowercase() == current)
+                                            .on_click(move |_, window, cx| {
+                                                target.update(cx, |input, cx| {
+                                                    input.set_value(choice.clone(), window, cx)
+                                                });
+                                            }),
+                                    );
+                                }
+                                menu
+                            }),
+                    ),
+            )
+            .when_some(caption, |el, caption| {
+                el.child(
+                    div()
+                        .text_xs()
+                        .text_color(p.muted_foreground)
+                        .child(caption),
+                )
+            })
+            .into_any_element()
+    }
+
+    /// Buttons adding the fields suggested for group `title` that it lacks.
+    fn render_suggestions(
+        &self,
+        editor: &Editor,
+        title: &'static str,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let buttons: Vec<AnyElement> = field_suggestions(editor.category)
+            .filter(|s| fields::custom_group(editor.category, s.group) == Some(title))
+            .filter(|s| {
+                let (label, translated) = (s.label.to_lowercase(), tr(s.label).to_lowercase());
+                !editor.custom.iter().any(|f| {
+                    let current = f.label.read(cx).value().trim().to_lowercase();
+                    current == label || current == translated
+                })
+            })
+            .map(|s| {
+                widgets::toolbar_icon_button(
+                    SharedString::from(format!("suggest-{}", s.label)),
+                    "plus",
+                    tr(s.label),
+                )
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.insert_custom_field(s.kind, &tr(s.label), s.group, window, cx)
+                }))
+                .into_any_element()
+            })
+            .collect();
+        (!buttons.is_empty()).then(|| {
+            h_flex()
+                .flex_wrap()
+                .gap_2()
+                .children(buttons)
+                .into_any_element()
+        })
+    }
+
     fn render_editor(&self, cx: &mut Context<Self>) -> AnyElement {
         let Some(editor) = &self.editor else {
             return div().into_any_element();
@@ -2408,6 +2585,23 @@ impl ItemDetail {
                         return labeled(tr(spec.label), self.render_website_inputs(editor, input, cx))
                             .into_any_element();
                     }
+                    if spec.field == Field::CardType {
+                        let choices = CARD_TYPES.into_iter().map(SharedString::from).collect();
+                        let caption = Self::card_type_caption(editor, input, cx);
+                        return labeled(
+                            tr(spec.label),
+                            Self::render_choice_input("card-type", input, choices, caption, cx),
+                        )
+                        .into_any_element();
+                    }
+                    if spec.field == Field::Gender {
+                        let choices = ["Male", "Female", "Other"].map(tr).to_vec();
+                        return labeled(
+                            tr(spec.label),
+                            Self::render_choice_input("gender", input, choices, None, cx),
+                        )
+                        .into_any_element();
+                    }
                     let generate = spec.field == Field::Password;
                 let scan = spec.field == Field::TotpSecret;
                     labeled(
@@ -2440,13 +2634,20 @@ impl ItemDetail {
                     .into_any_element()
                 })
                 .collect();
-        let ssh_generator = (editor.category == Category::SshKey).then(|| {
+        let mut groups: Vec<(Option<&'static str>, Vec<AnyElement>)> = Vec::new();
+        for ((spec, _), input) in editor.inputs.iter().zip(field_inputs) {
+            match groups.last_mut() {
+                Some((group, inputs)) if *group == spec.group => inputs.push(input),
+                _ => groups.push((spec.group, vec![input])),
+            }
+        }
+        let mut ssh_generator = (editor.category == Category::SshKey).then(|| {
             widgets::input_action_button("generate-ssh", tr("Generate Ed25519 SSH Keypair"))
                 .icon(widgets::button_icon("category_ssh"))
                 .on_click(cx.listener(|this, _, window, cx| this.generate_ssh_key(window, cx)))
         });
 
-        let custom_inputs: Vec<AnyElement> = editor
+        let all_custom_inputs: Vec<AnyElement> = editor
             .custom
             .iter()
             .enumerate()
@@ -2570,6 +2771,61 @@ impl ItemDetail {
                     .into_any_element()
             })
             .collect();
+        // Custom fields of a group follow its fixed fields; the others have
+        // their own card.
+        let mut custom_inputs: Vec<AnyElement> = Vec::new();
+        for (f, input) in editor.custom.iter().zip(all_custom_inputs) {
+            let title = fields::custom_group(editor.category, &f.group);
+            match groups
+                .iter_mut()
+                .find(|(group, _)| group.is_some() && *group == title)
+            {
+                Some((_, inputs)) => inputs.push(input),
+                None => custom_inputs.push(input),
+            }
+        }
+
+        let field_cards: Vec<AnyElement> = groups
+            .into_iter()
+            .map(|(group, inputs)| {
+                let Some(title) = group else {
+                    return Self::card(tr(fields::section_title(editor.category)), cx)
+                        .children(inputs)
+                        .children(ssh_generator.take())
+                        .into_any_element();
+                };
+                let open = editor.open_groups.contains(title);
+                Self::card(tr(title), cx)
+                    .when(open, |el| el.children(inputs))
+                    .when(open, |el| {
+                        el.children(self.render_suggestions(editor, title, cx))
+                    })
+                    .child(
+                        h_flex().child(
+                            widgets::link_button(
+                                SharedString::from(format!("toggle-{title}")),
+                                if open {
+                                    tr("Hide Fields")
+                                } else {
+                                    tr("Show Fields")
+                                },
+                            )
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    if let Some(editor) = &mut this.editor {
+                                        if !editor.open_groups.remove(title) {
+                                            editor.open_groups.insert(title);
+                                        }
+                                    }
+                                    cx.notify();
+                                },
+                            )),
+                        ),
+                    )
+                    .into_any_element()
+            })
+            .collect();
+
         let list_import = editor
             .list_import
             .as_ref()
@@ -2581,13 +2837,7 @@ impl ItemDetail {
             .when_some(self.error.clone(), |el, err| {
                 el.child(widgets::banner(Tone::Danger, err, cx))
             })
-            .when(!field_inputs.is_empty(), |el| {
-                el.child(
-                    Self::card(tr(fields::section_title(editor.category)), cx)
-                        .children(field_inputs)
-                        .children(ssh_generator),
-                )
-            })
+            .children(field_cards)
             .child(
                 Self::card(tr("Custom Fields"), cx)
                     .when(custom_inputs.is_empty(), |el| {
@@ -2844,6 +3094,103 @@ mod tests {
         window.render_frame(cx);
         window.press("secondary-v", cx);
         window.render_frame(cx);
+    }
+
+    #[gpui_kit::test]
+    fn suggested_fields_are_added_relabelled_and_saved_in_their_group(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use gpui_kit::test::TestWindowExt as _;
+
+        with_detail(cx, |detail, window, cx| {
+            detail.update(cx, |this, cx| this.create(Category::Identity, window, cx));
+            window.render_frame(cx);
+            window.click("toggle-Internet Details", cx);
+            window.render_frame(cx);
+            for id in [
+                "suggest-Zalo",
+                "suggest-Telegram",
+                "suggest-Reminder Answer",
+            ] {
+                window.click(id, cx);
+                window.render_frame(cx);
+            }
+            // Zalo becomes Signal; Telegram is left empty.
+            detail.update(cx, |this, cx| {
+                let custom = &this.editor.as_ref().expect("editor").custom;
+                let set = |input: &Entity<InputState>,
+                           text: &'static str,
+                           window: &mut Window,
+                           cx: &mut App| {
+                    input.update(cx, |input, cx| input.set_value(text, window, cx))
+                };
+                set(&custom[0].label, "Signal", window, cx);
+                for (ix, text) in [(0, "0901"), (2, "Rex")] {
+                    let CustomValue::Text(input) = &custom[ix].value else {
+                        panic!("no text input");
+                    };
+                    set(input, text, window, cx);
+                }
+                this.save(window, cx);
+            });
+            let saved = detail.read(cx).item.clone().expect("saved item");
+            let fields: Vec<_> = saved
+                .custom_fields
+                .iter()
+                .map(|f| (f.label.clone(), f.value.as_str(), f.kind, f.group.as_str()))
+                .collect();
+            assert_eq!(
+                fields,
+                [
+                    ("Signal".to_string(), "0901", FieldKind::Text, "internet"),
+                    (
+                        tr("Reminder Answer").to_string(),
+                        "Rex",
+                        FieldKind::Concealed,
+                        "internet"
+                    ),
+                ]
+            );
+            // Shown, and edited again with the group unfolded.
+            window.render_frame(cx);
+            detail.update(cx, |this, cx| this.edit(window, cx));
+            window.render_frame(cx);
+            window.click("suggest-Zalo", cx);
+            assert_eq!(
+                detail
+                    .read(cx)
+                    .editor
+                    .as_ref()
+                    .expect("editor")
+                    .custom
+                    .len(),
+                3
+            );
+        });
+    }
+
+    #[gpui_kit::test]
+    fn every_category_renders_with_all_fields_filled_in(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::test::TestWindowExt as _;
+
+        with_detail(cx, |detail, window, cx| {
+            for category in ALL_CATEGORIES {
+                detail.update(cx, |this, cx| {
+                    this.create(category, window, cx);
+                    for (spec, input) in &this.editor.as_ref().expect("editor").inputs {
+                        if spec.field != Field::TotpSecret {
+                            input.update(cx, |input, cx| input.set_value("12", window, cx));
+                        }
+                    }
+                });
+                window.render_frame(cx);
+                detail.update(cx, |this, cx| this.save(window, cx));
+                window.render_frame(cx);
+                detail.update(cx, |this, cx| this.edit(window, cx));
+                window.render_frame(cx);
+                assert!(detail.read(cx).is_editing(), "{category:?}");
+            }
+        });
     }
 
     #[gpui_kit::test]

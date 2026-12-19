@@ -33,6 +33,8 @@ export interface CustomField {
   kind: FieldKind;
   /** `value` holds one entry per line, in order. */
   isList?: boolean;
+  /** Group of the item the field is shown in; absent for the general one. */
+  group?: string;
 }
 
 /** A passkey of a login, as the app sends it (no private key). */
@@ -48,6 +50,44 @@ export interface PasskeyCredential {
   backupEligible?: boolean;
   createdAt?: number;
   lastUsedAt?: number;
+}
+
+/** Extra fields of a card; the app leaves out the empty ones. */
+export interface CardDetails {
+  cardType?: string;
+  validFrom?: string;
+  issuingBank?: string;
+  phoneLocal?: string;
+  phoneTollFree?: string;
+  phoneIntl?: string;
+  pin?: string;
+  creditLimit?: string;
+  cashWithdrawalLimit?: string;
+}
+
+/** Extra fields of an identity; the app leaves out the empty ones. */
+export interface IdentityDetails {
+  firstName?: string;
+  initial?: string;
+  lastName?: string;
+  gender?: string;
+  birthDate?: string;
+  occupation?: string;
+  company?: string;
+  department?: string;
+  jobTitle?: string;
+  street?: string;
+  district?: string;
+  city?: string;
+  state?: string;
+  postalCode?: string;
+  country?: string;
+  phoneDefault?: string;
+  phoneHome?: string;
+  phoneCell?: string;
+  phoneBusiness?: string;
+  internetUsername?: string;
+  email?: string;
 }
 
 export interface VaultItem {
@@ -73,6 +113,8 @@ export interface VaultItem {
   cardNumber?: string;
   cardExpiry?: string;
   cardCvv?: string;
+  cardDetails?: CardDetails;
+  identityDetails?: IdentityDetails;
   customFields: CustomField[];
   tags: string[];
   passwordStrengthScore: number;

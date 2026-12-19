@@ -77,6 +77,12 @@ impl VaultService {
                     || item.username.to_lowercase().contains(q)
                     || item.website_url.to_lowercase().contains(q)
                     || item.notes.to_lowercase().contains(q)
+                    || item.card_details.card_type.to_lowercase().contains(q)
+                    || item.card_details.issuing_bank.to_lowercase().contains(q)
+                    || item.identity_details.first_name.to_lowercase().contains(q)
+                    || item.identity_details.last_name.to_lowercase().contains(q)
+                    || item.identity_details.company.to_lowercase().contains(q)
+                    || item.identity_details.email.to_lowercase().contains(q)
                     || item.passkeys.iter().any(|p| p.rp_id.contains(q.as_str()));
                 if !matched {
                     continue;
@@ -130,6 +136,7 @@ impl VaultService {
         }
         let now = current_timestamp_ms();
         convert_legacy_passkey_item(&mut item);
+        item.normalize_details();
         if item.id.trim().is_empty() {
             item.id = generate_uuid_v4();
         }
@@ -413,6 +420,7 @@ impl VaultService {
             "totp" | "totpSecret" | "payload.totp" => Ok(item.totp_secret.clone()),
             "cardNumber" | "payload.card_number" => Ok(item.card_number.clone()),
             "cardCvv" | "payload.cvv" => Ok(item.card_cvv.clone()),
+            "cardPin" | "payload.pin" => Ok(item.card_details.pin.clone()),
             other => {
                 let cf_id = other.strip_prefix("custom:").unwrap_or(other);
                 for cf in &item.custom_fields {

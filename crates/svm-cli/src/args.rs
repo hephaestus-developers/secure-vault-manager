@@ -22,8 +22,30 @@ pub fn print_help() {
     println!("  item get <ITEM_ID> [--reveal]           Inspect an item (secrets masked unless --reveal)");
     println!("  item add --title <T> [--username <U>] [--password <P>] [--url <URL>] [--totp <S>]");
     println!("           [--notes <N>] [--category <CAT>] [--vault <VAULT>]");
+    println!("           [--field <LABEL=VALUE>]... [--secret-field <LABEL=VALUE>]...");
+    println!("           [CARD FLAGS | IDENTITY FLAGS]");
     println!("  item edit <ITEM_ID> [--title <T>] [--username <U>] [--password <P>] [--url <URL>]");
     println!("           [--totp <S>] [--notes <N>] [--category <CAT>] [--favorite|--unfavorite]");
+    println!("           [--field <LABEL=VALUE>]... [--secret-field <LABEL=VALUE>]...");
+    println!("           [CARD FLAGS | IDENTITY FLAGS]");
+    println!(
+        "           --field adds or changes a custom field, and removes it when VALUE is empty."
+    );
+    println!("           Suggested for cards: Interest Rate, Issue Number. For identities: Zalo,");
+    println!("           Telegram, WhatsApp, Reminder Question, Reminder Answer.");
+    println!("           CARD FLAGS (--category card; --username is the cardholder, --url the bank's site):");
+    println!("           [--card-type <T>] [--card-number <N>] [--valid-from <MM/YY>] [--expiry <MM/YY>]");
+    println!("           [--cvv <C>] [--bank <B>] [--phone-local <P>] [--phone-toll-free <P>]");
+    println!("           [--phone-intl <P>] [--pin <PIN>] [--credit-limit <L>] [--cash-limit <L>]");
+    println!("           IDENTITY FLAGS (--category identity; --username is the full name):");
+    println!("           [--first-name <N>] [--initial <I>] [--last-name <N>] [--gender <G>]");
+    println!("           [--birth-date <D>] [--id-number <N>] [--occupation <O>] [--company <C>]");
+    println!("           [--department <D>] [--job-title <T>] [--street <S>] [--district <D>]");
+    println!("           [--city <C>] [--state <S>] [--postal-code <P>] [--country <C>]");
+    println!(
+        "           [--phone <P>] [--phone-home <P>] [--phone-cell <P>] [--phone-business <P>]"
+    );
+    println!("           [--email <E>] [--internet-username <U>]");
     println!(
         "  item move <ITEM_ID> <VAULT>              Move an item to another vault (ID or name)"
     );
@@ -48,15 +70,21 @@ pub fn print_help() {
 
 /// Tìm giá trị đi kèm của một cờ dòng lệnh (hỗ trợ cả `--flag val` và `--flag=val`).
 pub fn find_flag_value(args: &[String], flag: &str) -> Option<String> {
-    for i in 0..args.len() {
-        if args[i] == flag {
-            return args.get(i + 1).cloned();
-        }
-        if let Some(rest) = args[i].strip_prefix(&format!("{flag}=")) {
-            return Some(rest.to_string());
+    find_flag_values(args, flag).into_iter().next()
+}
+
+/// Mọi giá trị của một cờ có thể lặp lại, theo thứ tự.
+pub fn find_flag_values(args: &[String], flag: &str) -> Vec<String> {
+    let prefix = format!("{flag}=");
+    let mut values = Vec::new();
+    for (i, arg) in args.iter().enumerate() {
+        if arg == flag {
+            values.extend(args.get(i + 1).cloned());
+        } else if let Some(rest) = arg.strip_prefix(&prefix) {
+            values.push(rest.to_string());
         }
     }
-    None
+    values
 }
 
 /// Kiểm tra xem một cờ boolean có xuất hiện trong danh sách đối số hay không.
@@ -83,6 +111,48 @@ pub fn extract_positionals(args: &[String]) -> Vec<String> {
         .collect()
 }
 
+/// Flags of the credit card fields; each takes a value.
+pub const CARD_FLAGS: [&str; 12] = [
+    "--card-type",
+    "--card-number",
+    "--valid-from",
+    "--expiry",
+    "--cvv",
+    "--bank",
+    "--phone-local",
+    "--phone-toll-free",
+    "--phone-intl",
+    "--pin",
+    "--credit-limit",
+    "--cash-limit",
+];
+
+/// Flags of the identity fields; each takes a value.
+pub const IDENTITY_FLAGS: [&str; 22] = [
+    "--id-number",
+    "--first-name",
+    "--initial",
+    "--last-name",
+    "--gender",
+    "--birth-date",
+    "--occupation",
+    "--company",
+    "--department",
+    "--job-title",
+    "--street",
+    "--district",
+    "--city",
+    "--state",
+    "--postal-code",
+    "--country",
+    "--phone",
+    "--phone-home",
+    "--phone-cell",
+    "--phone-business",
+    "--email",
+    "--internet-username",
+];
+
 /// Index in `args` of the command word (the first positional), if any.
 pub fn command_index(args: &[String]) -> Option<usize> {
     positional_indices(args).first().copied()
@@ -106,6 +176,8 @@ fn positional_indices(args: &[String]) -> Vec<usize> {
                 | "--master-password"
                 | "--vault"
                 | "--notes"
+                | "--field"
+                | "--secret-field"
                 | "--name"
                 | "--category"
                 | "--search"
@@ -124,6 +196,10 @@ fn positional_indices(args: &[String]) -> Vec<usize> {
                 | "--key"
                 | "--recipient"
         ) {
+            skip_next = true;
+            continue;
+        }
+        if CARD_FLAGS.contains(&arg.as_str()) || IDENTITY_FLAGS.contains(&arg.as_str()) {
             skip_next = true;
             continue;
         }

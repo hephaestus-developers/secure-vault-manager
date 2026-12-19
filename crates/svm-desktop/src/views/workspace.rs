@@ -207,6 +207,20 @@ impl Workspace {
                     || it.title.to_lowercase().contains(&query)
                     || it.username.to_lowercase().contains(&query)
                     || it.website_url.to_lowercase().contains(&query)
+                    || it.card_details.card_type.to_lowercase().contains(&query)
+                    || it.card_details.issuing_bank.to_lowercase().contains(&query)
+                    || it
+                        .identity_details
+                        .first_name
+                        .to_lowercase()
+                        .contains(&query)
+                    || it
+                        .identity_details
+                        .last_name
+                        .to_lowercase()
+                        .contains(&query)
+                    || it.identity_details.company.to_lowercase().contains(&query)
+                    || it.identity_details.email.to_lowercase().contains(&query)
             })
             .map(|(i, _)| i)
             .collect();
@@ -997,7 +1011,11 @@ fn item_menu(
     };
     if has(fields::Field::Username) {
         copies.push((
-            "Copy Username",
+            match item.category {
+                Category::Identity => "Copy Full Name",
+                Category::Card => "Copy Cardholder Name",
+                _ => "Copy Username",
+            },
             "copy",
             ItemAction::Copy(fields::Field::Username),
         ));
@@ -1011,7 +1029,10 @@ fn item_menu(
     }
     if offers(fields::Field::CardNumber) {
         copies.push((
-            "Copy Card Number",
+            match item.category {
+                Category::Identity => "Copy ID Number",
+                _ => "Copy Card Number",
+            },
             "copy",
             ItemAction::Copy(fields::Field::CardNumber),
         ));
@@ -1019,10 +1040,17 @@ fn item_menu(
     if offers(fields::Field::CardCvv) {
         copies.push(("Copy CVV", "copy", ItemAction::Copy(fields::Field::CardCvv)));
     }
+    if offers(fields::Field::CardPin) {
+        copies.push(("Copy PIN", "copy", ItemAction::Copy(fields::Field::CardPin)));
+    }
     if item.has_totp {
         copies.push(("Copy 2FA Code", "shield_check", ItemAction::CopyTotp));
     }
-    if has(fields::Field::Website) {
+    if has(fields::Field::Email) {
+        copies.push(("Copy Email", "copy", ItemAction::Copy(fields::Field::Email)));
+    }
+    // An address that could not be told apart from free text is not a link.
+    if has(fields::Field::Website) && !item.website_url.trim().contains(char::is_whitespace) {
         copies.push(("Open Website", "external_link", ItemAction::OpenWebsite));
     }
     let vaults = vaults.to_vec();

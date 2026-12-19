@@ -55,6 +55,17 @@ Versions use calendar numbering: `YEAR.MONTH.PATCH`.
   Importing a sealed backup needs no password.
 - Database items: fields for each database engine, a connection URI and command builder,
   and autofill for database web pages.
+- Credit cards: card type (recognised from the number, or picked from a list), valid-from
+  date, issuing bank, phone numbers, website, PIN, and credit and cash limits. The PIN is
+  hidden like the security code.
+- Identities: first name, initial, last name, gender, birth date, work, address, phone
+  numbers, email, username, and website. An email or phone number saved in the old contact
+  field moves to its own field.
+- Suggested fields: one click adds an interest rate or issue number to a card, or Zalo,
+  Telegram, WhatsApp, or a reminder question and answer to an identity. Their labels can be
+  changed, so any of them can become a field of your own.
+- CLI: `item add` and `item edit` have flags for every card and identity field, and
+  `--field "LABEL=VALUE"` and `--secret-field "LABEL=VALUE"` for custom fields.
 - Extension tests, TypeScript type checking, and a GitHub CI workflow.
 - Custom fields can be **Yes/No** (a switch) or **Date** (a calendar picker, saved as
   `YYYY-MM-DD`), as well as text and hidden.

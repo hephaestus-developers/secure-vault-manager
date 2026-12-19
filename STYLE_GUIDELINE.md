@@ -157,7 +157,7 @@ Mọi chuỗi hiển thị đi qua `tr("...")` (`crates/svm-desktop/src/i18n.rs`
 
 ### 6.3. Bảo vệ Dữ liệu Bí mật khi Chỉnh sửa Từng Phần
 
-`list_items` trả về bản ghi tóm tắt (`to_summary_json()`, không kèm `password`, `totpSecret`, `notes`, `cardNumber`, `cardCvv`, `customFields`). Vì vậy, khi thực hiện thao tác nhanh từ Context Menu hoặc menu (sao chép bí mật, Toggle Favorite, Move to Vault), luôn phải nạp đầy đủ bản ghi qua `Core::get_item(id)` trước khi sao chép hoặc gọi `upsert_item`.
+`list_items` trả về bản ghi tóm tắt (`to_summary_json()`, không kèm `password`, `totpSecret`, `notes`, `cardNumber`, `cardCvv`, `customFields`; `cardDetails` chỉ còn loại thẻ và ngân hàng, `identityDetails` chỉ còn tên, công ty và email). Vì vậy, khi thực hiện thao tác nhanh từ Context Menu hoặc menu (sao chép bí mật, Toggle Favorite, Move to Vault), luôn phải nạp đầy đủ bản ghi qua `Core::get_item(id)` trước khi sao chép hoặc gọi `upsert_item`.
 
 ---
 

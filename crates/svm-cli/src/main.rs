@@ -122,6 +122,187 @@ mod tests {
     }
 
     #[test]
+    fn test_cli_card_fields() {
+        let dir = std::env::temp_dir().join("svm-cli-card-test");
+        let dir = dir.to_str().expect("utf-8 temp dir").to_string();
+        let _ = std::fs::remove_dir_all(&dir);
+        let run = |extra: &[&str]| {
+            let mut args = vec!["svm-cli", "--data-dir", &dir, "--password", "Master!2026"];
+            args.extend_from_slice(extra);
+            execute_cli(&vec_args(&args))
+        };
+        run(&["init"]).expect("init");
+        // Flags before the positionals must not be taken for the item id.
+        let flags = [
+            "--bank",
+            "ACB",
+            "--pin",
+            "4821",
+            "--card-number",
+            "3530111333300000",
+            "--credit-limit",
+            "50000000",
+            "--category",
+            "card",
+        ];
+        let added = run(&[&["item", "add", "--title", "Trip"], &flags[..]].concat()).expect("add");
+        let added = svm_domain::JsonValue::parse(&added).expect("json");
+        let id = added.get_string("id").expect("id");
+
+        let masked = run(&["item", "get", &id]).expect("get");
+        assert!(!masked.contains("4821") && !masked.contains("3530111333300000"));
+        assert!(masked.contains(r#""cardType":"JCB""#), "{masked}");
+        run(&[
+            "item",
+            "edit",
+            "--phone-intl",
+            "+84 28",
+            "--cvv",
+            "123",
+            &id,
+        ])
+        .expect("edit");
+        let shown = run(&["item", "get", &id, "--reveal"]).expect("reveal");
+        for part in [
+            r#""pin":"4821""#,
+            r#""issuingBank":"ACB""#,
+            r#""phoneIntl":"+84 28""#,
+            r#""cardCvv":"123""#,
+        ] {
+            assert!(shown.contains(part), "{part}: {shown}");
+        }
+        assert!(run(&["item", "list", "--search", "acb"])
+            .unwrap()
+            .contains(&id));
+        assert!(run(&["item", "add", "--title", "X", "--pin", "1"]).is_err());
+        // Another type shows none of these fields, so it keeps none.
+        run(&["item", "edit", &id, "--category", "login"]).expect("retype");
+        assert!(!run(&["item", "get", &id, "--reveal"])
+            .unwrap()
+            .contains("cardDetails"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_cli_identity_fields() {
+        let dir = std::env::temp_dir().join("svm-cli-identity-test");
+        let dir = dir.to_str().expect("utf-8 temp dir").to_string();
+        let _ = std::fs::remove_dir_all(&dir);
+        let run = |extra: &[&str]| {
+            let mut args = vec!["svm-cli", "--data-dir", &dir, "--password", "Master!2026"];
+            args.extend_from_slice(extra);
+            execute_cli(&vec_args(&args))
+        };
+        run(&["init"]).expect("init");
+        // Every flag gets its own name as value, to catch swapped targets.
+        let mut add = vec!["item", "add", "--category", "identity", "--title", "Me"];
+        for flag in args::IDENTITY_FLAGS {
+            add.extend([flag, &flag[2..]]);
+        }
+        let added = run(&add).expect("add");
+        let added = svm_domain::JsonValue::parse(&added).expect("json");
+        let id = added.get_string("id").expect("id");
+        let shown = run(&["item", "get", &id, "--reveal"]).expect("reveal");
+        let shown = svm_domain::JsonValue::parse(&shown).expect("json");
+        assert_eq!(shown.get_string("cardNumber").as_deref(), Some("id-number"));
+        let details = shown.get("identityDetails").expect("details");
+        let pairs = details.as_object().expect("object");
+        assert_eq!(pairs.len(), args::IDENTITY_FLAGS.len() - 1);
+        for (key, value) in pairs {
+            let mut flag = String::new();
+            for c in key.chars() {
+                if c.is_ascii_uppercase() {
+                    flag.push('-');
+                }
+                flag.push(c.to_ascii_lowercase());
+            }
+            let flag = if flag == "phone-default" {
+                "phone"
+            } else {
+                &flag
+            };
+            assert_eq!(value.as_str(), Some(flag), "{key}");
+        }
+
+        let masked = run(&["item", "get", &id]).expect("get");
+        assert!(!masked.contains(r#":"id-number""#));
+        assert!(run(&["item", "list", "--search", "company"])
+            .unwrap()
+            .contains(&id));
+        assert!(run(&["item", "edit", &id, "--pin", "1"]).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_cli_custom_and_suggested_fields() {
+        let dir = std::env::temp_dir().join("svm-cli-custom-field-test");
+        let dir = dir.to_str().expect("utf-8 temp dir").to_string();
+        let _ = std::fs::remove_dir_all(&dir);
+        let run = |extra: &[&str]| {
+            let mut args = vec!["svm-cli", "--data-dir", &dir, "--password", "Master!2026"];
+            args.extend_from_slice(extra);
+            execute_cli(&vec_args(&args))
+        };
+        run(&["init"]).expect("init");
+        let add = ["item", "add", "--title", "Me", "--category", "identity"];
+        let fields = [
+            "--field",
+            "zalo=0901",
+            "--field",
+            "Reminder Answer=Rex=1",
+            "--field",
+            "Blog=x",
+            "--secret-field",
+            "Code=s3cret",
+        ];
+        let added = run(&[&add[..], &fields[..]].concat()).expect("add");
+        let added = svm_domain::JsonValue::parse(&added).expect("json");
+        let id = added.get_string("id").expect("id");
+        let load = |reveal: bool| {
+            let mut args = vec!["item", "get", &id];
+            args.extend(reveal.then_some("--reveal"));
+            let json = svm_domain::JsonValue::parse(&run(&args).expect("get")).expect("json");
+            let item = svm_domain::VaultItem::from_json(&json).expect("item");
+            item.custom_fields
+                .into_iter()
+                .map(|f| format!("{}={} {}", f.label, f.value, f.group))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            load(true),
+            [
+                "Zalo=0901 internet",
+                "Reminder Answer=Rex=1 internet",
+                "Blog=x ",
+                "Code=s3cret "
+            ]
+        );
+        assert_eq!(
+            load(false),
+            [
+                "Zalo=0901 internet",
+                "Reminder Answer=******** internet",
+                "Blog=x ",
+                "Code=******** "
+            ]
+        );
+        run(&[
+            "item",
+            "edit",
+            "--field",
+            "Zalo=0902",
+            "--field",
+            "blog=",
+            &id,
+        ])
+        .expect("edit");
+        assert_eq!(load(true)[0], "Zalo=0902 internet");
+        assert_eq!(load(true).len(), 3);
+        assert!(run(&["item", "edit", &id, "--field", "no value"]).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn test_cli_item_edit_move_and_masked_get() {
         let dir = std::env::temp_dir().join("svm-cli-edit-move-test");
         let dir = dir.to_str().expect("utf-8 temp dir").to_string();

@@ -246,6 +246,7 @@ mod tests {
                 value: "1234".into(),
                 kind: svm_domain::FieldKind::Concealed,
                 is_list: false,
+                group: String::new(),
             }],
             ..legacy("f", "octocat", "github.com")
         };

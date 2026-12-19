@@ -36,6 +36,14 @@ pub fn zeroize_vault_item(item: &mut VaultItem) {
     zeroize_string(&mut item.card_number);
     zeroize_string(&mut item.card_expiry);
     zeroize_string(&mut item.card_cvv);
+    for value in item
+        .card_details
+        .values_mut()
+        .into_iter()
+        .chain(item.identity_details.values_mut())
+    {
+        zeroize_string(value);
+    }
     zeroize_string(&mut item.db_type);
     zeroize_string(&mut item.db_host);
     zeroize_string(&mut item.db_name);

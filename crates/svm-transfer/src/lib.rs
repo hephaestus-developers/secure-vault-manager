@@ -63,7 +63,17 @@ mod tests {
                 value: "1111-2222\n3333-4444".to_string(),
                 kind: FieldKind::Concealed,
                 is_list: true,
+                group: "internet".to_string(),
             }],
+            card_details: svm_domain::CardDetails {
+                issuing_bank: "ACB".to_string(),
+                pin: "4821".to_string(),
+                ..Default::default()
+            },
+            identity_details: svm_domain::IdentityDetails {
+                email: "an@example.com".to_string(),
+                ..Default::default()
+            },
             passkeys: vec![passkey("cred-a", "alice"), passkey("cred-b", "alice-work")],
             created_at: 1_700_000_000_000,
             updated_at: 1_766_000_000_000,

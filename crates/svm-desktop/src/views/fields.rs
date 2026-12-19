@@ -1,7 +1,7 @@
 //! Declarative description of the fields each item category shows, shared by
 //! the read-only inspector and the editor.
 
-use svm_domain::{Category, VaultItem};
+use svm_domain::{Category, VaultItem, GROUP_ADDITIONAL, GROUP_INTERNET};
 
 /// Item types the user can pick. Passkeys are part of logins, not a type.
 pub const ALL_CATEGORIES: [Category; 8] = Category::CREATABLE;
@@ -15,6 +15,36 @@ pub enum Field {
     CardNumber,
     CardExpiry,
     CardCvv,
+    CardType,
+    CardValidFrom,
+    CardBank,
+    CardPhoneLocal,
+    CardPhoneTollFree,
+    CardPhoneIntl,
+    CardPin,
+    CardCreditLimit,
+    CardCashLimit,
+    FirstName,
+    Initial,
+    LastName,
+    Gender,
+    BirthDate,
+    Occupation,
+    Company,
+    Department,
+    JobTitle,
+    Street,
+    District,
+    City,
+    State,
+    PostalCode,
+    Country,
+    PhoneDefault,
+    PhoneHome,
+    PhoneCell,
+    PhoneBusiness,
+    Email,
+    InternetUsername,
     DbType,
     DbHost,
     DbPort,
@@ -34,6 +64,16 @@ pub struct FieldSpec {
     pub concealed: bool,
     /// Rendered in a monospace face (keys, fingerprints, numbers).
     pub mono: bool,
+    /// Title of the optional group the field belongs to; `None` for the
+    /// category's primary details.
+    pub group: Option<&'static str>,
+}
+
+impl FieldSpec {
+    const fn within(mut self, group: &'static str) -> Self {
+        self.group = Some(group);
+        self
+    }
 }
 
 const fn spec(field: Field, label: &'static str, placeholder: &'static str) -> FieldSpec {
@@ -43,6 +83,7 @@ const fn spec(field: Field, label: &'static str, placeholder: &'static str) -> F
         placeholder,
         concealed: false,
         mono: false,
+        group: None,
     }
 }
 
@@ -53,6 +94,7 @@ const fn secret(field: Field, label: &'static str, placeholder: &'static str) ->
         placeholder,
         concealed: true,
         mono: true,
+        group: None,
     }
 }
 
@@ -63,6 +105,7 @@ const fn mono(field: Field, label: &'static str, placeholder: &'static str) -> F
         placeholder,
         concealed: false,
         mono: true,
+        group: None,
     }
 }
 
@@ -121,6 +164,30 @@ pub fn section_title(category: Category) -> &'static str {
     }
 }
 
+const CONTACT: &str = "Contact Information";
+const ADDITIONAL: &str = "Additional Details";
+const WORK: &str = "Work";
+const ADDRESS: &str = "Address & Phones";
+const INTERNET: &str = "Internet Details";
+
+/// Titles of the field groups of `category`, in order; `None` is the primary one.
+pub fn groups(category: Category) -> Vec<Option<&'static str>> {
+    let mut groups: Vec<_> = fields(category).iter().map(|s| s.group).collect();
+    groups.dedup();
+    groups
+}
+
+/// Title of the group of `category` that shows custom fields saved under `key`;
+/// `None` when they belong among the item's general custom fields.
+pub fn custom_group(category: Category, key: &str) -> Option<&'static str> {
+    let title = match key {
+        GROUP_ADDITIONAL => ADDITIONAL,
+        GROUP_INTERNET => INTERNET,
+        _ => return None,
+    };
+    groups(category).contains(&Some(title)).then_some(title)
+}
+
 pub fn fields(category: Category) -> Vec<FieldSpec> {
     use Field::*;
     match category {
@@ -136,18 +203,49 @@ pub fn fields(category: Category) -> Vec<FieldSpec> {
         ],
         Category::Card => vec![
             spec(Username, "Cardholder Name", "NAME ON CARD"),
+            spec(CardType, "Card Type", "Visa, Mastercard, JCB..."),
             secret(CardNumber, "Card Number", "4111 2222 3333 4444"),
+            mono(CardValidFrom, "Valid From (MM/YY)", "12/23"),
             mono(CardExpiry, "Expires (MM/YY)", "12/28"),
             secret(CardCvv, "Security Code (CVV)", "123"),
+            spec(CardBank, "Issuing Bank", "Bank name").within(CONTACT),
+            spec(CardPhoneLocal, "Phone (Local)", "1900 1234").within(CONTACT),
+            spec(CardPhoneTollFree, "Phone (Toll Free)", "1800 1234").within(CONTACT),
+            spec(CardPhoneIntl, "Phone (International)", "+84 24 1234 5678").within(CONTACT),
+            spec(Website, "Website", "https://bank.example.com").within(CONTACT),
+            secret(CardPin, "PIN", "Card PIN").within(ADDITIONAL),
+            spec(CardCreditLimit, "Credit Limit", "50,000,000 VND").within(ADDITIONAL),
+            spec(CardCashLimit, "Cash Withdrawal Limit", "10,000,000 VND").within(ADDITIONAL),
         ],
         Category::Identity => vec![
             spec(Username, "Full Name", "Full legal name"),
+            spec(FirstName, "First Name", "First name"),
+            spec(Initial, "Initial", "Middle name or initial"),
+            spec(LastName, "Last Name", "Last name"),
+            spec(Gender, "Gender", "Gender"),
+            mono(BirthDate, "Birth Date", "DD/MM/YYYY"),
             secret(
                 CardNumber,
                 "ID / Passport Number",
                 "National ID or Passport",
             ),
-            spec(Website, "Contact Email / Phone", "contact@domain.com"),
+            spec(Occupation, "Occupation", "Engineer").within(WORK),
+            spec(Company, "Company", "Company name").within(WORK),
+            spec(Department, "Department", "Engineering").within(WORK),
+            spec(JobTitle, "Job Title", "Team Lead").within(WORK),
+            spec(Street, "Street Address", "12 Example Street").within(ADDRESS),
+            spec(District, "Ward / District", "Ward, district").within(ADDRESS),
+            spec(City, "City", "City name").within(ADDRESS),
+            spec(State, "State / Province", "State or province").within(ADDRESS),
+            mono(PostalCode, "Postal Code", "100000").within(ADDRESS),
+            spec(Country, "Country", "Vietnam").within(ADDRESS),
+            spec(PhoneDefault, "Phone (Default)", "0901 234 567").within(ADDRESS),
+            spec(PhoneHome, "Phone (Home)", "024 1234 5678").within(ADDRESS),
+            spec(PhoneCell, "Phone (Cell)", "0901 234 567").within(ADDRESS),
+            spec(PhoneBusiness, "Phone (Business)", "024 1234 5678").within(ADDRESS),
+            spec(Email, "Email", "contact@domain.com").within(INTERNET),
+            spec(Website, "Website", "https://example.com").within(INTERNET),
+            spec(InternetUsername, "Username", "Usual online username").within(INTERNET),
         ],
         Category::SecureNote => vec![],
         Category::SshKey => vec![
@@ -198,6 +296,36 @@ pub fn get(item: &VaultItem, field: Field) -> String {
         CardNumber => item.card_number.clone(),
         CardExpiry => item.card_expiry.clone(),
         CardCvv => item.card_cvv.clone(),
+        CardType => item.card_details.card_type.clone(),
+        CardValidFrom => item.card_details.valid_from.clone(),
+        CardBank => item.card_details.issuing_bank.clone(),
+        CardPhoneLocal => item.card_details.phone_local.clone(),
+        CardPhoneTollFree => item.card_details.phone_toll_free.clone(),
+        CardPhoneIntl => item.card_details.phone_intl.clone(),
+        CardPin => item.card_details.pin.clone(),
+        CardCreditLimit => item.card_details.credit_limit.clone(),
+        CardCashLimit => item.card_details.cash_withdrawal_limit.clone(),
+        FirstName => item.identity_details.first_name.clone(),
+        Initial => item.identity_details.initial.clone(),
+        LastName => item.identity_details.last_name.clone(),
+        Gender => item.identity_details.gender.clone(),
+        BirthDate => item.identity_details.birth_date.clone(),
+        Occupation => item.identity_details.occupation.clone(),
+        Company => item.identity_details.company.clone(),
+        Department => item.identity_details.department.clone(),
+        JobTitle => item.identity_details.job_title.clone(),
+        Street => item.identity_details.street.clone(),
+        District => item.identity_details.district.clone(),
+        City => item.identity_details.city.clone(),
+        State => item.identity_details.state.clone(),
+        PostalCode => item.identity_details.postal_code.clone(),
+        Country => item.identity_details.country.clone(),
+        PhoneDefault => item.identity_details.phone_default.clone(),
+        PhoneHome => item.identity_details.phone_home.clone(),
+        PhoneCell => item.identity_details.phone_cell.clone(),
+        PhoneBusiness => item.identity_details.phone_business.clone(),
+        Email => item.identity_details.email.clone(),
+        InternetUsername => item.identity_details.internet_username.clone(),
         DbType => item.db_type.clone(),
         DbHost => item.db_host.clone(),
         DbPort => {
@@ -229,6 +357,36 @@ pub fn set(item: &mut VaultItem, field: Field, value: String) {
         CardNumber => item.card_number = value,
         CardExpiry => item.card_expiry = value,
         CardCvv => item.card_cvv = value,
+        CardType => item.card_details.card_type = value,
+        CardValidFrom => item.card_details.valid_from = value,
+        CardBank => item.card_details.issuing_bank = value,
+        CardPhoneLocal => item.card_details.phone_local = value,
+        CardPhoneTollFree => item.card_details.phone_toll_free = value,
+        CardPhoneIntl => item.card_details.phone_intl = value,
+        CardPin => item.card_details.pin = value,
+        CardCreditLimit => item.card_details.credit_limit = value,
+        CardCashLimit => item.card_details.cash_withdrawal_limit = value,
+        FirstName => item.identity_details.first_name = value,
+        Initial => item.identity_details.initial = value,
+        LastName => item.identity_details.last_name = value,
+        Gender => item.identity_details.gender = value,
+        BirthDate => item.identity_details.birth_date = value,
+        Occupation => item.identity_details.occupation = value,
+        Company => item.identity_details.company = value,
+        Department => item.identity_details.department = value,
+        JobTitle => item.identity_details.job_title = value,
+        Street => item.identity_details.street = value,
+        District => item.identity_details.district = value,
+        City => item.identity_details.city = value,
+        State => item.identity_details.state = value,
+        PostalCode => item.identity_details.postal_code = value,
+        Country => item.identity_details.country = value,
+        PhoneDefault => item.identity_details.phone_default = value,
+        PhoneHome => item.identity_details.phone_home = value,
+        PhoneCell => item.identity_details.phone_cell = value,
+        PhoneBusiness => item.identity_details.phone_business = value,
+        Email => item.identity_details.email = value,
+        InternetUsername => item.identity_details.internet_username = value,
         DbType => item.db_type = value,
         DbHost => item.db_host = value,
         DbPort => item.db_port = value.trim().parse().unwrap_or(0),
@@ -240,14 +398,35 @@ pub fn set(item: &mut VaultItem, field: Field, value: String) {
     }
 }
 
+fn join_present<const N: usize>(parts: [&String; N], separator: &str) -> String {
+    parts
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .cloned()
+        .collect::<Vec<_>>()
+        .join(separator)
+}
+
 /// One line under the title in the item list.
 pub fn subtitle(item: &VaultItem) -> String {
     match item.category {
-        Category::Card => {
-            if item.card_expiry.is_empty() {
+        Category::Card => join_present(
+            [
+                &item.card_details.card_type,
+                &item.username,
+                &item.card_expiry,
+            ],
+            " · ",
+        ),
+        Category::Identity => {
+            let id = &item.identity_details;
+            let names = [&id.first_name, &id.initial, &id.last_name];
+            if !item.username.is_empty() {
                 item.username.clone()
+            } else if names.iter().any(|name| !name.is_empty()) {
+                join_present(names, " ")
             } else {
-                format!("{} · {}", item.username, item.card_expiry)
+                id.email.clone()
             }
         }
         Category::Wifi => item.wifi_ssid.clone(),
@@ -306,6 +485,95 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn card_fields_come_in_three_groups_and_hide_the_secrets() {
+        let specs = fields(Category::Card);
+        let mut groups: Vec<_> = specs.iter().map(|s| s.group).collect();
+        groups.dedup();
+        assert_eq!(groups, [None, Some(CONTACT), Some(ADDITIONAL)]);
+        let concealed: Vec<_> = specs
+            .iter()
+            .filter(|s| s.concealed)
+            .map(|s| s.field)
+            .collect();
+        assert_eq!(
+            concealed,
+            [Field::CardNumber, Field::CardCvv, Field::CardPin]
+        );
+    }
+
+    #[test]
+    fn every_field_text_is_in_both_catalogs() {
+        for code in ["en", "vi"] {
+            let bytes = crate::assets::resource(&format!("i18n/{code}.json")).unwrap();
+            let catalog = svm_domain::JsonValue::parse(&String::from_utf8_lossy(bytes)).unwrap();
+            for spec in fields(Category::Card)
+                .into_iter()
+                .chain(fields(Category::Identity))
+            {
+                for key in [Some(spec.label), Some(spec.placeholder), spec.group]
+                    .into_iter()
+                    .flatten()
+                {
+                    assert!(catalog.get(key).is_some(), "{code}: {key}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn identity_fields_come_in_four_groups_and_hide_the_secrets() {
+        let specs = fields(Category::Identity);
+        let mut groups: Vec<_> = specs.iter().map(|s| s.group).collect();
+        groups.dedup();
+        assert_eq!(groups, [None, Some(WORK), Some(ADDRESS), Some(INTERNET)]);
+        let concealed: Vec<_> = specs
+            .iter()
+            .filter(|s| s.concealed)
+            .map(|s| s.field)
+            .collect();
+        assert_eq!(concealed, [Field::CardNumber]);
+    }
+
+    #[test]
+    fn every_suggestion_has_a_group_and_a_translation() {
+        let bytes = crate::assets::resource("i18n/vi.json").unwrap();
+        let catalog = svm_domain::JsonValue::parse(&String::from_utf8_lossy(bytes)).unwrap();
+        for s in svm_domain::FIELD_SUGGESTIONS {
+            assert!(custom_group(s.category, s.group).is_some(), "{}", s.label);
+            assert!(catalog.get(s.label).is_some(), "{}", s.label);
+        }
+        assert_eq!(custom_group(Category::Login, GROUP_INTERNET), None);
+    }
+
+    #[test]
+    fn identity_subtitle_falls_back_to_names_then_email() {
+        let mut item = VaultItem {
+            category: Category::Identity,
+            ..Default::default()
+        };
+        item.identity_details.email = "an@example.com".into();
+        assert_eq!(subtitle(&item), "an@example.com");
+        item.identity_details.first_name = "An".into();
+        item.identity_details.last_name = "Nguyen".into();
+        assert_eq!(subtitle(&item), "An Nguyen");
+        item.username = "Nguyễn Văn An".into();
+        assert_eq!(subtitle(&item), "Nguyễn Văn An");
+    }
+
+    #[test]
+    fn card_subtitle_skips_missing_parts() {
+        let mut item = VaultItem {
+            category: Category::Card,
+            card_expiry: "12/28".into(),
+            ..Default::default()
+        };
+        assert_eq!(subtitle(&item), "12/28");
+        item.card_details.card_type = "JCB".into();
+        item.username = "NGUYEN VAN A".into();
+        assert_eq!(subtitle(&item), "JCB · NGUYEN VAN A · 12/28");
     }
 
     #[test]

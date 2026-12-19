@@ -53,6 +53,9 @@ pub struct CustomField {
     /// Trường chứa một danh sách có thứ tự (ví dụ mã khôi phục): `value` lưu
     /// mỗi giá trị trên một dòng. Chỉ áp dụng cho `Text` và `Concealed`.
     pub is_list: bool,
+    /// Nhóm hiển thị của trường trong mục (xem [`crate::suggestion`]); rỗng nghĩa là
+    /// nhóm "Custom Fields" chung.
+    pub group: String,
 }
 
 impl CustomField {
@@ -76,6 +79,9 @@ impl CustomField {
         if self.is_list {
             obj.insert("isList", JsonValue::Bool(true));
         }
+        if !self.group.is_empty() {
+            obj.insert("group", JsonValue::String(self.group.clone()));
+        }
         obj
     }
 
@@ -95,6 +101,7 @@ impl CustomField {
             value,
             kind,
             is_list,
+            group: val.get_string("group").unwrap_or_default(),
         })
     }
 }
@@ -110,6 +117,7 @@ mod tests {
             value: value.into(),
             kind: FieldKind::Concealed,
             is_list,
+            group: String::new(),
         }
     }
 
@@ -127,6 +135,7 @@ mod tests {
         let single = field("line 1\nline 2", false);
         let json = single.to_json();
         assert!(json.get("isList").is_none());
+        assert!(json.get("group").is_none());
         let restored = CustomField::from_json(&json).expect("field");
         assert_eq!(restored.values(), ["line 1\nline 2"]);
     }

@@ -5,7 +5,7 @@ use std::env;
 use svm_crypto::{
     evaluate_password_strength, generate_password, generate_recovery_key, HybridPublicKey,
 };
-use svm_domain::{Category, JsonValue, VaultItem};
+use svm_domain::{field_suggestions, Category, CustomField, FieldKind, JsonValue, VaultItem};
 use svm_ssh_agent::generate_ssh_keypair;
 use svm_storage::VaultStorage;
 use svm_totp::{generate_totp, parse_otpauth_uri};
@@ -16,7 +16,8 @@ use svm_transfer::{
 use svm_vault::{zeroize_vault_item, VaultService};
 
 use crate::args::{
-    command_index, extract_positionals, find_flag_value, has_flag, parse_format_str, print_help,
+    command_index, extract_positionals, find_flag_value, find_flag_values, has_flag,
+    parse_format_str, print_help, CARD_FLAGS, IDENTITY_FLAGS,
 };
 
 /// Arguments in which `--password` means the master password: all of them,
@@ -226,7 +227,7 @@ pub fn execute_cli(args: &[String]) -> Result<String, String> {
                         None => svc.default_vault_id(),
                     };
 
-                    let item = VaultItem {
+                    let mut item = VaultItem {
                         vault_id,
                         title,
                         category: item_category(&cat_str)?,
@@ -238,6 +239,7 @@ pub fn execute_cli(args: &[String]) -> Result<String, String> {
                         totp_secret: totp,
                         ..Default::default()
                     };
+                    set_detail_fields(&mut item, args)?;
                     let id = svc.upsert_item(item).map_err(|e| e.message().to_string())?;
                     Ok(format!(r#"{{"saved":true,"id":"{id}"}}"#))
                 }
@@ -275,6 +277,7 @@ pub fn execute_cli(args: &[String]) -> Result<String, String> {
                         item.category = item_category(&cat)?;
                         changed = true;
                     }
+                    changed |= set_detail_fields(&mut item, args)?;
                     if has_flag(args, "--favorite") || has_flag(args, "--unfavorite") {
                         item.favorite = has_flag(args, "--favorite");
                         changed = true;
@@ -519,6 +522,132 @@ fn resolve_vault_id(svc: &VaultService, key: &str) -> Result<String, String> {
     }
 }
 
+/// Writes the card, identity and custom field flags of `args` into `item`; returns
+/// whether there were any.
+fn set_detail_fields(item: &mut VaultItem, args: &[String]) -> Result<bool, String> {
+    let category = item.category;
+    let card = &mut item.card_details;
+    // In the order of `CARD_FLAGS`.
+    let targets: [&mut String; CARD_FLAGS.len()] = [
+        &mut card.card_type,
+        &mut item.card_number,
+        &mut card.valid_from,
+        &mut item.card_expiry,
+        &mut item.card_cvv,
+        &mut card.issuing_bank,
+        &mut card.phone_local,
+        &mut card.phone_toll_free,
+        &mut card.phone_intl,
+        &mut card.pin,
+        &mut card.credit_limit,
+        &mut card.cash_withdrawal_limit,
+    ];
+    let card_changed = set_flagged(
+        CARD_FLAGS.into_iter().zip(targets),
+        category == Category::Card,
+        "card",
+        args,
+    )?;
+    let identity = &mut item.identity_details;
+    // In the order of `IDENTITY_FLAGS`.
+    let targets: [&mut String; IDENTITY_FLAGS.len()] = [
+        &mut item.card_number,
+        &mut identity.first_name,
+        &mut identity.initial,
+        &mut identity.last_name,
+        &mut identity.gender,
+        &mut identity.birth_date,
+        &mut identity.occupation,
+        &mut identity.company,
+        &mut identity.department,
+        &mut identity.job_title,
+        &mut identity.street,
+        &mut identity.district,
+        &mut identity.city,
+        &mut identity.state,
+        &mut identity.postal_code,
+        &mut identity.country,
+        &mut identity.phone_default,
+        &mut identity.phone_home,
+        &mut identity.phone_cell,
+        &mut identity.phone_business,
+        &mut identity.email,
+        &mut identity.internet_username,
+    ];
+    let identity_changed = set_flagged(
+        IDENTITY_FLAGS.into_iter().zip(targets),
+        category == Category::Identity,
+        "identity",
+        args,
+    )?;
+    let custom_changed = set_custom_fields(item, args)?;
+    Ok(card_changed || identity_changed || custom_changed)
+}
+
+/// Applies `--field` and `--secret-field`: sets the custom field with that label,
+/// adding it if needed, or removes it when the value is empty. A label suggested
+/// for the item's type brings its group and kind.
+fn set_custom_fields(item: &mut VaultItem, args: &[String]) -> Result<bool, String> {
+    let mut changed = false;
+    for (flag, secret) in [("--field", false), ("--secret-field", true)] {
+        for pair in find_flag_values(args, flag) {
+            let (label, value) = pair
+                .split_once('=')
+                .map(|(label, value)| (label.trim(), value))
+                .filter(|(label, _)| !label.is_empty())
+                .ok_or_else(|| format!("{flag} needs LABEL=VALUE"))?;
+            changed = true;
+            let same = |other: &str| other.to_lowercase() == label.to_lowercase();
+            if value.is_empty() {
+                item.custom_fields.retain(|f| !same(&f.label));
+                continue;
+            }
+            if let Some(field) = item.custom_fields.iter_mut().find(|f| same(&f.label)) {
+                field.value = value.to_string();
+                if secret {
+                    field.kind = FieldKind::Concealed;
+                }
+                continue;
+            }
+            let suggested = field_suggestions(item.category).find(|s| same(s.label));
+            item.custom_fields.push(CustomField {
+                id: format!("cf-{}", svm_crypto::generate_uuid_v4()),
+                label: suggested.map_or(label, |s| s.label).to_string(),
+                value: value.to_string(),
+                kind: match suggested {
+                    _ if secret => FieldKind::Concealed,
+                    Some(s) => s.kind,
+                    None => FieldKind::Text,
+                },
+                is_list: false,
+                group: suggested.map_or("", |s| s.group).to_string(),
+            });
+        }
+    }
+    Ok(changed)
+}
+
+/// Writes the value of each flag present in `args` to its target. Flags of
+/// another item type are refused: the item would not show their values.
+fn set_flagged<'a>(
+    targets: impl Iterator<Item = (&'static str, &'a mut String)>,
+    allowed: bool,
+    category: &str,
+    args: &[String],
+) -> Result<bool, String> {
+    let mut changed = false;
+    for (flag, target) in targets {
+        if let Some(value) = find_flag_value(args, flag) {
+            if !allowed {
+                return Err(format!("{flag} is only for --category {category} items"));
+            }
+            *target = value;
+            changed = true;
+        }
+    }
+    Ok(changed)
+}
+
 /// Replaces secret values with a placeholder so `item get` does not print
 /// them unless `--reveal` is given.
 fn mask_secrets(item: &mut VaultItem) {
@@ -533,8 +662,9 @@ fn mask_secrets(item: &mut VaultItem) {
     mask(&mut item.totp_secret);
     mask(&mut item.card_number);
     mask(&mut item.card_cvv);
+    mask(&mut item.card_details.pin);
     for field in &mut item.custom_fields {
-        if field.kind == svm_domain::FieldKind::Concealed {
+        if field.kind == FieldKind::Concealed {
             mask(&mut field.value);
         }
     }
