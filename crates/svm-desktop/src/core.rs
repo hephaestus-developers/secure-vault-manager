@@ -217,6 +217,13 @@ impl Core {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
+    /// Keeps the core busy, as an unlock does while it checks the password.
+    #[cfg(test)]
+    pub fn hold_for(&self, time: std::time::Duration) {
+        let _guard = self.lock();
+        std::thread::sleep(time);
+    }
+
     pub fn is_biometric_available() -> bool {
         svm_core::is_biometric_available()
     }

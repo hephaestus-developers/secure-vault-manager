@@ -8,7 +8,8 @@ use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu};
 use gpui_kit::component::{h_flex, TitleBar};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    div, px, AnyView, App, Context, Entity, MouseButton, MouseDownEvent, SharedString, Window,
+    div, px, AnyView, App, Context, Entity, MouseButton, MouseDownEvent, SharedString,
+    StyleRefinement, Task, Window,
 };
 
 use super::{
@@ -31,6 +32,10 @@ pub struct AppRoot {
     screen: Option<(Screen, AnyView)>,
     /// The lock screen on show, kept to play its opening after the unlock.
     lock: Option<Entity<LockScreen>>,
+    /// Waits for the lock's last spin before the workspace is built.
+    releasing: Option<Task<()>>,
+    /// That spin is over.
+    released: bool,
     /// The vault door opening over the workspace.
     opening: Option<Entity<LockScreen>>,
     /// The prompt currently on screen, if any.
@@ -48,9 +53,13 @@ impl AppRoot {
             state,
             screen: None,
             lock: None,
+            releasing: None,
+            released: false,
             opening: None,
             shown_prompt: None,
         };
+        // The last window may have closed while its door was opening.
+        this.state.update(cx, |s, cx| s.hold_favicons(false, cx));
         // Prompts may have queued while no window was open.
         let entity = cx.entity().downgrade();
         window.defer(cx, move |window, cx| {
@@ -263,9 +272,18 @@ impl AppRoot {
 
     fn screen_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyView {
         let wanted = self.state.read(cx).screen();
+        if wanted != Screen::Main {
+            // Locked again during the last spin.
+            self.releasing = None;
+            self.released = false;
+        }
         if let Some((screen, view)) = &self.screen {
             if *screen == wanted {
                 return view.clone();
+            }
+            let view = view.clone();
+            if wanted == Screen::Main && self.spin_lock(cx) {
+                return view;
             }
         }
         let state = self.state.clone();
@@ -273,7 +291,7 @@ impl AppRoot {
         self.opening = None;
         if let Some(lock) = self.lock.take() {
             if wanted == Screen::Main && !cx.reduce_motion() {
-                self.open_door(lock, cx);
+                self.open_door(lock, window, cx);
             }
         }
         let view: AnyView = match wanted {
@@ -300,21 +318,49 @@ impl AppRoot {
         view
     }
 
+    /// Plays the lock's last spin, and says whether it is still playing. Building
+    /// the workspace holds up a few frames: done after the spin, while nothing
+    /// moves, that cannot be seen.
+    fn spin_lock(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(lock) = self.lock.as_ref().filter(|_| !cx.reduce_motion()) else {
+            return false;
+        };
+        if self.releasing.is_some() {
+            return !self.released;
+        }
+        lock.update(cx, |lock, cx| lock.release(cx));
+        self.releasing = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(vault_door::RELEASE).await;
+            let _ = this.update(cx, |this, cx| {
+                this.released = true;
+                cx.notify();
+            });
+        }));
+        true
+    }
+
     /// Keeps the lock screen over the workspace until its door is open.
-    fn open_door(&mut self, lock: Entity<LockScreen>, cx: &mut Context<Self>) {
+    fn open_door(&mut self, lock: Entity<LockScreen>, window: &mut Window, cx: &mut Context<Self>) {
         lock.update(cx, |lock, cx| lock.open(cx));
         let id = lock.entity_id();
-        self.opening = Some(lock);
-        cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(vault_door::OPENING).await;
-            let _ = this.update(cx, |this, cx| {
-                if this.opening.as_ref().is_some_and(|l| l.entity_id() == id) {
-                    this.opening = None;
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
+        self.opening = Some(lock.clone());
+        self.state.update(cx, |s, cx| s.hold_favicons(true, cx));
+        // This frame also builds the workspace, which takes longer than the
+        // others. The time counts from the next one, so no motion is skipped.
+        cx.on_next_frame(window, move |_, _, cx| {
+            lock.update(cx, |lock, _| lock.restart_opening());
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(vault_door::OPENING).await;
+                let _ = this.update(cx, |this, cx| {
+                    if this.opening.as_ref().is_some_and(|l| l.entity_id() == id) {
+                        this.opening = None;
+                        this.state.update(cx, |s, cx| s.hold_favicons(false, cx));
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+        });
     }
 
     fn render_title_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -626,13 +672,17 @@ impl Render for AppRoot {
                 }
             }))
             .child(self.render_title_bar(cx))
-            .child(div().relative().flex_1().min_h_0().child(screen).when_some(
-                self.opening.clone(),
-                |el, door| {
-                    // Takes the clicks meant for what it still covers.
-                    el.child(div().absolute().inset_0().occlude().child(door))
-                },
-            ))
+            .child(div().relative().flex_1().min_h_0().map(|el| {
+                match self.opening.clone() {
+                    // Every frame moves only the door: what is behind it is
+                    // drawn again only when it changes.
+                    Some(door) => el
+                        .child(screen.cached(StyleRefinement::default().size_full()))
+                        // Takes the clicks meant for what it still covers.
+                        .child(div().absolute().inset_0().occlude().child(door)),
+                    None => el.child(screen),
+                }
+            }))
     }
 }
 
@@ -682,13 +732,65 @@ mod tests {
                 (r.screen.as_ref().map(|(s, _)| *s), r.opening.is_some())
             })
         };
+        // The workspace is built only once the lock has stopped turning.
+        let opens = |cx: &mut gpui_kit::TestAppContext| {
+            assert_eq!(shown(cx), (Some(Screen::Locked), false));
+            cx.executor().advance_clock(vault_door::RELEASE);
+            assert_eq!(shown(cx), (Some(Screen::Main), true));
+        };
+        let next_frame = |cx: &mut gpui_kit::TestAppContext| {
+            cx.update_window(window.into(), |_, window, cx| {
+                window.simulate_next_frame(cx);
+                window.draw(cx).clear(cx);
+            })
+            .expect("frame");
+        };
+        let workspace_renders = |cx: &mut gpui_kit::TestAppContext| {
+            root.read_with(cx, |r, cx| {
+                let (_, view) = r.screen.clone().expect("screen");
+                view.downcast::<Workspace>()
+                    .expect("workspace")
+                    .read(cx)
+                    .renders
+            })
+        };
         assert_eq!(shown(cx), (Some(Screen::Locked), false));
+
+        // The lock keeps turning while the core is busy with the password.
+        let busy = {
+            let core = core.clone();
+            std::thread::spawn(move || core.hold_for(std::time::Duration::from_secs(2)))
+        };
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        let drawing = std::time::Instant::now();
+        for _ in 0..3 {
+            next_frame(cx);
+        }
+        assert!(drawing.elapsed() < std::time::Duration::from_secs(1));
+        busy.join().expect("core");
+
         unlock(cx);
-        assert_eq!(shown(cx), (Some(Screen::Main), true));
+        opens(cx);
         // Locked again before the door was open: nothing of the vault stays.
         state.update(cx, |s, cx| s.lock(cx));
         assert_eq!(shown(cx), (Some(Screen::Locked), false));
 
+        // Locked again while the vault was being read: it is not shown.
+        unlock(cx);
+        state.update(cx, |s, cx| s.lock(cx));
+        assert_eq!(shown(cx), (Some(Screen::Locked), false));
+
+        // Locked again during the last spin: the door stays shut.
+        unlock(cx);
+        assert_eq!(shown(cx), (Some(Screen::Locked), false));
+        state.update(cx, |s, cx| s.lock(cx));
+        cx.executor().advance_clock(vault_door::RELEASE);
+        assert_eq!(shown(cx), (Some(Screen::Locked), false));
+
+        unlock(cx);
+        opens(cx);
+        state.update(cx, |s, cx| s.lock(cx));
+        assert_eq!(shown(cx), (Some(Screen::Locked), false));
         // The password can be typed while the door is still closing.
         cx.update_window(window.into(), |_, window, cx| {
             use gpui_kit::test::TestWindowExt as _;
@@ -702,7 +804,18 @@ mod tests {
         assert_eq!(typed, "x");
 
         unlock(cx);
-        assert_eq!(shown(cx), (Some(Screen::Main), true));
+        opens(cx);
+        // The moving door does not draw the workspace again; a change does.
+        next_frame(cx);
+        let before = workspace_renders(cx);
+        for _ in 0..3 {
+            next_frame(cx);
+        }
+        assert_eq!(workspace_renders(cx), before);
+        state.update(cx, |s, cx| s.reload_items(cx));
+        cx.run_until_parked();
+        next_frame(cx);
+        assert!(workspace_renders(cx) > before);
         cx.executor().advance_clock(vault_door::OPENING);
         assert_eq!(shown(cx), (Some(Screen::Main), false));
 

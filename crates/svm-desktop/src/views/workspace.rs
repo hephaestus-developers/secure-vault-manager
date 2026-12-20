@@ -65,6 +65,8 @@ impl Filter {
 }
 
 pub struct Workspace {
+    #[cfg(test)]
+    pub renders: usize,
     focus_handle: FocusHandle,
     state: Entity<AppState>,
     search: Entity<InputState>,
@@ -173,12 +175,15 @@ impl Workspace {
         let new_item_state = state.clone();
         window.defer(cx, move |window, cx| {
             window.focus(&handle, cx);
+            let _ = workspace.update(cx, |this, cx| this.show_notice(window, cx));
             // `svm --new-item` launched while the vault was locked.
             if new_item_state.update(cx, |s, _| s.take_new_item_request()) {
                 let _ = workspace.update(cx, |this, cx| this.new_item(window, cx));
             }
         });
         let mut this = Self {
+            #[cfg(test)]
+            renders: 0,
             focus_handle,
             state,
             search,
@@ -191,7 +196,7 @@ impl Workspace {
             placeholder_lang: language(),
             _subscriptions: subscriptions,
         };
-        this.state.update(cx, |s, cx| s.reload_items(cx));
+        // The items were read before the vault was shown.
         this.recompute(cx);
         this
     }
@@ -953,6 +958,10 @@ impl Workspace {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(test)]
+        {
+            self.renders += 1;
+        }
         self.sync_visible(cx);
         if self.placeholder_lang != language() {
             self.placeholder_lang = language();
@@ -1329,7 +1338,9 @@ mod tests {
         let state = cx.update(|cx| {
             gpui_kit::init(cx);
             crate::theme::init(false, cx);
-            AppState::for_test(core, cx)
+            let state = AppState::for_test(core, cx);
+            state.update(cx, |s, cx| s.reload_items(cx));
+            state
         });
         let mut view = None;
         let window = cx.open_window(gpui_kit::size(px(1200.), px(800.)), |window, cx| {

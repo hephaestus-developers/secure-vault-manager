@@ -12,16 +12,16 @@ use crate::{assets, theme::Palette};
 
 /// One turn of the lock while the password is being checked.
 const TURN: Duration = Duration::from_millis(1200);
+/// The lock getting up to that speed.
+const RAMP: Duration = Duration::from_millis(100);
 /// The lock settling back after a failed attempt.
 const RETURN: Duration = Duration::from_millis(350);
 /// The last spin once the vault is open, with the rim turning green.
-const SPIN: Duration = Duration::from_millis(500);
-/// The leaves sliding apart, after the spin.
-const SLIDE: Duration = Duration::from_millis(650);
+pub const RELEASE: Duration = Duration::from_millis(500);
 /// The password panel fading out.
 const FADE: Duration = Duration::from_millis(200);
-/// The whole opening, from the unlock to the leaves being out of sight.
-pub const OPENING: Duration = Duration::from_millis(1150);
+/// The leaves sliding apart, after the spin.
+pub const OPENING: Duration = Duration::from_millis(650);
 
 /// The leaves meeting again when the vault is locked.
 const CLOSE: Duration = Duration::from_millis(450);
@@ -45,10 +45,16 @@ pub enum Motion {
     Closing {
         since: Instant,
     },
-    /// It was right: spin, then open.
-    Opening {
+    /// It was right: a last spin, with the rim turning green.
+    Releasing {
         since: Instant,
         from: f32,
+        /// How fast it was turning, in degrees per second.
+        speed: f32,
+    },
+    /// Then the leaves slide apart.
+    Opening {
+        since: Instant,
     },
 }
 
@@ -81,7 +87,32 @@ fn ease_in_out(t: f32) -> f32 {
     }
 }
 
+/// From 0 to `distance` as `t` goes from 0 to 1, starting at `speed` (per unit of
+/// `t`) and slowing down to a stop.
+fn glide(t: f32, distance: f32, speed: f32) -> f32 {
+    speed * t * (1. - t).powi(2) + distance * t * t * (3. - 2. * t)
+}
+
+/// Degrees turned after `elapsed`, and the speed in degrees per second.
+fn turning(elapsed: Duration) -> (f32, f32) {
+    let full = 360. / TURN.as_secs_f32();
+    let (t, ramp) = (elapsed.as_secs_f32(), RAMP.as_secs_f32());
+    if t < ramp {
+        (full * t * t / (2. * ramp), full * t / ramp)
+    } else {
+        (full * (t - ramp / 2.), full)
+    }
+}
+
 impl Motion {
+    /// How fast the lock turns now, in degrees per second.
+    pub fn speed(self, now: Instant) -> f32 {
+        match self {
+            Self::Turning { since } => turning(now.duration_since(since)).1,
+            _ => 0.,
+        }
+    }
+
     pub fn frame(self, now: Instant) -> Frame {
         let still = Frame {
             angle: 0.,
@@ -93,7 +124,7 @@ impl Motion {
         match self {
             Self::Still => still,
             Self::Turning { since } => Frame {
-                angle: now.duration_since(since).as_secs_f32() / TURN.as_secs_f32() * 360. % 360.,
+                angle: turning(now.duration_since(since)).0 % 360.,
                 moving: true,
                 ..still
             },
@@ -119,16 +150,27 @@ impl Motion {
                     moving: elapsed < CLOSE + LATCH,
                 }
             }
-            Self::Opening { since, from } => {
+            Self::Releasing { since, from, speed } => {
                 let elapsed = now.duration_since(since);
+                let t = progress(elapsed, RELEASE);
                 // At least half a turn more, ending upright.
                 let rest = ((from + 180.) / 360.).ceil() * 360.;
                 Frame {
-                    angle: from + (rest - from) * ease_out(progress(elapsed, SPIN)),
-                    unlocked: progress(elapsed, SPIN),
-                    open: ease_in_out(progress(elapsed.saturating_sub(SPIN), SLIDE)),
+                    angle: from + glide(t, rest - from, speed * RELEASE.as_secs_f32()),
+                    unlocked: t,
                     panel_opacity: 1. - progress(elapsed, FADE),
-                    moving: elapsed < OPENING,
+                    moving: t < 1.,
+                    ..still
+                }
+            }
+            Self::Opening { since } => {
+                let t = progress(now.duration_since(since), OPENING);
+                Frame {
+                    unlocked: 1.,
+                    open: ease_in_out(t),
+                    panel_opacity: 0.,
+                    moving: t < 1.,
+                    ..still
                 }
             }
         }
@@ -239,16 +281,22 @@ mod tests {
     #[test]
     fn the_door_opens_only_after_the_lock_has_turned_green() {
         let since = Instant::now();
-        let at =
-            |ms| Motion::Opening { since, from: 200. }.frame(since + Duration::from_millis(ms));
-        assert_eq!((at(0).angle, at(0).unlocked, at(0).open), (200., 0., 0.));
-        assert_eq!(
-            (at(500).angle, at(500).unlocked, at(500).open),
-            (720., 1., 0.)
-        );
-        assert!(at(800).open > 0. && at(800).open < 1. && at(800).moving);
-        assert_eq!((at(1150).open, at(1150).moving), (1., false));
-        assert_eq!(SPIN + SLIDE, OPENING);
+        let release = Motion::Releasing {
+            since,
+            from: 200.,
+            speed: 0.,
+        };
+        let start = release.frame(since);
+        assert_eq!((start.angle, start.unlocked, start.open), (200., 0., 0.));
+        let end = release.frame(since + RELEASE);
+        assert_eq!((end.angle, end.unlocked, end.open), (720., 1., 0.));
+        assert!(!end.moving);
+
+        // The slide takes over from there, upright and green.
+        let at = |ms| Motion::Opening { since }.frame(since + Duration::from_millis(ms));
+        assert_eq!((at(0).angle, at(0).unlocked, at(0).open), (0., 1., 0.));
+        assert!(at(300).open > 0. && at(300).open < 1. && at(300).moving);
+        assert_eq!((at(650).open, at(650).moving), (1., false));
     }
 
     #[test]
@@ -269,11 +317,28 @@ mod tests {
     fn a_failed_attempt_brings_the_lock_back_without_green() {
         let since = Instant::now();
         let turning = Motion::Turning { since }.frame(since + Duration::from_millis(300));
-        assert!((turning.angle - 90.).abs() < 0.1 && turning.moving);
+        // 90 degrees at full speed, less what getting up to it costs.
+        assert!((turning.angle - 75.).abs() < 0.1 && turning.moving);
         for (from, rest) in [(90., 0.), (270., 360.)] {
             let end = Motion::Returning { since, from }.frame(since + RETURN);
             assert_eq!((end.angle, end.unlocked, end.open), (rest, 0., 0.));
             assert!(!end.moving);
         }
+    }
+
+    #[test]
+    fn the_lock_keeps_its_speed_when_the_door_opens() {
+        let since = Instant::now();
+        let open_at = since + Duration::from_millis(900);
+        let turning = Motion::Turning { since };
+        let release = Motion::Releasing {
+            since: open_at,
+            from: turning.frame(open_at).angle,
+            speed: turning.speed(open_at),
+        };
+        let step = Duration::from_millis(4);
+        let before = turning.frame(open_at).angle - turning.frame(open_at - step).angle;
+        let after = release.frame(open_at + step).angle - release.frame(open_at).angle;
+        assert!((after - before).abs() < 0.3, "{before} then {after}");
     }
 }

@@ -12,7 +12,7 @@ use gpui_kit::{App, AppContext, ClipboardItem, Context, Entity, EventEmitter, Im
 use svm_domain::{JsonValue, VaultItem, VaultProfile};
 
 use crate::{
-    core::{Core, CoreEvent, PromptRequest},
+    core::{Core, CoreEvent, PromptRequest, VaultList},
     i18n::{self, tr_args, Language},
     logo, platform, theme,
 };
@@ -64,6 +64,50 @@ pub enum ItemCommand {
     Trash,
 }
 
+/// Items ready to be listed.
+struct ListedItems {
+    items: Vec<VaultItem>,
+    logos: HashMap<String, Arc<Image>>,
+}
+
+impl ListedItems {
+    /// Decodes the logos here once rather than for every row drawn.
+    fn new(mut items: Vec<VaultItem>) -> Self {
+        let logos = items
+            .iter_mut()
+            .filter_map(|item| {
+                let icon = std::mem::take(&mut item.custom_icon);
+                Some((item.id.clone(), logo::image(&icon)?))
+            })
+            .collect();
+        Self { items, logos }
+    }
+}
+
+/// What the workspace shows first, read while the lock screen is still up.
+struct LoadedVault {
+    migration: Option<(usize, usize)>,
+    vaults: VaultList,
+    items: Result<ListedItems, String>,
+}
+
+impl LoadedVault {
+    fn read(core: &Core, active_vault: String) -> Self {
+        let migration = core.take_passkey_migration();
+        let vaults = core.list_vaults();
+        let active = if vaults.vaults.iter().any(|v| v.id == active_vault) {
+            active_vault
+        } else {
+            primary_vault(&vaults.vaults)
+        };
+        Self {
+            migration,
+            items: core.list_items(&active).map(ListedItems::new),
+            vaults,
+        }
+    }
+}
+
 pub struct AppState {
     pub core: Core,
     /// A message for the workspace to show once ([`AppState::take_notice`]).
@@ -97,6 +141,12 @@ pub struct AppState {
     /// Hosts whose icon is still to be fetched, and how many fetches are running.
     favicon_queue: VecDeque<String>,
     favicon_fetches: usize,
+    /// Icons wait while the vault door opens.
+    favicons_held: bool,
+    /// The vault is open and being read; see [`Self::mark_unlocked`].
+    loading: bool,
+    /// The vault was locked or changed since that reading began.
+    load_outdated: bool,
     /// A new item was requested from the command line; the workspace opens
     /// the editor once the vault is unlocked.
     new_item_requested: bool,
@@ -130,6 +180,9 @@ impl AppState {
             favicons: HashMap::new(),
             favicon_queue: VecDeque::new(),
             favicon_fetches: 0,
+            favicons_held: false,
+            loading: false,
+            load_outdated: false,
             new_item_requested: false,
             pending_prompts: Vec::new(),
         });
@@ -163,7 +216,7 @@ impl AppState {
         cx.spawn(async move |cx| {
             while session_locks.next().await.is_some() {
                 let alive = weak.update(cx, |this, cx| {
-                    if this.unlocked && this.setting_bool("lock_on_sleep", true) {
+                    if (this.unlocked || this.loading) && this.setting_bool("lock_on_sleep", true) {
                         this.lock(cx);
                     }
                 });
@@ -198,6 +251,9 @@ impl AppState {
             favicons: HashMap::new(),
             favicon_queue: VecDeque::new(),
             favicon_fetches: 0,
+            favicons_held: false,
+            loading: false,
+            load_outdated: false,
             new_item_requested: false,
             pending_prompts: Vec::new(),
         })
@@ -361,6 +417,7 @@ impl AppState {
             CoreEvent::VaultLocked => self.mark_locked(cx),
             CoreEvent::VaultUnlocked => self.mark_unlocked(cx),
             CoreEvent::ItemsChanged => {
+                self.load_outdated = true;
                 self.refresh_vaults();
                 self.reload_items(cx);
             }
@@ -395,17 +452,52 @@ impl AppState {
         self.notice.take()
     }
 
+    /// Loads the vault off the UI thread, where the lock keeps turning, and then
+    /// shows it.
     pub fn mark_unlocked(&mut self, cx: &mut Context<Self>) {
-        self.notice = self
-            .core
-            .take_passkey_migration()
-            .map(|(merged, converted)| migration_notice(merged, converted));
+        // Told twice: by the core's event and by whoever asked for the unlock.
+        if self.unlocked || self.loading {
+            return;
+        }
+        self.loading = true;
+        self.load_outdated = false;
+        let core = self.core.clone();
+        let active = self.active_vault.clone();
+        cx.spawn(async move |this, cx| {
+            let loaded = cx
+                .background_spawn(async move { LoadedVault::read(&core, active) })
+                .await;
+            let _ = this.update(cx, |this, cx| this.show_loaded(loaded, cx));
+        })
+        .detach();
+    }
+
+    fn show_loaded(&mut self, loaded: LoadedVault, cx: &mut Context<Self>) {
+        self.loading = false;
+        if let Some((merged, converted)) = loaded.migration {
+            self.notice = Some(migration_notice(merged, converted));
+        }
+        if !self.core.is_unlocked() {
+            // Locked again meanwhile: the lock screen goes back to rest.
+            cx.emit(AppEvent::Locked);
+            cx.notify();
+            return;
+        }
+        if self.load_outdated {
+            self.mark_unlocked(cx);
+            return;
+        }
         // Some settings are kept inside the vault.
         self.settings = self.core.settings();
-        self.refresh_vaults();
+        self.apply_vaults(loaded.vaults);
         self.unlocked = true;
         self.last_activity = Instant::now();
-        self.reload_items(cx);
+        match loaded.items {
+            Ok(items) => self.show_items(items),
+            Err(err) => eprintln!("[state] list_items failed: {err}"),
+        }
+        cx.emit(AppEvent::ItemsReloaded);
+        cx.notify();
     }
 
     pub fn lock(&mut self, cx: &mut Context<Self>) {
@@ -414,12 +506,14 @@ impl AppState {
     }
 
     fn mark_locked(&mut self, cx: &mut Context<Self>) {
+        self.load_outdated = true;
         if !self.unlocked {
             return;
         }
         self.unlocked = false;
         self.set_items(Vec::new());
         self.selected_item = None;
+        self.favicons_held = false;
         // The next unlock opens a fresh workspace with the sidebar expanded.
         self.sidebar_collapsed = false;
         self.favicons.clear();
@@ -440,6 +534,10 @@ impl AppState {
     /// Re-reads the vault list; keeps the active vault when it still exists.
     pub fn refresh_vaults(&mut self) {
         let list = self.core.list_vaults();
+        self.apply_vaults(list);
+    }
+
+    fn apply_vaults(&mut self, list: VaultList) {
         self.configured = list.configured || !list.vaults.is_empty();
         if !list.vaults.iter().any(|v| v.id == self.active_vault) {
             self.active_vault = primary_vault(&list.vaults);
@@ -467,6 +565,7 @@ impl AppState {
         self.configured = false;
         self.vaults.clear();
         self.set_items(Vec::new());
+        self.favicons_held = false;
         self.favicons.clear();
         self.favicon_queue.clear();
         self.settings = self.core.settings();
@@ -483,16 +582,13 @@ impl AppState {
         }
     }
 
-    fn set_items(&mut self, mut items: Vec<VaultItem>) {
-        // Decoded here once rather than for every row drawn.
-        self.logos = items
-            .iter_mut()
-            .filter_map(|item| {
-                let icon = std::mem::take(&mut item.custom_icon);
-                Some((item.id.clone(), logo::image(&icon)?))
-            })
-            .collect();
-        self.items = items;
+    fn set_items(&mut self, items: Vec<VaultItem>) {
+        self.show_items(ListedItems::new(items));
+    }
+
+    fn show_items(&mut self, listed: ListedItems) {
+        self.logos = listed.logos;
+        self.items = listed.items;
         self.items_revision += 1;
     }
 
@@ -561,7 +657,20 @@ impl AppState {
             self.favicons.insert(host.clone(), None);
             self.favicon_queue.push_back(host);
         }
-        while self.favicon_fetches < MAX_FAVICON_FETCHES && self.fetch_next_favicon(cx) {}
+        self.start_favicon_fetches(cx);
+    }
+
+    /// While held, requested icons wait: each one that arrives redraws the window.
+    pub fn hold_favicons(&mut self, hold: bool, cx: &mut Context<Self>) {
+        self.favicons_held = hold;
+        self.start_favicon_fetches(cx);
+    }
+
+    fn start_favicon_fetches(&mut self, cx: &mut Context<Self>) {
+        while !self.favicons_held
+            && self.favicon_fetches < MAX_FAVICON_FETCHES
+            && self.fetch_next_favicon(cx)
+        {}
     }
 
     /// Starts fetching the next queued icon; `false` when there is none.
@@ -591,7 +700,7 @@ impl AppState {
             }
             let _ = this.update(cx, |this, cx| {
                 this.favicon_fetches -= 1;
-                this.fetch_next_favicon(cx);
+                this.start_favicon_fetches(cx);
             });
         })
         .detach();
@@ -776,5 +885,39 @@ mod tests {
             Some(ImageFormat::Svg)
         ));
         assert!(sniff_image_format(b"<html>").is_none());
+    }
+
+    #[gpui_kit::test]
+    fn a_change_while_the_vault_is_read_is_not_missed(cx: &mut gpui_kit::TestAppContext) {
+        let dir = std::env::temp_dir().join("svm-desktop-load-outdated");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let core = Core::open_at(&dir);
+        core.create_initial_vault("Personal", "correct horse battery", "recovery-key")
+            .expect("vault");
+        core.lock_vault().expect("lock");
+        let state = cx.update(|cx| AppState::for_test(core.clone(), cx));
+        let vault = state.read_with(cx, |s, _| s.primary_vault_id());
+        core.unlock(&vault, "correct horse battery")
+            .expect("unlock");
+        state.update(cx, |s, cx| {
+            s.loading = true;
+            let before = LoadedVault::read(&core, vault.clone());
+            core.upsert_item(&VaultItem {
+                title: "Added meanwhile".into(),
+                vault_id: vault.clone(),
+                ..Default::default()
+            })
+            .expect("item");
+            s.on_core_event(CoreEvent::ItemsChanged, cx);
+            s.show_loaded(before, cx);
+            assert!(!s.unlocked);
+        });
+        cx.run_until_parked();
+        state.read_with(cx, |s, _| {
+            assert!(s.unlocked);
+            assert_eq!(s.items.len(), 1);
+        });
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

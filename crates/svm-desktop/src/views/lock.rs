@@ -2,7 +2,7 @@
 //! access with the emergency recovery key and a new master password. Drawn as a
 //! vault door that opens onto the workspace (see [`vault_door`]).
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::Disableable as _;
@@ -13,7 +13,7 @@ use super::vault_door::{self, Motion};
 use crate::{
     core::Core,
     i18n::{language, tr, Language},
-    state::AppState,
+    state::{AppEvent, AppState},
     theme::{metrics, Palette},
     widgets::{self, Tone},
 };
@@ -25,10 +25,22 @@ pub struct LockScreen {
     new_password: Entity<InputState>,
     confirm_password: Entity<InputState>,
     recovery_mode: bool,
+    /// Whether biometric unlock is offered. Never asked for while rendering: the
+    /// core does not answer until the password is checked, which froze the lock.
+    biometric: bool,
     busy: bool,
     motion: Motion,
     error: Option<SharedString>,
     placeholder_lang: Language,
+}
+
+/// How often the lock screen looks whether biometric unlock can be offered.
+const BIOMETRIC_CHECK: Duration = Duration::from_secs(3);
+
+/// Only when the platform supports it *and* the user turned it on: availability
+/// alone showed the button after "Biometric Unlock" was switched off in Settings.
+fn offers_biometric(core: &Core) -> bool {
+    Core::is_biometric_available() && core.is_biometric_enabled()
 }
 
 impl LockScreen {
@@ -56,13 +68,47 @@ impl LockScreen {
             })
             .detach();
         }
+        cx.subscribe(&state, |this, _, event: &AppEvent, cx| {
+            // Locked again before the vault could be shown.
+            if matches!(event, AppEvent::Locked)
+                && matches!(
+                    this.motion,
+                    Motion::Turning { .. } | Motion::Releasing { .. }
+                )
+            {
+                this.motion = Motion::Still;
+                cx.notify();
+            }
+        })
+        .detach();
         input.update(cx, |input, cx| input.focus(window, cx));
+        let core = state.read(cx).core.clone();
+        let biometric = offers_biometric(&core);
+        // The keyring may become available after the app has started.
+        cx.spawn(async move |this, cx| loop {
+            cx.background_executor().timer(BIOMETRIC_CHECK).await;
+            let core = core.clone();
+            let offered = cx
+                .background_spawn(async move { offers_biometric(&core) })
+                .await;
+            let alive = this.update(cx, |this, cx| {
+                if this.biometric != offered {
+                    this.biometric = offered;
+                    cx.notify();
+                }
+            });
+            if alive.is_err() {
+                break;
+            }
+        })
+        .detach();
         Self {
             state,
             input,
             new_password,
             confirm_password,
             recovery_mode: false,
+            biometric,
             busy: false,
             motion: Motion::Still,
             error: None,
@@ -70,16 +116,32 @@ impl LockScreen {
         }
     }
 
-    /// Plays the opening over the workspace; the window drops this view after
-    /// [`vault_door::OPENING`].
-    pub fn open(&mut self, cx: &mut Context<Self>) {
+    /// Turns the lock green, for [`vault_door::RELEASE`].
+    pub fn release(&mut self, cx: &mut Context<Self>) {
         let now = Instant::now();
         self.error = None;
-        self.motion = Motion::Opening {
+        self.motion = Motion::Releasing {
             since: now,
             from: self.motion.frame(now).angle,
+            speed: self.motion.speed(now),
         };
         cx.notify();
+    }
+
+    /// Slides the door open over the workspace; the window drops this view after
+    /// [`vault_door::OPENING`].
+    pub fn open(&mut self, cx: &mut Context<Self>) {
+        self.motion = Motion::Opening {
+            since: Instant::now(),
+        };
+        cx.notify();
+    }
+
+    /// Counts the opening from now.
+    pub fn restart_opening(&mut self) {
+        if let Motion::Opening { since } = &mut self.motion {
+            *since = Instant::now();
+        }
     }
 
     /// Closes the door, after the vault was locked. What it covers is already gone.
@@ -96,7 +158,10 @@ impl LockScreen {
     }
 
     fn is_opening(&self) -> bool {
-        matches!(self.motion, Motion::Opening { .. })
+        matches!(
+            self.motion,
+            Motion::Releasing { .. } | Motion::Opening { .. }
+        )
     }
 
     fn primary_placeholder(&self) -> SharedString {
@@ -114,6 +179,9 @@ impl LockScreen {
     }
 
     fn toggle_recovery(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_opening() {
+            return;
+        }
         self.recovery_mode = !self.recovery_mode;
         self.error = None;
         self.clear_inputs(window, cx);
@@ -183,6 +251,9 @@ impl LockScreen {
     }
 
     fn unlock_biometric(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_opening() {
+            return;
+        }
         let core = self.state.read(cx).core.clone();
         self.run_unlock(
             window,
@@ -286,11 +357,7 @@ impl Render for LockScreen {
         }
 
         let p = *Palette::get(cx);
-        // Offer biometrics only when the platform supports it *and* the user
-        // turned it on: availability alone showed the button after
-        // "Biometric Unlock" was switched off in Settings.
-        let biometric =
-            Core::is_biometric_available() && self.state.read(cx).core.is_biometric_enabled();
+        let biometric = self.biometric;
         let (title, subtitle) = if self.recovery_mode {
             (
                 tr("Emergency Recovery Key"),
