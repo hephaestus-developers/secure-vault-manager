@@ -42,6 +42,7 @@ pub fn zeroize_vault_item(item: &mut VaultItem) {
         .values_mut()
         .into_iter()
         .chain(item.identity_details.values_mut())
+        .chain(item.server_details.values_mut())
     {
         zeroize_string(value);
     }

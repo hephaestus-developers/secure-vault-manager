@@ -22,7 +22,7 @@ use svm_vault::{zeroize_vault_item, VaultService};
 
 use crate::args::{
     command_index, extract_positionals, find_flag_value, find_flag_values, has_flag,
-    parse_format_str, print_help, CARD_FLAGS, DATABASE_FLAGS, IDENTITY_FLAGS,
+    parse_format_str, print_help, CARD_FLAGS, DATABASE_FLAGS, IDENTITY_FLAGS, SERVER_FLAGS,
 };
 
 /// Arguments in which `--password` means the master password: all of them,
@@ -550,7 +550,7 @@ fn resolve_vault_id(svc: &VaultService, key: &str) -> Result<String, String> {
     }
 }
 
-/// Writes the card, identity and custom field flags of `args` into `item`; returns
+/// Writes the card, identity, database, server and custom field flags of `args` into `item`; returns
 /// whether there were any.
 fn set_detail_fields(item: &mut VaultItem, args: &[String]) -> Result<bool, String> {
     let category = item.category;
@@ -608,6 +608,23 @@ fn set_detail_fields(item: &mut VaultItem, args: &[String]) -> Result<bool, Stri
         "identity",
         args,
     )?;
+    let server = &mut item.server_details;
+    // In the order of `SERVER_FLAGS`.
+    let targets: [&mut String; SERVER_FLAGS.len()] = [
+        &mut server.console_url,
+        &mut server.console_username,
+        &mut server.console_password,
+        &mut server.provider_name,
+        &mut server.provider_website,
+        &mut server.support_url,
+        &mut server.support_phone,
+    ];
+    let server_changed = set_flagged(
+        SERVER_FLAGS.into_iter().zip(targets),
+        category == Category::Server,
+        "server",
+        args,
+    )?;
     let database_changed = set_database_fields(item, args)?;
     let custom_changed = set_custom_fields(item, args)?;
     let key_changed = match find_flag_value(args, "--ssh-key") {
@@ -624,7 +641,12 @@ fn set_detail_fields(item: &mut VaultItem, args: &[String]) -> Result<bool, Stri
         None => false,
     };
     complete_ssh_item(item);
-    Ok(card_changed || identity_changed || database_changed || custom_changed || key_changed)
+    Ok(card_changed
+        || identity_changed
+        || server_changed
+        || database_changed
+        || custom_changed
+        || key_changed)
 }
 
 /// Applies the `DATABASE_FLAGS`. Changing the type to a known engine also moves a
@@ -745,6 +767,7 @@ fn mask_secrets(item: &mut VaultItem) {
     mask(&mut item.card_number);
     mask(&mut item.card_cvv);
     mask(&mut item.card_details.pin);
+    mask(&mut item.server_details.console_password);
     // Not a secret, but up to 87,000 characters of no use in a terminal.
     mask(&mut item.custom_icon);
     for field in &mut item.custom_fields {

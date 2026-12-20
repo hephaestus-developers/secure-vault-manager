@@ -293,6 +293,52 @@ mod tests {
     }
 
     #[test]
+    fn test_cli_server_fields() {
+        let dir = std::env::temp_dir().join("svm-cli-server-test");
+        let dir = dir.to_str().expect("utf-8 temp dir").to_string();
+        let _ = std::fs::remove_dir_all(&dir);
+        let run = |extra: &[&str]| {
+            let mut args = vec!["svm-cli", "--data-dir", &dir, "--password", "Master!2026"];
+            args.extend_from_slice(extra);
+            execute_cli(&vec_args(&args))
+        };
+        run(&["init"]).expect("init");
+        // Every flag gets its own name as value, to catch swapped targets.
+        let mut add = vec!["item", "add", "--category", "server", "--title", "Web"];
+        add.extend(["--url", "10.0.0.5"]);
+        for flag in args::SERVER_FLAGS {
+            add.extend([flag, &flag[2..]]);
+        }
+        let added = svm_domain::JsonValue::parse(&run(&add).expect("add")).expect("json");
+        let id = added.get_string("id").expect("id");
+        let load = |extra: &[&str]| {
+            let json = run(&[&["item", "get", &id], extra].concat()).expect("get");
+            let json = svm_domain::JsonValue::parse(&json).expect("json");
+            svm_domain::VaultItem::from_json(&json).expect("item")
+        };
+        let item = load(&["--reveal"]);
+        assert_eq!(item.website_url, "10.0.0.5");
+        let expected = svm_domain::ServerDetails {
+            console_url: "console-url".into(),
+            console_username: "console-username".into(),
+            console_password: "console-password".into(),
+            provider_name: "provider".into(),
+            provider_website: "provider-url".into(),
+            support_url: "support-url".into(),
+            support_phone: "support-phone".into(),
+        };
+        assert_eq!(item.server_details, expected);
+        assert_eq!(load(&[]).server_details.console_password, "********");
+
+        run(&["item", "edit", "--provider", "Hetzner", &id]).expect("edit");
+        assert!(run(&["item", "list", "--search", "hetzner"])
+            .unwrap()
+            .contains(&id));
+        assert!(run(&["item", "add", "--title", "X", "--provider", "h"]).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn test_cli_ssh_keys() {
         let dir = std::env::temp_dir().join("svm-cli-ssh-key-test");
         let dir = dir.to_str().expect("utf-8 temp dir").to_string();

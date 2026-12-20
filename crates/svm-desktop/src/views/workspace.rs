@@ -225,6 +225,16 @@ impl Workspace {
                         .contains(&query)
                     || it.identity_details.company.to_lowercase().contains(&query)
                     || it.identity_details.email.to_lowercase().contains(&query)
+                    || it
+                        .server_details
+                        .console_url
+                        .to_lowercase()
+                        .contains(&query)
+                    || it
+                        .server_details
+                        .provider_name
+                        .to_lowercase()
+                        .contains(&query)
             })
             .map(|(i, _)| i)
             .collect();
@@ -1048,6 +1058,13 @@ fn item_menu(
             "Copy Password",
             "copy",
             ItemAction::Copy(fields::Field::Password),
+        ));
+    }
+    if offers(fields::Field::ServerConsolePassword) {
+        copies.push((
+            "Copy Console Password",
+            "copy",
+            ItemAction::Copy(fields::Field::ServerConsolePassword),
         ));
     }
     if offers(fields::Field::CardNumber) {

@@ -90,6 +90,17 @@ export interface IdentityDetails {
   email?: string;
 }
 
+/** Extra fields of a server; the app leaves out the empty ones. */
+export interface ServerDetails {
+  consoleUrl?: string;
+  consoleUsername?: string;
+  consolePassword?: string;
+  providerName?: string;
+  providerWebsite?: string;
+  supportUrl?: string;
+  supportPhone?: string;
+}
+
 export interface VaultItem {
   id: string;
   vaultId: string;
@@ -115,6 +126,7 @@ export interface VaultItem {
   cardCvv?: string;
   cardDetails?: CardDetails;
   identityDetails?: IdentityDetails;
+  serverDetails?: ServerDetails;
   customFields: CustomField[];
   tags: string[];
   passwordStrengthScore: number;

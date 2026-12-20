@@ -665,5 +665,17 @@
   "Use Default Logo": "Dùng logo mặc định",
   "Select Logo Image": "Chọn ảnh logo",
   "The clipboard does not contain an image.": "Clipboard không có ảnh.",
-  "The image is too large (at most 20 MB).": "Ảnh quá lớn (tối đa 20 MB)."
+  "The image is too large (at most 20 MB).": "Ảnh quá lớn (tối đa 20 MB).",
+  "Admin Console": "Trang quản trị",
+  "Hosting Provider": "Nhà cung cấp hosting",
+  "Console URL": "URL trang quản trị",
+  "Console Username": "Tên đăng nhập trang quản trị",
+  "Console Password": "Mật khẩu trang quản trị",
+  "Copy Console Password": "Sao chép mật khẩu trang quản trị",
+  "admin": "admin",
+  "Provider Name": "Tên nhà cung cấp",
+  "Provider Website": "Trang web nhà cung cấp",
+  "Support URL": "URL hỗ trợ",
+  "https://support.example.com": "https://support.example.com",
+  "Support Phone": "Điện thoại hỗ trợ"
 }

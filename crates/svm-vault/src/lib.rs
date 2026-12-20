@@ -68,6 +68,34 @@ mod tests {
     }
 
     #[test]
+    fn server_details_are_saved_searched_revealed_and_dropped_with_the_type() {
+        let dir = std::env::temp_dir().join(format!("svm_server_{}", generate_uuid_v4()));
+        let mut svc = VaultService::with_storage(VaultStorage::new(dir.to_str().unwrap()));
+        svc.create_vault("Personal", "pw").unwrap();
+        let id = svc
+            .upsert_item_json(
+                r#"{"title":"Web","category":"server","websiteUrl":"10.0.0.5","serverDetails":{"consolePassword":"panel-secret","providerName":"Hetzner"}}"#,
+            )
+            .unwrap();
+        svc.lock();
+        svc.unlock_with_credentials("personal", "pw").unwrap();
+        assert_eq!(
+            svc.reveal_field(&id, "consolePassword").unwrap(),
+            "panel-secret"
+        );
+        let list = svc
+            .list_items_json(Some(r#"{"search":"hetzner"}"#))
+            .unwrap();
+        assert!(list.contains(&id) && !list.contains("panel-secret"));
+
+        let mut item = svc.items()[0].clone();
+        item.category = svm_domain::Category::SecureNote;
+        svc.upsert_item(item).unwrap();
+        assert!(svc.items()[0].server_details.is_empty());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn test_vault_service_lifecycle_and_crud() {
         let dir = format!("/tmp/svm_test_vault_svc_{}", generate_uuid_v4());
         let mut svc = VaultService::with_storage(VaultStorage::new(&dir));

@@ -75,6 +75,8 @@ Versions use calendar numbering: `YEAR.MONTH.PATCH`.
 - Identities: first name, initial, last name, gender, birth date, work, address, phone
   numbers, email, username, and website. An email or phone number saved in the old contact
   field moves to its own field.
+- Servers: an admin console (URL, username, password) and a hosting provider (name, website,
+  support URL, support phone). The console password is hidden like the main one.
 - Suggested fields: one click adds an interest rate or issue number to a card, or Zalo,
   Telegram, WhatsApp, or a reminder question and answer to an identity. Their labels can be
   changed, so any of them can become a field of your own.
@@ -82,7 +84,7 @@ Versions use calendar numbering: `YEAR.MONTH.PATCH`.
   in OpenSSH, PKCS#1, and PKCS#8 formats. New keys can be Ed25519, RSA 3072, or RSA 4096.
   Pasting a private key fills in its public key and fingerprint, and the app says why a key
   cannot be loaded. In the CLI: `item add --ssh-key <FILE>` and `ssh keygen --type rsa`.
-- CLI: `item add` and `item edit` have flags for every card and identity field, and
+- CLI: `item add` and `item edit` have flags for every card, identity, and server field, and
   `--field "LABEL=VALUE"` and `--secret-field "LABEL=VALUE"` for custom fields.
 - Extension tests, TypeScript type checking, and a GitHub CI workflow.
 - Custom fields can be **Yes/No** (a switch) or **Date** (a calendar picker, saved as

@@ -9,6 +9,7 @@ use crate::identity::IdentityDetails;
 use crate::json::JsonValue;
 use crate::passkey::PasskeyCredential;
 use crate::private_key::PrivateKeyPem;
+use crate::server::ServerDetails;
 use crate::suggestion::adopt_former_fields;
 use crate::website::{AutofillMode, Website};
 
@@ -129,6 +130,8 @@ pub struct VaultItem {
     pub card_details: CardDetails,
     /// Thông tin mở rộng của danh tính (tên, công việc, địa chỉ, liên hệ, ...).
     pub identity_details: IdentityDetails,
+    /// Thông tin mở rộng của máy chủ (trang quản trị, nhà cung cấp hosting).
+    pub server_details: ServerDetails,
     /// Loại hệ quản trị cơ sở dữ liệu (postgresql, mysql, redis, mongodb, minio, elasticsearch, ...).
     pub db_type: String,
     /// Máy chủ cơ sở dữ liệu (Host:Port).
@@ -182,6 +185,7 @@ impl Default for VaultItem {
             card_cvv: String::new(),
             card_details: CardDetails::default(),
             identity_details: IdentityDetails::default(),
+            server_details: ServerDetails::default(),
             db_type: String::new(),
             db_host: String::new(),
             db_port: 0,
@@ -223,6 +227,9 @@ impl VaultItem {
         }
         if self.category != Category::Identity {
             self.identity_details = IdentityDetails::default();
+        }
+        if self.category != Category::Server {
+            self.server_details = ServerDetails::default();
         }
         if self.category != Category::SshKey {
             self.ssh_private_key.clear();
@@ -356,6 +363,7 @@ impl VaultItem {
         obj.insert("cardCvv", JsonValue::String(self.card_cvv.clone()));
         insert_details(&mut obj, "cardDetails", self.card_details.to_json());
         insert_details(&mut obj, "identityDetails", self.identity_details.to_json());
+        insert_details(&mut obj, "serverDetails", self.server_details.to_json());
         obj.insert("dbType", JsonValue::String(self.db_type.clone()));
         obj.insert("dbHost", JsonValue::String(self.db_host.clone()));
         obj.insert("dbPort", JsonValue::Number(self.db_port as f64));
@@ -386,7 +394,7 @@ impl VaultItem {
 
     /// Chuyển đổi `VaultItem` sang JSON tóm tắt dùng cho danh sách (`list_items`),
     /// ẩn toàn bộ trường nhạy cảm (`password`, `totpSecret`, `cardNumber`, `cardCvv`, `notes`, `customFields`)
-    /// và chỉ giữ phần `summary()` của `cardDetails` và `identityDetails`.
+    /// và chỉ giữ phần `summary()` của `cardDetails`, `identityDetails` và `serverDetails`.
     pub fn to_summary_json(&self) -> JsonValue {
         let mut obj = JsonValue::new_object();
         obj.insert("id", JsonValue::String(self.id.clone()));
@@ -426,6 +434,11 @@ impl VaultItem {
             &mut obj,
             "identityDetails",
             self.identity_details.summary().to_json(),
+        );
+        insert_details(
+            &mut obj,
+            "serverDetails",
+            self.server_details.summary().to_json(),
         );
         obj.insert("dbType", JsonValue::String(self.db_type.clone()));
         obj.insert("dbHost", JsonValue::String(self.db_host.clone()));
@@ -546,6 +559,10 @@ impl VaultItem {
             identity_details: val
                 .get("identityDetails")
                 .map(IdentityDetails::from_json)
+                .unwrap_or_default(),
+            server_details: val
+                .get("serverDetails")
+                .map(ServerDetails::from_json)
                 .unwrap_or_default(),
             db_type: val
                 .get_string("dbType")
@@ -727,6 +744,50 @@ mod tests {
             .to_json()
             .get("identityDetails")
             .is_none());
+    }
+
+    #[test]
+    fn server_details_round_trip_and_keep_secrets_out_of_summaries() {
+        let mut item = VaultItem {
+            category: Category::Server,
+            website_url: "10.0.0.5".into(),
+            server_details: ServerDetails {
+                console_url: "https://panel.example.com".into(),
+                console_username: "panel-admin".into(),
+                console_password: "panel-secret".into(),
+                provider_name: "Hetzner".into(),
+                support_phone: "1900 1234".into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        assert_eq!(VaultItem::from_json(&item.to_json()).unwrap(), item);
+        let summary = item.to_summary_json();
+        assert_eq!(
+            VaultItem::from_json(&summary).unwrap().server_details,
+            item.server_details.summary()
+        );
+        let text = summary.to_json_string();
+        for private in ["panel-admin", "panel-secret", "1900 1234"] {
+            assert!(!text.contains(private), "{private}");
+        }
+
+        // Servers saved before these fields existed, and every other item.
+        assert!(VaultItem::default()
+            .to_json()
+            .get("serverDetails")
+            .is_none());
+        let old =
+            JsonValue::parse(r#"{"id":"s","category":"server","websiteUrl":"10.0.0.5"}"#).unwrap();
+        let old = VaultItem::from_json(&old).unwrap();
+        assert!(old.server_details.is_empty());
+        assert_eq!(old.website_url, "10.0.0.5");
+
+        item.normalize_details();
+        assert_eq!(item.server_details.console_password, "panel-secret");
+        item.category = Category::Login;
+        item.normalize_details();
+        assert!(item.server_details.is_empty());
     }
 
     #[test]

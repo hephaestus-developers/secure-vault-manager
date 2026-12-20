@@ -74,6 +74,11 @@ mod tests {
                 email: "an@example.com".to_string(),
                 ..Default::default()
             },
+            server_details: svm_domain::ServerDetails {
+                console_password: "panel-secret".to_string(),
+                provider_name: "Hetzner".to_string(),
+                ..Default::default()
+            },
             passkeys: vec![passkey("cred-a", "alice"), passkey("cred-b", "alice-work")],
             created_at: 1_700_000_000_000,
             updated_at: 1_766_000_000_000,

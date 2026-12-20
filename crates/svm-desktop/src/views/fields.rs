@@ -51,6 +51,13 @@ pub enum Field {
     DbHost,
     DbPort,
     DbName,
+    ServerConsoleUrl,
+    ServerConsoleUsername,
+    ServerConsolePassword,
+    ServerProviderName,
+    ServerProviderWebsite,
+    ServerSupportUrl,
+    ServerSupportPhone,
     WifiSsid,
     WifiSecurity,
     SshPrivateKey,
@@ -177,6 +184,22 @@ const ADDITIONAL: &str = "Additional Details";
 const WORK: &str = "Work";
 const ADDRESS: &str = "Address & Phones";
 const INTERNET: &str = "Internet Details";
+const CONSOLE: &str = "Admin Console";
+const PROVIDER: &str = "Hosting Provider";
+
+/// Whether `field` holds an address that can be opened in the browser.
+pub fn is_link(field: Field) -> bool {
+    use Field::*;
+    matches!(
+        field,
+        Website | ServerConsoleUrl | ServerProviderWebsite | ServerSupportUrl
+    )
+}
+
+/// Whether the editor offers to generate a password for `field`.
+pub fn can_generate(field: Field) -> bool {
+    matches!(field, Field::Password | Field::ServerConsolePassword)
+}
 
 /// Titles of the field groups of `category`, in order; `None` is the primary one.
 pub fn groups(category: Category) -> Vec<Option<&'static str>> {
@@ -287,6 +310,33 @@ pub fn fields(category: Category) -> Vec<FieldSpec> {
             ),
             spec(Username, "Admin Username", "root / admin"),
             secret(Password, "Password / Root Secret", "root_password"),
+            spec(
+                ServerConsoleUrl,
+                "Console URL",
+                "https://console.example.com",
+            )
+            .within(CONSOLE),
+            spec(ServerConsoleUsername, "Console Username", "admin").within(CONSOLE),
+            secret(
+                ServerConsolePassword,
+                "Console Password",
+                "Account password",
+            )
+            .within(CONSOLE),
+            spec(ServerProviderName, "Provider Name", "Company name").within(PROVIDER),
+            spec(
+                ServerProviderWebsite,
+                "Provider Website",
+                "https://example.com",
+            )
+            .within(PROVIDER),
+            spec(
+                ServerSupportUrl,
+                "Support URL",
+                "https://support.example.com",
+            )
+            .within(PROVIDER),
+            spec(ServerSupportPhone, "Support Phone", "1900 1234").within(PROVIDER),
         ],
         Category::Wifi => vec![
             spec(WifiSsid, "Network Name (SSID)", "MyHome_5GHz"),
@@ -350,6 +400,13 @@ pub fn get(item: &VaultItem, field: Field) -> String {
             }
         }
         DbName => item.db_name.clone(),
+        ServerConsoleUrl => item.server_details.console_url.clone(),
+        ServerConsoleUsername => item.server_details.console_username.clone(),
+        ServerConsolePassword => item.server_details.console_password.clone(),
+        ServerProviderName => item.server_details.provider_name.clone(),
+        ServerProviderWebsite => item.server_details.provider_website.clone(),
+        ServerSupportUrl => item.server_details.support_url.clone(),
+        ServerSupportPhone => item.server_details.support_phone.clone(),
         WifiSsid => item.wifi_ssid.clone(),
         WifiSecurity => item.wifi_security.clone(),
         SshPrivateKey => item.ssh_private_key.clone(),
@@ -406,6 +463,13 @@ pub fn set(item: &mut VaultItem, field: Field, value: String) {
         DbHost => item.db_host = value,
         DbPort => item.db_port = value.trim().parse().unwrap_or(0),
         DbName => item.db_name = value,
+        ServerConsoleUrl => item.server_details.console_url = value,
+        ServerConsoleUsername => item.server_details.console_username = value,
+        ServerConsolePassword => item.server_details.console_password = value,
+        ServerProviderName => item.server_details.provider_name = value,
+        ServerProviderWebsite => item.server_details.provider_website = value,
+        ServerSupportUrl => item.server_details.support_url = value,
+        ServerSupportPhone => item.server_details.support_phone = value,
         WifiSsid => item.wifi_ssid = value,
         WifiSecurity => item.wifi_security = value,
         SshPrivateKey => item.ssh_private_key = value,
@@ -523,6 +587,20 @@ mod tests {
     }
 
     #[test]
+    fn server_fields_come_in_three_groups_and_hide_the_secrets() {
+        assert_eq!(
+            groups(Category::Server),
+            [None, Some(CONSOLE), Some(PROVIDER)]
+        );
+        let concealed: Vec<_> = fields(Category::Server)
+            .iter()
+            .filter(|s| s.concealed)
+            .map(|s| s.field)
+            .collect();
+        assert_eq!(concealed, [Field::Password, Field::ServerConsolePassword]);
+    }
+
+    #[test]
     fn every_field_text_is_in_both_catalogs() {
         for code in ["en", "vi"] {
             let bytes = crate::assets::resource(&format!("i18n/{code}.json")).unwrap();
@@ -532,6 +610,7 @@ mod tests {
                 .chain(fields(Category::Identity))
                 .chain(fields(Category::SshKey))
                 .chain(fields(Category::Database))
+                .chain(fields(Category::Server))
             {
                 for key in [Some(spec.label), Some(spec.placeholder), spec.group]
                     .into_iter()

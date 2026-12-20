@@ -610,5 +610,17 @@
   "Use Default Logo": "Use Default Logo",
   "Select Logo Image": "Select Logo Image",
   "The clipboard does not contain an image.": "The clipboard does not contain an image.",
-  "The image is too large (at most 20 MB).": "The image is too large (at most 20 MB)."
+  "The image is too large (at most 20 MB).": "The image is too large (at most 20 MB).",
+  "Admin Console": "Admin Console",
+  "Hosting Provider": "Hosting Provider",
+  "Console URL": "Console URL",
+  "Console Username": "Console Username",
+  "Console Password": "Console Password",
+  "Copy Console Password": "Copy Console Password",
+  "admin": "admin",
+  "Provider Name": "Provider Name",
+  "Provider Website": "Provider Website",
+  "Support URL": "Support URL",
+  "https://support.example.com": "https://support.example.com",
+  "Support Phone": "Support Phone"
 }

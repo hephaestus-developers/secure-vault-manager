@@ -97,6 +97,8 @@ impl VaultService {
                     || item.identity_details.last_name.to_lowercase().contains(q)
                     || item.identity_details.company.to_lowercase().contains(q)
                     || item.identity_details.email.to_lowercase().contains(q)
+                    || item.server_details.console_url.to_lowercase().contains(q)
+                    || item.server_details.provider_name.to_lowercase().contains(q)
                     || item.passkeys.iter().any(|p| p.rp_id.contains(q.as_str()));
                 if !matched {
                     continue;
@@ -445,6 +447,9 @@ impl VaultService {
             "sshPrivateKey" | "payload.ssh_private_key" => Ok(item.ssh_private_key.clone()),
             "cardNumber" | "payload.card_number" => Ok(item.card_number.clone()),
             "cardCvv" | "payload.cvv" => Ok(item.card_cvv.clone()),
+            "consolePassword" | "payload.console_password" => {
+                Ok(item.server_details.console_password.clone())
+            }
             "cardPin" | "payload.pin" => Ok(item.card_details.pin.clone()),
             other => {
                 let cf_id = other.strip_prefix("custom:").unwrap_or(other);

@@ -1859,7 +1859,7 @@ impl ItemDetail {
         } else {
             value.clone().into()
         };
-        let is_url = field == Field::Website
+        let is_url = fields::is_link(field)
             && (value.starts_with("https://") || value.starts_with("http://"));
         let row_id = format!("{field:?}");
         // Scored on save (1-49 = weak); see `VaultService::upsert_item`.
@@ -2996,7 +2996,7 @@ impl ItemDetail {
                         )
                         .into_any_element();
                     }
-                    let generate = spec.field == Field::Password;
+                    let generate = fields::can_generate(spec.field);
                 let scan = spec.field == Field::TotpSecret;
                     labeled(
                         tr(spec.label),

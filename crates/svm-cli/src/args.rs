@@ -23,11 +23,11 @@ pub fn print_help() {
     println!("  item add --title <T> [--username <U>] [--password <P>] [--url <URL>] [--totp <S>]");
     println!("           [--notes <N>] [--category <CAT>] [--vault <VAULT>]");
     println!("           [--field <LABEL=VALUE>]... [--secret-field <LABEL=VALUE>]...");
-    println!("           [CARD FLAGS | IDENTITY FLAGS | DATABASE FLAGS]");
+    println!("           [CARD FLAGS | IDENTITY FLAGS | DATABASE FLAGS | SERVER FLAGS]");
     println!("  item edit <ITEM_ID> [--title <T>] [--username <U>] [--password <P>] [--url <URL>]");
     println!("           [--totp <S>] [--notes <N>] [--category <CAT>] [--favorite|--unfavorite]");
     println!("           [--field <LABEL=VALUE>]... [--secret-field <LABEL=VALUE>]...");
-    println!("           [CARD FLAGS | IDENTITY FLAGS | DATABASE FLAGS]");
+    println!("           [CARD FLAGS | IDENTITY FLAGS | DATABASE FLAGS | SERVER FLAGS]");
     println!(
         "           --field adds or changes a custom field, and removes it when VALUE is empty."
     );
@@ -54,6 +54,10 @@ pub fn print_help() {
     println!("           DATABASE FLAGS (--category database; --url is the management website):");
     println!("           [--db-type <T>] [--db-host <H>] [--db-port <P>] [--db-name <N>]");
     println!("           A known type such as mysql or oracle brings its default port.");
+    println!("           SERVER FLAGS (--category server; --url is the host or IP address):");
+    println!("           [--console-url <URL>] [--console-username <U>] [--console-password <P>]");
+    println!("           [--provider <NAME>] [--provider-url <URL>] [--support-url <URL>]");
+    println!("           [--support-phone <P>]");
     println!(
         "  item move <ITEM_ID> <VAULT>              Move an item to another vault (ID or name)"
     );
@@ -167,6 +171,17 @@ pub const IDENTITY_FLAGS: [&str; 22] = [
 /// Flags of the database fields; each takes a value.
 pub const DATABASE_FLAGS: [&str; 4] = ["--db-type", "--db-host", "--db-port", "--db-name"];
 
+/// Flags of the server fields; each takes a value.
+pub const SERVER_FLAGS: [&str; 7] = [
+    "--console-url",
+    "--console-username",
+    "--console-password",
+    "--provider",
+    "--provider-url",
+    "--support-url",
+    "--support-phone",
+];
+
 /// Index in `args` of the command word (the first positional), if any.
 pub fn command_index(args: &[String]) -> Option<usize> {
     positional_indices(args).first().copied()
@@ -219,6 +234,7 @@ fn positional_indices(args: &[String]) -> Vec<usize> {
         if CARD_FLAGS.contains(&arg.as_str())
             || IDENTITY_FLAGS.contains(&arg.as_str())
             || DATABASE_FLAGS.contains(&arg.as_str())
+            || SERVER_FLAGS.contains(&arg.as_str())
         {
             skip_next = true;
             continue;

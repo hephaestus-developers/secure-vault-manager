@@ -20,6 +20,7 @@ pub mod item;
 pub mod json;
 pub mod passkey;
 pub mod private_key;
+pub mod server;
 pub mod suggestion;
 pub mod trash;
 pub mod website;
@@ -35,6 +36,7 @@ pub use item::{is_custom_icon, ItemRevision, VaultItem, VaultProfile, MAX_CUSTOM
 pub use json::JsonValue;
 pub use passkey::{generated_passkey_note, PasskeyCredential};
 pub use private_key::PrivateKeyPem;
+pub use server::ServerDetails;
 pub use suggestion::{
     field_suggestions, FieldSuggestion, FIELD_SUGGESTIONS, GROUP_ADDITIONAL, GROUP_INTERNET,
 };
