@@ -201,7 +201,7 @@ fn leaf(p: &Palette) -> Div {
                 .rounded(px(14.))
                 .border_1()
                 .border_color(p.border_strong)
-                .bg(p.surface)
+                .bg(p.field)
                 .child(bolt().top(inset).left(inset))
                 .child(bolt().top(inset).right(inset))
                 .child(bolt().bottom(inset).left(inset))

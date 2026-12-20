@@ -346,9 +346,9 @@ impl Render for LockScreen {
                                 .py(px(18.))
                                 .rounded(metrics::RADIUS_XL)
                                 .border_1()
-                                .border_color(p.border)
-                                .bg(p.surface)
-                                .shadow_lg()
+                                .border_color(p.border_strong)
+                                .bg(p.surface_overlay)
+                                .shadow_xl()
                                 .child(
                                     div()
                                         .text_center()
