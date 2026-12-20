@@ -339,6 +339,62 @@ mod tests {
     }
 
     #[test]
+    fn test_cli_wifi_fields() {
+        let dir = std::env::temp_dir().join("svm-cli-wifi-test");
+        let dir = dir.to_str().expect("utf-8 temp dir").to_string();
+        let _ = std::fs::remove_dir_all(&dir);
+        let run = |extra: &[&str]| {
+            let mut args = vec!["svm-cli", "--data-dir", &dir, "--password", "Master!2026"];
+            args.extend_from_slice(extra);
+            execute_cli(&vec_args(&args))
+        };
+        run(&["init"]).expect("init");
+        // Flags get their own name as value, to catch swapped targets.
+        let mut add = vec!["item", "add", "--category", "wifi", "--title", "Net"];
+        for flag in args::WIFI_FLAGS {
+            let value = if flag == "--wifi-hidden" {
+                "yes"
+            } else {
+                &flag[2..]
+            };
+            add.extend([flag, value]);
+        }
+        let added = svm_domain::JsonValue::parse(&run(&add).expect("add")).expect("json");
+        let id = added.get_string("id").expect("id");
+        let load = |extra: &[&str]| {
+            let json = run(&[&["item", "get", &id], extra].concat()).expect("get");
+            let json = svm_domain::JsonValue::parse(&json).expect("json");
+            svm_domain::VaultItem::from_json(&json).expect("item")
+        };
+        let item = load(&["--reveal"]);
+        assert_eq!(
+            (item.wifi_ssid.as_str(), item.wifi_security.as_str()),
+            ("ssid", "wifi-security")
+        );
+        assert!(item.wifi_hidden);
+        let expected = svm_domain::WifiDetails {
+            base_station_name: "base-station".into(),
+            base_station_password: "base-station-password".into(),
+            server_address: "base-station-address".into(),
+            airport_id: "airport-id".into(),
+            attached_storage_password: "storage-password".into(),
+        };
+        assert_eq!(item.wifi_details, expected);
+        let masked = load(&[]).wifi_details;
+        assert_eq!(masked.base_station_password, "********");
+        assert_eq!(masked.attached_storage_password, "********");
+
+        let edit = ["item", "edit", "--wifi-security", "none", &id];
+        run(&[&edit[..], &["--wifi-hidden", "no"]].concat()).expect("edit");
+        let item = load(&[]);
+        assert_eq!(item.wifi_security, svm_domain::WIFI_NO_SECURITY);
+        assert!(!item.wifi_hidden);
+        assert!(run(&["item", "edit", &id, "--wifi-hidden", "maybe"]).is_err());
+        assert!(run(&["item", "add", "--title", "X", "--ssid", "n"]).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn test_cli_ssh_keys() {
         let dir = std::env::temp_dir().join("svm-cli-ssh-key-test");
         let dir = dir.to_str().expect("utf-8 temp dir").to_string();

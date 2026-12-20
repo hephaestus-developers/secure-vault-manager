@@ -12,6 +12,7 @@ use crate::private_key::PrivateKeyPem;
 use crate::server::ServerDetails;
 use crate::suggestion::adopt_former_fields;
 use crate::website::{AutofillMode, Website};
+use crate::wifi::WifiDetails;
 
 /// Hồ sơ một kho lưu trữ độc lập (Vault Profile).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -142,8 +143,12 @@ pub struct VaultItem {
     pub db_name: String,
     /// Tên mạng Wi-Fi (SSID).
     pub wifi_ssid: String,
-    /// Chuẩn bảo mật Wi-Fi (WPA2/WPA3).
+    /// Kiểu bảo mật Wi-Fi, nhập tự do hoặc chọn từ `WIFI_SECURITY_TYPES`.
     pub wifi_security: String,
+    /// Mạng Wi-Fi ẩn, không phát tên mạng.
+    pub wifi_hidden: bool,
+    /// Thông tin mở rộng của trạm phát Wi-Fi.
+    pub wifi_details: WifiDetails,
     /// Danh sách các trường tùy biến do người dùng mở rộng.
     pub custom_fields: Vec<CustomField>,
     /// Logo do người dùng chọn: ảnh PNG nhỏ mã hóa Base64 (xem [`is_custom_icon`]),
@@ -192,6 +197,8 @@ impl Default for VaultItem {
             db_name: String::new(),
             wifi_ssid: String::new(),
             wifi_security: "WPA2/WPA3".to_string(),
+            wifi_hidden: false,
+            wifi_details: WifiDetails::default(),
             custom_fields: Vec::new(),
             custom_icon: String::new(),
             created_at: 0,
@@ -230,6 +237,10 @@ impl VaultItem {
         }
         if self.category != Category::Server {
             self.server_details = ServerDetails::default();
+        }
+        if self.category != Category::Wifi {
+            self.wifi_hidden = false;
+            self.wifi_details = WifiDetails::default();
         }
         if self.category != Category::SshKey {
             self.ssh_private_key.clear();
@@ -373,6 +384,10 @@ impl VaultItem {
             "wifiSecurity",
             JsonValue::String(self.wifi_security.clone()),
         );
+        if self.wifi_hidden {
+            obj.insert("wifiHidden", JsonValue::Bool(true));
+        }
+        insert_details(&mut obj, "wifiDetails", self.wifi_details.to_json());
 
         let mut cf_arr = JsonValue::new_array();
         for cf in &self.custom_fields {
@@ -394,7 +409,7 @@ impl VaultItem {
 
     /// Chuyển đổi `VaultItem` sang JSON tóm tắt dùng cho danh sách (`list_items`),
     /// ẩn toàn bộ trường nhạy cảm (`password`, `totpSecret`, `cardNumber`, `cardCvv`, `notes`, `customFields`)
-    /// và chỉ giữ phần `summary()` của `cardDetails`, `identityDetails` và `serverDetails`.
+    /// và chỉ giữ phần `summary()` của `cardDetails`, `identityDetails`, `serverDetails` và `wifiDetails`.
     pub fn to_summary_json(&self) -> JsonValue {
         let mut obj = JsonValue::new_object();
         obj.insert("id", JsonValue::String(self.id.clone()));
@@ -448,6 +463,11 @@ impl VaultItem {
         obj.insert(
             "wifiSecurity",
             JsonValue::String(self.wifi_security.clone()),
+        );
+        insert_details(
+            &mut obj,
+            "wifiDetails",
+            self.wifi_details.summary().to_json(),
         );
         obj.insert("createdAt", JsonValue::Number(self.created_at as f64));
         obj.insert("updatedAt", JsonValue::Number(self.updated_at as f64));
@@ -575,6 +595,11 @@ impl VaultItem {
             wifi_security: val
                 .get_string("wifiSecurity")
                 .unwrap_or_else(|| "WPA2/WPA3".to_string()),
+            wifi_hidden: val.get_bool_or("wifiHidden", false),
+            wifi_details: val
+                .get("wifiDetails")
+                .map(WifiDetails::from_json)
+                .unwrap_or_default(),
             custom_fields,
             custom_icon: val
                 .get_string("customIcon")
@@ -788,6 +813,36 @@ mod tests {
         item.category = Category::Login;
         item.normalize_details();
         assert!(item.server_details.is_empty());
+    }
+
+    #[test]
+    fn wifi_details_round_trip_and_keep_secrets_out_of_summaries() {
+        let mut item = VaultItem {
+            category: Category::Wifi,
+            wifi_ssid: "Home".into(),
+            wifi_hidden: true,
+            wifi_details: WifiDetails {
+                base_station_name: "Living room".into(),
+                base_station_password: "station-secret".into(),
+                attached_storage_password: "disk-secret".into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        assert_eq!(VaultItem::from_json(&item.to_json()).unwrap(), item);
+        let summary = item.to_summary_json().to_json_string();
+        assert!(summary.contains("Living room"));
+        assert!(!summary.contains("station-secret") && !summary.contains("disk-secret"));
+
+        // Networks saved before these fields existed, and every other item.
+        let plain = VaultItem::default().to_json();
+        assert!(plain.get("wifiDetails").is_none() && plain.get("wifiHidden").is_none());
+
+        item.normalize_details();
+        assert!(item.wifi_hidden && !item.wifi_details.is_empty());
+        item.category = Category::Login;
+        item.normalize_details();
+        assert!(!item.wifi_hidden && item.wifi_details.is_empty());
     }
 
     #[test]

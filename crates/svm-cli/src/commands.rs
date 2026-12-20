@@ -6,8 +6,8 @@ use svm_crypto::{
     evaluate_password_strength, generate_password, generate_recovery_key, HybridPublicKey,
 };
 use svm_domain::{
-    database_type_id, field_suggestions, AutofillMode, Category, CustomField, DatabaseEngine,
-    FieldKind, JsonValue, VaultItem,
+    database_type_id, field_suggestions, wifi_security_name, AutofillMode, Category, CustomField,
+    DatabaseEngine, FieldKind, JsonValue, VaultItem,
 };
 use svm_ssh_agent::{
     complete_ssh_item, generate_ssh_keypair, inspect_private_key, SshKeyAlgorithm,
@@ -23,6 +23,7 @@ use svm_vault::{zeroize_vault_item, VaultService};
 use crate::args::{
     command_index, extract_positionals, find_flag_value, find_flag_values, has_flag,
     parse_format_str, print_help, CARD_FLAGS, DATABASE_FLAGS, IDENTITY_FLAGS, SERVER_FLAGS,
+    WIFI_FLAGS,
 };
 
 /// Arguments in which `--password` means the master password: all of them,
@@ -550,7 +551,7 @@ fn resolve_vault_id(svc: &VaultService, key: &str) -> Result<String, String> {
     }
 }
 
-/// Writes the card, identity, database, server and custom field flags of `args` into `item`; returns
+/// Writes the card, identity, database, server, Wi-Fi and custom field flags of `args` into `item`; returns
 /// whether there were any.
 fn set_detail_fields(item: &mut VaultItem, args: &[String]) -> Result<bool, String> {
     let category = item.category;
@@ -625,6 +626,7 @@ fn set_detail_fields(item: &mut VaultItem, args: &[String]) -> Result<bool, Stri
         "server",
         args,
     )?;
+    let wifi_changed = set_wifi_fields(item, args)?;
     let database_changed = set_database_fields(item, args)?;
     let custom_changed = set_custom_fields(item, args)?;
     let key_changed = match find_flag_value(args, "--ssh-key") {
@@ -644,9 +646,44 @@ fn set_detail_fields(item: &mut VaultItem, args: &[String]) -> Result<bool, Stri
     Ok(card_changed
         || identity_changed
         || server_changed
+        || wifi_changed
         || database_changed
         || custom_changed
         || key_changed)
+}
+
+/// Applies the `WIFI_FLAGS`.
+fn set_wifi_fields(item: &mut VaultItem, args: &[String]) -> Result<bool, String> {
+    let mut hidden = String::new();
+    let details = &mut item.wifi_details;
+    // In the order of `WIFI_FLAGS`.
+    let targets: [&mut String; WIFI_FLAGS.len()] = [
+        &mut item.wifi_ssid,
+        &mut item.wifi_security,
+        &mut hidden,
+        &mut details.base_station_name,
+        &mut details.base_station_password,
+        &mut details.server_address,
+        &mut details.airport_id,
+        &mut details.attached_storage_password,
+    ];
+    let changed = set_flagged(
+        WIFI_FLAGS.into_iter().zip(targets),
+        item.category == Category::Wifi,
+        "wifi",
+        args,
+    )?;
+    if find_flag_value(args, "--wifi-security").is_some() {
+        item.wifi_security = wifi_security_name(&item.wifi_security);
+    }
+    if find_flag_value(args, "--wifi-hidden").is_some() {
+        item.wifi_hidden = match hidden.trim().to_lowercase().as_str() {
+            "yes" | "true" => true,
+            "no" | "false" => false,
+            _ => return Err("--wifi-hidden needs yes or no".to_string()),
+        };
+    }
+    Ok(changed)
 }
 
 /// Applies the `DATABASE_FLAGS`. Changing the type to a known engine also moves a
@@ -768,6 +805,8 @@ fn mask_secrets(item: &mut VaultItem) {
     mask(&mut item.card_cvv);
     mask(&mut item.card_details.pin);
     mask(&mut item.server_details.console_password);
+    mask(&mut item.wifi_details.base_station_password);
+    mask(&mut item.wifi_details.attached_storage_password);
     // Not a secret, but up to 87,000 characters of no use in a terminal.
     mask(&mut item.custom_icon);
     for field in &mut item.custom_fields {

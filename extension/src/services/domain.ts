@@ -101,6 +101,15 @@ export interface ServerDetails {
   supportPhone?: string;
 }
 
+/** Extra fields of a Wi-Fi network; the app leaves out the empty ones. */
+export interface WifiDetails {
+  baseStationName?: string;
+  baseStationPassword?: string;
+  serverAddress?: string;
+  airportId?: string;
+  attachedStoragePassword?: string;
+}
+
 export interface VaultItem {
   id: string;
   vaultId: string;
@@ -127,6 +136,7 @@ export interface VaultItem {
   cardDetails?: CardDetails;
   identityDetails?: IdentityDetails;
   serverDetails?: ServerDetails;
+  wifiDetails?: WifiDetails;
   customFields: CustomField[];
   tags: string[];
   passwordStrengthScore: number;

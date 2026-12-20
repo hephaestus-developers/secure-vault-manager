@@ -23,14 +23,14 @@ use gpui_kit::{
 use svm_domain::{
     detect_card_type, field_suggestions, parse_field_list, AutofillMode, Category, CustomField,
     DatabaseEngine, FieldKind, ListEntry, VaultItem, Website, CARD_TYPES, DATABASE_ENGINES,
-    GROUP_ADDITIONAL,
+    GROUP_ADDITIONAL, WIFI_SECURITY_TYPES,
 };
 use svm_ssh_agent::{
     generate_ssh_keypair, inspect_private_key, GeneratedSshKey, SshKeyAlgorithm, SshKeyError,
 };
 
 use super::fields::{self, Field, FieldSpec, ALL_CATEGORIES};
-use super::{dialogs, history};
+use super::{dialogs, history, wifi_qr};
 use crate::{
     core::Attachment,
     i18n::{tr, tr_args},
@@ -506,6 +506,12 @@ impl ItemDetail {
             window,
             cx,
         );
+    }
+
+    fn open_wifi_qr(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(item) = &self.item {
+            wifi_qr::open(self.state.clone(), item.id.clone(), window, cx);
+        }
     }
 
     /// Hides a revealed secret again after [`REVEAL_DURATION`].
@@ -1895,7 +1901,7 @@ impl ItemDetail {
                     .on_click(move |_, _, cx| cx.open_url(&url)),
                 )
             })
-            .map(|el| {
+            .when(field != Field::WifiHidden, |el| {
                 let sensitive = spec.concealed;
                 el.child(self.copy_button(
                     format!("copy-{row_id}"),
@@ -2218,8 +2224,20 @@ impl ItemDetail {
             .filter(|(_, rows)| !rows.is_empty())
             .map(|(group, rows)| {
                 let title = group.unwrap_or(fields::section_title(item.category));
+                let wifi = group.is_none() && item.category == Category::Wifi && !item.trashed;
                 Self::card(tr(title), cx)
                     .children(interleave_dividers(rows, p.border))
+                    .when(wifi, |el| {
+                        el.child(
+                            h_flex().child(
+                                widgets::secondary_button("wifi-qr", tr("Show QR Code"))
+                                    .icon(widgets::button_icon("qr_code"))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.open_wifi_qr(window, cx)
+                                    })),
+                            ),
+                        )
+                    })
                     .into_any_element()
             })
             .collect();
@@ -2988,6 +3006,44 @@ impl ItemDetail {
                         )
                         .into_any_element();
                     }
+                    if spec.field == Field::WifiSecurity {
+                        let choices = WIFI_SECURITY_TYPES.map(tr).to_vec();
+                        return labeled(
+                            tr(spec.label),
+                            Self::render_choice_input(
+                                "wifi-security",
+                                input,
+                                choices,
+                                None,
+                                |_, _| {},
+                                cx,
+                            ),
+                        )
+                        .into_any_element();
+                    }
+                    if spec.field == Field::WifiHidden {
+                        let on = !input.read(cx).value().is_empty();
+                        let target = input.clone();
+                        return labeled(
+                            tr(spec.label),
+                            h_flex()
+                                .h(px(32.))
+                                .items_center()
+                                .gap_2()
+                                .child(Switch::new("wifi-hidden").checked(on).on_click(cx.listener(
+                                    move |_, on: &bool, window, cx| {
+                                        let value = if *on { tr("Yes") } else { "".into() };
+                                        target.update(cx, |input, cx| {
+                                            input.set_value(value, window, cx)
+                                        });
+                                        cx.notify();
+                                    },
+                                )))
+                                .child(div().text_sm().child(if on { tr("Yes") } else { tr("No") }))
+                                .into_any_element(),
+                        )
+                        .into_any_element();
+                    }
                     if spec.field == Field::Gender {
                         let choices = ["Male", "Female", "Other"].map(tr).to_vec();
                         return labeled(
@@ -3682,6 +3738,33 @@ mod tests {
                 window.render_frame(cx);
                 assert!(detail.read(cx).is_editing(), "{category:?}");
             }
+        });
+    }
+
+    #[gpui_kit::test]
+    fn wifi_networks_switch_hidden_on_and_open_their_qr_code(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::test::TestWindowExt as _;
+
+        with_detail(cx, |detail, window, cx| {
+            detail.update(cx, |this, cx| {
+                this.create(Category::Wifi, window, cx);
+                for (field, value) in [(Field::WifiSsid, "Home"), (Field::Password, "pw-12345")] {
+                    let input = this.editor_input(field).expect("input");
+                    input.update(cx, |input, cx| input.set_value(value, window, cx));
+                }
+            });
+            window.render_frame(cx);
+            window.click("wifi-hidden", cx);
+            window.render_frame(cx);
+            detail.update(cx, |this, cx| this.save(window, cx));
+            window.render_frame(cx);
+            let item = detail.read(cx).item.clone().expect("saved");
+            assert!(item.wifi_hidden);
+            assert_eq!(item.wifi_security, "WPA2/WPA3");
+            assert!(!window.has_active_dialog(cx));
+            window.click("wifi-qr", cx);
+            window.render_frame(cx);
+            assert!(window.has_active_dialog(cx));
         });
     }
 

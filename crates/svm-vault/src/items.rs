@@ -99,6 +99,12 @@ impl VaultService {
                     || item.identity_details.email.to_lowercase().contains(q)
                     || item.server_details.console_url.to_lowercase().contains(q)
                     || item.server_details.provider_name.to_lowercase().contains(q)
+                    || item.wifi_ssid.to_lowercase().contains(q)
+                    || item
+                        .wifi_details
+                        .base_station_name
+                        .to_lowercase()
+                        .contains(q)
                     || item.passkeys.iter().any(|p| p.rp_id.contains(q.as_str()));
                 if !matched {
                     continue;
@@ -449,6 +455,12 @@ impl VaultService {
             "cardCvv" | "payload.cvv" => Ok(item.card_cvv.clone()),
             "consolePassword" | "payload.console_password" => {
                 Ok(item.server_details.console_password.clone())
+            }
+            "baseStationPassword" | "payload.base_station_password" => {
+                Ok(item.wifi_details.base_station_password.clone())
+            }
+            "attachedStoragePassword" | "payload.attached_storage_password" => {
+                Ok(item.wifi_details.attached_storage_password.clone())
             }
             "cardPin" | "payload.pin" => Ok(item.card_details.pin.clone()),
             other => {

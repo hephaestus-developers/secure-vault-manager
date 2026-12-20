@@ -96,6 +96,30 @@ mod tests {
     }
 
     #[test]
+    fn wifi_networks_are_found_by_name_and_reveal_their_passwords() {
+        let dir = std::env::temp_dir().join(format!("svm_wifi_{}", generate_uuid_v4()));
+        let mut svc = VaultService::with_storage(VaultStorage::new(dir.to_str().unwrap()));
+        svc.create_vault("Personal", "pw").unwrap();
+        let id = svc
+            .upsert_item_json(
+                r#"{"title":"Net","category":"wifi","wifiSsid":"Garden_5G","wifiHidden":true,"wifiDetails":{"baseStationName":"Attic","baseStationPassword":"st-pw","attachedStoragePassword":"disk-pw"}}"#,
+            )
+            .unwrap();
+        svc.lock();
+        svc.unlock_with_credentials("personal", "pw").unwrap();
+        assert!(svc.items()[0].wifi_hidden);
+        let reveal = |field: &str| svc.reveal_field(&id, field).unwrap();
+        assert_eq!(reveal("baseStationPassword"), "st-pw");
+        assert_eq!(reveal("attachedStoragePassword"), "disk-pw");
+        for query in ["garden", "attic"] {
+            let filter = format!(r#"{{"search":"{query}"}}"#);
+            let list = svc.list_items_json(Some(&filter)).unwrap();
+            assert!(list.contains(&id) && !list.contains("st-pw"), "{query}");
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn test_vault_service_lifecycle_and_crud() {
         let dir = format!("/tmp/svm_test_vault_svc_{}", generate_uuid_v4());
         let mut svc = VaultService::with_storage(VaultStorage::new(&dir));

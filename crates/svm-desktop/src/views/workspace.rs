@@ -19,7 +19,7 @@ use super::{
     detail::{DetailEvent, ItemDetail},
     dialogs,
     fields::{self, ALL_CATEGORIES},
-    settings, vault_form,
+    settings, vault_form, wifi_qr,
 };
 use crate::{
     i18n::{language, tr, tr_args, Language},
@@ -35,6 +35,7 @@ enum ItemAction {
     Copy(fields::Field),
     CopyTotp,
     OpenWebsite,
+    ShowWifiQr,
     Edit,
     ToggleFavorite,
     MoveTo(String),
@@ -223,6 +224,12 @@ impl Workspace {
                         .last_name
                         .to_lowercase()
                         .contains(&query)
+                    || it.wifi_ssid.to_lowercase().contains(&query)
+                    || it
+                        .wifi_details
+                        .base_station_name
+                        .to_lowercase()
+                        .contains(&query)
                     || it.identity_details.company.to_lowercase().contains(&query)
                     || it.identity_details.email.to_lowercase().contains(&query)
                     || it
@@ -364,6 +371,10 @@ impl Workspace {
                     cx.open_url(&format!("https://{url}"));
                 }
                 Ok(())
+            }
+            ItemAction::ShowWifiQr => {
+                wifi_qr::open(self.state.clone(), id, window, cx);
+                return;
             }
             ItemAction::Edit => {
                 self.select(Some(id), window, cx);
@@ -1092,6 +1103,9 @@ fn item_menu(
     // An address that could not be told apart from free text is not a link.
     if has(fields::Field::Website) && !item.website_url.trim().contains(char::is_whitespace) {
         copies.push(("Open Website", "external_link", ItemAction::OpenWebsite));
+    }
+    if item.category == Category::Wifi {
+        copies.push(("Show QR Code", "qr_code", ItemAction::ShowWifiQr));
     }
     let vaults = vaults.to_vec();
 

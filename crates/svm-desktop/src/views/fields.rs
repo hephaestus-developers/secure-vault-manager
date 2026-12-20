@@ -2,8 +2,11 @@
 //! the read-only inspector and the editor.
 
 use svm_domain::{
-    database_type_id, database_type_name, Category, VaultItem, GROUP_ADDITIONAL, GROUP_INTERNET,
+    database_type_id, database_type_name, wifi_security_name, Category, VaultItem,
+    GROUP_ADDITIONAL, GROUP_INTERNET, WIFI_NO_SECURITY,
 };
+
+use crate::i18n::tr;
 
 /// Item types the user can pick. Passkeys are part of logins, not a type.
 pub const ALL_CATEGORIES: [Category; 8] = Category::CREATABLE;
@@ -60,6 +63,13 @@ pub enum Field {
     ServerSupportPhone,
     WifiSsid,
     WifiSecurity,
+    /// "Yes" or empty.
+    WifiHidden,
+    WifiBaseStationName,
+    WifiBaseStationPassword,
+    WifiServerAddress,
+    WifiAirportId,
+    WifiStoragePassword,
     SshPrivateKey,
     SshPublicKey,
     SshFingerprint,
@@ -186,19 +196,26 @@ const ADDRESS: &str = "Address & Phones";
 const INTERNET: &str = "Internet Details";
 const CONSOLE: &str = "Admin Console";
 const PROVIDER: &str = "Hosting Provider";
+const BASE_STATION: &str = "Base Station";
 
 /// Whether `field` holds an address that can be opened in the browser.
 pub fn is_link(field: Field) -> bool {
     use Field::*;
     matches!(
         field,
-        Website | ServerConsoleUrl | ServerProviderWebsite | ServerSupportUrl
+        Website | ServerConsoleUrl | ServerProviderWebsite | ServerSupportUrl | WifiServerAddress
     )
 }
 
 /// Whether the editor offers to generate a password for `field`.
 pub fn can_generate(field: Field) -> bool {
-    matches!(field, Field::Password | Field::ServerConsolePassword)
+    matches!(
+        field,
+        Field::Password
+            | Field::ServerConsolePassword
+            | Field::WifiBaseStationPassword
+            | Field::WifiStoragePassword
+    )
 }
 
 /// Titles of the field groups of `category`, in order; `None` is the primary one.
@@ -346,6 +363,27 @@ pub fn fields(category: Category) -> Vec<FieldSpec> {
                 "Wi-Fi Password / Key",
                 "WPA2/WPA3 network password",
             ),
+            spec(WifiHidden, "Hidden Network", ""),
+            spec(
+                WifiBaseStationName,
+                "Base Station Name",
+                "Living Room Router",
+            )
+            .within(BASE_STATION),
+            secret(
+                WifiBaseStationPassword,
+                "Base Station Password",
+                "Account password",
+            )
+            .within(BASE_STATION),
+            mono(WifiServerAddress, "Server / IP Address", "192.168.1.1").within(BASE_STATION),
+            mono(WifiAirportId, "AirPort ID", "00:1A:2B:3C:4D:5E").within(BASE_STATION),
+            secret(
+                WifiStoragePassword,
+                "Attached Storage Password",
+                "Account password",
+            )
+            .within(BASE_STATION),
         ],
     }
 }
@@ -408,7 +446,15 @@ pub fn get(item: &VaultItem, field: Field) -> String {
         ServerSupportUrl => item.server_details.support_url.clone(),
         ServerSupportPhone => item.server_details.support_phone.clone(),
         WifiSsid => item.wifi_ssid.clone(),
+        WifiSecurity if item.wifi_security == WIFI_NO_SECURITY => tr(WIFI_NO_SECURITY).to_string(),
         WifiSecurity => item.wifi_security.clone(),
+        WifiHidden if item.wifi_hidden => tr("Yes").to_string(),
+        WifiHidden => String::new(),
+        WifiBaseStationName => item.wifi_details.base_station_name.clone(),
+        WifiBaseStationPassword => item.wifi_details.base_station_password.clone(),
+        WifiServerAddress => item.wifi_details.server_address.clone(),
+        WifiAirportId => item.wifi_details.airport_id.clone(),
+        WifiStoragePassword => item.wifi_details.attached_storage_password.clone(),
         SshPrivateKey => item.ssh_private_key.clone(),
         SshPublicKey => item.ssh_public_key.clone(),
         SshFingerprint => item.ssh_fingerprint.clone(),
@@ -471,7 +517,17 @@ pub fn set(item: &mut VaultItem, field: Field, value: String) {
         ServerSupportUrl => item.server_details.support_url = value,
         ServerSupportPhone => item.server_details.support_phone = value,
         WifiSsid => item.wifi_ssid = value,
-        WifiSecurity => item.wifi_security = value,
+        // "No Security" is shown translated and stored in English.
+        WifiSecurity if value.trim() == tr(WIFI_NO_SECURITY).as_ref() => {
+            item.wifi_security = WIFI_NO_SECURITY.to_string()
+        }
+        WifiSecurity => item.wifi_security = wifi_security_name(&value),
+        WifiHidden => item.wifi_hidden = !value.is_empty(),
+        WifiBaseStationName => item.wifi_details.base_station_name = value,
+        WifiBaseStationPassword => item.wifi_details.base_station_password = value,
+        WifiServerAddress => item.wifi_details.server_address = value,
+        WifiAirportId => item.wifi_details.airport_id = value,
+        WifiStoragePassword => item.wifi_details.attached_storage_password = value,
         SshPrivateKey => item.ssh_private_key = value,
         SshPublicKey => item.ssh_public_key = value,
         SshFingerprint => item.ssh_fingerprint = value,
@@ -553,12 +609,18 @@ mod tests {
         for category in ALL_CATEGORIES {
             for spec in fields(category) {
                 let mut item = VaultItem::default();
-                let value = if spec.field == Field::DbPort {
-                    "6543"
-                } else {
-                    "value-1"
+                let value = match spec.field {
+                    Field::DbPort => "6543",
+                    _ => "value-1",
                 };
                 set(&mut item, spec.field, value.to_string());
+                // Shown as a translated "Yes", whatever was entered.
+                if spec.field == Field::WifiHidden {
+                    assert!(item.wifi_hidden && !get(&item, spec.field).is_empty());
+                    set(&mut item, spec.field, String::new());
+                    assert!(!item.wifi_hidden && get(&item, spec.field).is_empty());
+                    continue;
+                }
                 assert_eq!(
                     get(&item, spec.field),
                     value,
@@ -587,6 +649,24 @@ mod tests {
     }
 
     #[test]
+    fn wifi_fields_come_in_two_groups_and_hide_the_secrets() {
+        assert_eq!(groups(Category::Wifi), [None, Some(BASE_STATION)]);
+        let concealed: Vec<_> = fields(Category::Wifi)
+            .iter()
+            .filter(|s| s.concealed)
+            .map(|s| s.field)
+            .collect();
+        assert_eq!(
+            concealed,
+            [
+                Field::Password,
+                Field::WifiBaseStationPassword,
+                Field::WifiStoragePassword
+            ]
+        );
+    }
+
+    #[test]
     fn server_fields_come_in_three_groups_and_hide_the_secrets() {
         assert_eq!(
             groups(Category::Server),
@@ -611,10 +691,12 @@ mod tests {
                 .chain(fields(Category::SshKey))
                 .chain(fields(Category::Database))
                 .chain(fields(Category::Server))
+                .chain(fields(Category::Wifi))
             {
                 for key in [Some(spec.label), Some(spec.placeholder), spec.group]
                     .into_iter()
                     .flatten()
+                    .filter(|key| !key.is_empty())
                 {
                     assert!(catalog.get(key).is_some(), "{code}: {key}");
                 }

@@ -77,6 +77,11 @@ Versions use calendar numbering: `YEAR.MONTH.PATCH`.
   field moves to its own field.
 - Servers: an admin console (URL, username, password) and a hosting provider (name, website,
   support URL, support phone). The console password is hidden like the main one.
+- Wi-Fi networks: **Show QR Code** displays a code that phones scan to join the network. It is
+  made on this computer and hidden again after a minute. Enterprise networks have none, as
+  they need an account.
+- Wi-Fi networks: a list of security types, hidden networks, and the base station's name,
+  password, address, AirPort ID, and attached storage password. Search finds network names.
 - Suggested fields: one click adds an interest rate or issue number to a card, or Zalo,
   Telegram, WhatsApp, or a reminder question and answer to an identity. Their labels can be
   changed, so any of them can become a field of your own.
@@ -84,7 +89,7 @@ Versions use calendar numbering: `YEAR.MONTH.PATCH`.
   in OpenSSH, PKCS#1, and PKCS#8 formats. New keys can be Ed25519, RSA 3072, or RSA 4096.
   Pasting a private key fills in its public key and fingerprint, and the app says why a key
   cannot be loaded. In the CLI: `item add --ssh-key <FILE>` and `ssh keygen --type rsa`.
-- CLI: `item add` and `item edit` have flags for every card, identity, and server field, and
+- CLI: `item add` and `item edit` have flags for every card, identity, server, and Wi-Fi field, and
   `--field "LABEL=VALUE"` and `--secret-field "LABEL=VALUE"` for custom fields.
 - Extension tests, TypeScript type checking, and a GitHub CI workflow.
 - Custom fields can be **Yes/No** (a switch) or **Date** (a calendar picker, saved as

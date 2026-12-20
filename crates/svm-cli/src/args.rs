@@ -23,11 +23,15 @@ pub fn print_help() {
     println!("  item add --title <T> [--username <U>] [--password <P>] [--url <URL>] [--totp <S>]");
     println!("           [--notes <N>] [--category <CAT>] [--vault <VAULT>]");
     println!("           [--field <LABEL=VALUE>]... [--secret-field <LABEL=VALUE>]...");
-    println!("           [CARD FLAGS | IDENTITY FLAGS | DATABASE FLAGS | SERVER FLAGS]");
+    println!(
+        "           [CARD FLAGS | IDENTITY FLAGS | DATABASE FLAGS | SERVER FLAGS | WIFI FLAGS]"
+    );
     println!("  item edit <ITEM_ID> [--title <T>] [--username <U>] [--password <P>] [--url <URL>]");
     println!("           [--totp <S>] [--notes <N>] [--category <CAT>] [--favorite|--unfavorite]");
     println!("           [--field <LABEL=VALUE>]... [--secret-field <LABEL=VALUE>]...");
-    println!("           [CARD FLAGS | IDENTITY FLAGS | DATABASE FLAGS | SERVER FLAGS]");
+    println!(
+        "           [CARD FLAGS | IDENTITY FLAGS | DATABASE FLAGS | SERVER FLAGS | WIFI FLAGS]"
+    );
     println!(
         "           --field adds or changes a custom field, and removes it when VALUE is empty."
     );
@@ -58,6 +62,13 @@ pub fn print_help() {
     println!("           [--console-url <URL>] [--console-username <U>] [--console-password <P>]");
     println!("           [--provider <NAME>] [--provider-url <URL>] [--support-url <URL>]");
     println!("           [--support-phone <P>]");
+    println!("           WIFI FLAGS (--category wifi; --pass is the network password):");
+    println!("           [--ssid <NAME>] [--wifi-security <TYPE>] [--wifi-hidden <yes|no>]");
+    println!("           [--base-station <NAME>] [--base-station-password <P>]");
+    println!("           [--base-station-address <HOST>] [--airport-id <ID>]");
+    println!("           [--storage-password <P>]");
+    println!("           Security types: none, WEP, WPA, WPA2 Personal, WPA2/WPA3,");
+    println!("           WPA3 Personal, WPA2 Enterprise, WPA3 Enterprise, or any other text.");
     println!(
         "  item move <ITEM_ID> <VAULT>              Move an item to another vault (ID or name)"
     );
@@ -182,6 +193,18 @@ pub const SERVER_FLAGS: [&str; 7] = [
     "--support-phone",
 ];
 
+/// Flags of the Wi-Fi fields; each takes a value.
+pub const WIFI_FLAGS: [&str; 8] = [
+    "--ssid",
+    "--wifi-security",
+    "--wifi-hidden",
+    "--base-station",
+    "--base-station-password",
+    "--base-station-address",
+    "--airport-id",
+    "--storage-password",
+];
+
 /// Index in `args` of the command word (the first positional), if any.
 pub fn command_index(args: &[String]) -> Option<usize> {
     positional_indices(args).first().copied()
@@ -235,6 +258,7 @@ fn positional_indices(args: &[String]) -> Vec<usize> {
             || IDENTITY_FLAGS.contains(&arg.as_str())
             || DATABASE_FLAGS.contains(&arg.as_str())
             || SERVER_FLAGS.contains(&arg.as_str())
+            || WIFI_FLAGS.contains(&arg.as_str())
         {
             skip_next = true;
             continue;

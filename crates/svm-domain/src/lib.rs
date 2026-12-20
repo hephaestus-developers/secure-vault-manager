@@ -24,6 +24,7 @@ pub mod server;
 pub mod suggestion;
 pub mod trash;
 pub mod website;
+pub mod wifi;
 
 pub use card::{detect_card_type, CardDetails, CARD_TYPES};
 pub use category::Category;
@@ -42,3 +43,6 @@ pub use suggestion::{
 };
 pub use trash::TrashItem;
 pub use website::{AutofillMode, Website};
+pub use wifi::{
+    wifi_security_name, WifiDetails, WifiQrError, WIFI_NO_SECURITY, WIFI_SECURITY_TYPES,
+};
