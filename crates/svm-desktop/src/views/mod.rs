@@ -7,6 +7,7 @@ pub mod history;
 pub mod lock;
 pub mod onboarding;
 pub mod settings;
+pub mod vault_door;
 pub mod vault_form;
 pub mod wifi_qr;
 pub mod workspace;

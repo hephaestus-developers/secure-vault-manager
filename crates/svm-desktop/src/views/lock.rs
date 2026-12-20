@@ -1,11 +1,15 @@
 //! Lock screen: unlock with the master password or biometrics, or recover
-//! access with the emergency recovery key and a new master password.
+//! access with the emergency recovery key and a new master password. Drawn as a
+//! vault door that opens onto the workspace (see [`vault_door`]).
+
+use std::time::Instant;
 
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::Disableable as _;
 use gpui_kit::prelude::*;
-use gpui_kit::{div, px, App, Context, Entity, SharedString, Window};
+use gpui_kit::{div, px, relative, App, Context, Entity, SharedString, Window};
 
+use super::vault_door::{self, Motion};
 use crate::{
     core::Core,
     i18n::{language, tr, Language},
@@ -22,6 +26,7 @@ pub struct LockScreen {
     confirm_password: Entity<InputState>,
     recovery_mode: bool,
     busy: bool,
+    motion: Motion,
     error: Option<SharedString>,
     placeholder_lang: Language,
 }
@@ -59,9 +64,39 @@ impl LockScreen {
             confirm_password,
             recovery_mode: false,
             busy: false,
+            motion: Motion::Still,
             error: None,
             placeholder_lang: language(),
         }
+    }
+
+    /// Plays the opening over the workspace; the window drops this view after
+    /// [`vault_door::OPENING`].
+    pub fn open(&mut self, cx: &mut Context<Self>) {
+        let now = Instant::now();
+        self.error = None;
+        self.motion = Motion::Opening {
+            since: now,
+            from: self.motion.frame(now).angle,
+        };
+        cx.notify();
+    }
+
+    /// Closes the door, after the vault was locked. What it covers is already gone.
+    pub fn close(&mut self, cx: &mut Context<Self>) {
+        self.motion = Motion::Closing {
+            since: Instant::now(),
+        };
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    pub fn typed(&self, cx: &App) -> SharedString {
+        self.input.read(cx).value()
+    }
+
+    fn is_opening(&self) -> bool {
+        matches!(self.motion, Motion::Opening { .. })
     }
 
     fn primary_placeholder(&self) -> SharedString {
@@ -110,7 +145,7 @@ impl LockScreen {
     }
 
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.busy {
+        if self.busy || self.is_opening() {
             return;
         }
         let raw = self.input.read(cx).value().to_string();
@@ -168,6 +203,11 @@ impl LockScreen {
     ) {
         self.busy = true;
         self.error = None;
+        if !cx.reduce_motion() {
+            self.motion = Motion::Turning {
+                since: Instant::now(),
+            };
+        }
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
             // Unlocking runs the KDF: keep it off the UI thread.
@@ -177,9 +217,19 @@ impl LockScreen {
                 match result {
                     Ok(()) => {
                         this.clear_inputs(window, cx);
-                        this.state.update(cx, |s, cx| s.mark_unlocked(cx));
+                        // The door is already opening when the core's own event came first.
+                        if !this.is_opening() {
+                            this.state.update(cx, |s, cx| s.mark_unlocked(cx));
+                        }
                     }
+                    // Unlocked another way in the meantime, such as from the browser.
+                    Err(_) if this.is_opening() => {}
                     Err(_) => {
+                        let now = Instant::now();
+                        this.motion = Motion::Returning {
+                            since: now,
+                            from: this.motion.frame(now).angle,
+                        };
                         this.error = Some(failure_message);
                         this.input.update(cx, |input, cx| {
                             input.set_value("", window, cx);
@@ -244,133 +294,158 @@ impl Render for LockScreen {
         let (title, subtitle) = if self.recovery_mode {
             (
                 tr("Emergency Recovery Key"),
-                tr("Enter your recovery key and choose a new master password."),
+                Some(tr(
+                    "Enter your recovery key and choose a new master password.",
+                )),
             )
         } else {
-            (
-                tr("Unlock Secure Vault Manager"),
-                tr("Enter your master password to decrypt your vaults"),
-            )
+            (tr("Unlock Secure Vault Manager"), None)
+        };
+
+        let frame = self.motion.frame(Instant::now());
+        if frame.moving {
+            window.request_animation_frame();
+        }
+        // Recovery needs more fields: a smaller lock, higher up.
+        let (center, radius) = if self.recovery_mode {
+            (0.13, px(44.))
+        } else {
+            (0.34, px(80.))
         };
 
         div()
             .size_full()
-            .flex()
-            .items_center()
-            .justify_center()
-            .p_5()
-            .bg(p.chrome)
-            .child(
-                div()
-                    .w(px(440.))
-                    .flex()
-                    .flex_col()
-                    .gap(px(14.))
-                    .px(px(32.))
-                    .py(px(28.))
-                    .rounded(metrics::RADIUS_XL)
-                    .border_1()
-                    .border_color(p.border)
-                    .bg(p.surface)
-                    .shadow_lg()
-                    .child(
-                        div()
-                            .flex()
-                            .justify_center()
-                            .child(widgets::app_logo(px(56.), cx)),
-                    )
-                    .child(
-                        div()
-                            .text_center()
-                            .text_lg()
-                            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                            .child(title),
-                    )
-                    .child(
-                        div()
-                            .text_center()
-                            .text_sm()
-                            .text_color(p.muted_foreground)
-                            .child(subtitle),
-                    )
-                    .child(
-                        Input::new(&self.input)
-                            .when(!self.recovery_mode, |el| el.mask_toggle())
-                            .disabled(self.busy),
-                    )
-                    .when(self.recovery_mode, |el| {
-                        el.child(widgets::field_label(tr("New Master Password"), cx))
-                            .child(
-                                Input::new(&self.new_password)
-                                    .mask_toggle()
-                                    .disabled(self.busy),
-                            )
-                            .child(
-                                Input::new(&self.confirm_password)
-                                    .mask_toggle()
-                                    .disabled(self.busy),
-                            )
-                    })
-                    .when_some(self.error.clone(), |el, err| {
-                        el.child(widgets::banner(Tone::Danger, err, cx))
-                    })
-                    .child(
-                        div()
-                            .flex()
-                            .gap_2()
-                            .when(biometric && !self.recovery_mode, |el| {
-                                el.child(
-                                    div().flex_1().min_w_0().child(
-                                        widgets::secondary_button(
-                                            "unlock-biometric",
-                                            tr("Biometrics"),
+            .relative()
+            .overflow_hidden()
+            .children(vault_door::doors(
+                frame,
+                self.error.is_some(),
+                center,
+                radius,
+                &p,
+            ))
+            // Kept while the door closes, unseen, so typing can start right away.
+            .when(frame.panel_opacity > 0. || !self.is_opening(), |el| {
+                el.child(
+                    div()
+                        .absolute()
+                        .top(relative(center))
+                        .left_0()
+                        .w_full()
+                        .mt(radius + px(16.))
+                        .flex()
+                        .justify_center()
+                        .opacity(frame.panel_opacity)
+                        .child(
+                            div()
+                                .w(px(400.))
+                                .flex()
+                                .flex_col()
+                                .gap(px(12.))
+                                .px(px(24.))
+                                .py(px(18.))
+                                .rounded(metrics::RADIUS_XL)
+                                .border_1()
+                                .border_color(p.border)
+                                .bg(p.surface)
+                                .shadow_lg()
+                                .child(
+                                    div()
+                                        .text_center()
+                                        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                                        .child(title),
+                                )
+                                .when_some(subtitle, |el, subtitle| {
+                                    el.child(
+                                        div()
+                                            .text_center()
+                                            .text_sm()
+                                            .text_color(p.muted_foreground)
+                                            .child(subtitle),
+                                    )
+                                })
+                                .child(
+                                    Input::new(&self.input)
+                                        .when(!self.recovery_mode, |el| el.mask_toggle())
+                                        .disabled(self.busy),
+                                )
+                                .when(self.recovery_mode, |el| {
+                                    el.child(widgets::field_label(tr("New Master Password"), cx))
+                                        .child(
+                                            Input::new(&self.new_password)
+                                                .mask_toggle()
+                                                .disabled(self.busy),
                                         )
-                                        .w_full()
-                                        .icon(widgets::button_icon("shield_check"))
-                                        .tooltip(tr("Unlock with Biometrics (Touch / Face ID)"))
-                                        .disabled(self.busy)
+                                        .child(
+                                            Input::new(&self.confirm_password)
+                                                .mask_toggle()
+                                                .disabled(self.busy),
+                                        )
+                                })
+                                .when_some(self.error.clone(), |el, err| {
+                                    el.child(widgets::banner(Tone::Danger, err, cx))
+                                })
+                                .child(
+                                    div()
+                                        .flex()
+                                        .gap_2()
+                                        .when(biometric && !self.recovery_mode, |el| {
+                                            el.child(
+                                                div().flex_1().min_w_0().child(
+                                                    widgets::secondary_button(
+                                                        "unlock-biometric",
+                                                        tr("Biometrics"),
+                                                    )
+                                                    .w_full()
+                                                    .icon(widgets::button_icon("shield_check"))
+                                                    .tooltip(tr(
+                                                        "Unlock with Biometrics (Touch / Face ID)",
+                                                    ))
+                                                    .disabled(self.busy)
+                                                    .on_click(cx.listener(|this, _, window, cx| {
+                                                        this.unlock_biometric(window, cx)
+                                                    })),
+                                                ),
+                                            )
+                                        })
+                                        .child(
+                                            div().flex_1().min_w_0().child(
+                                                widgets::primary_button(
+                                                    "unlock",
+                                                    if self.recovery_mode {
+                                                        tr("Restore & Unlock Vault")
+                                                    } else {
+                                                        tr("Unlock Vault")
+                                                    },
+                                                )
+                                                .w_full()
+                                                .loading(self.busy)
+                                                .on_click(cx.listener(|this, _, window, cx| {
+                                                    this.submit(window, cx)
+                                                })),
+                                            ),
+                                        ),
+                                )
+                                .child(
+                                    div().flex().justify_center().child(
+                                        widgets::link_button(
+                                            "toggle-recovery",
+                                            if self.recovery_mode {
+                                                tr("Back")
+                                            } else {
+                                                tr("Forgot password? Use Recovery Key")
+                                            },
+                                        )
                                         .on_click(
                                             cx.listener(|this, _, window, cx| {
-                                                this.unlock_biometric(window, cx)
+                                                this.toggle_recovery(window, cx)
                                             }),
                                         ),
                                     ),
-                                )
-                            })
-                            .child(
-                                div().flex_1().min_w_0().child(
-                                    widgets::primary_button(
-                                        "unlock",
-                                        if self.recovery_mode {
-                                            tr("Restore & Unlock Vault")
-                                        } else {
-                                            tr("Unlock Vault")
-                                        },
-                                    )
-                                    .w_full()
-                                    .loading(self.busy)
-                                    .on_click(
-                                        cx.listener(|this, _, window, cx| this.submit(window, cx)),
-                                    ),
                                 ),
-                            ),
-                    )
-                    .child(
-                        div().flex().justify_center().child(
-                            widgets::link_button(
-                                "toggle-recovery",
-                                if self.recovery_mode {
-                                    tr("Back")
-                                } else {
-                                    tr("Forgot password? Use Recovery Key")
-                                },
-                            )
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.toggle_recovery(window, cx)),
-                            ),
                         ),
-                    ),
-            )
+                )
+            })
     }
 }
 

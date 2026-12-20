@@ -16,7 +16,7 @@ use super::{
     lock::LockScreen,
     onboarding::Onboarding,
     settings::{SettingsTab, SettingsView},
-    vault_form,
+    vault_door, vault_form,
     workspace::Workspace,
 };
 use crate::{
@@ -29,6 +29,10 @@ use crate::{
 pub struct AppRoot {
     state: Entity<AppState>,
     screen: Option<(Screen, AnyView)>,
+    /// The lock screen on show, kept to play its opening after the unlock.
+    lock: Option<Entity<LockScreen>>,
+    /// The vault door opening over the workspace.
+    opening: Option<Entity<LockScreen>>,
     /// The SSH prompt currently on screen, if any.
     shown_prompt: Option<String>,
 }
@@ -43,6 +47,8 @@ impl AppRoot {
         let this = Self {
             state,
             screen: None,
+            lock: None,
+            opening: None,
             shown_prompt: None,
         };
         // Prompts may have queued while no window was open.
@@ -252,9 +258,25 @@ impl AppRoot {
             }
         }
         let state = self.state.clone();
+        // Locking again drops a door still opening.
+        self.opening = None;
+        if let Some(lock) = self.lock.take() {
+            if wanted == Screen::Main && !cx.reduce_motion() {
+                self.open_door(lock, cx);
+            }
+        }
         let view: AnyView = match wanted {
             Screen::Onboarding => cx.new(|cx| Onboarding::new(state, window, cx)).into(),
-            Screen::Locked => cx.new(|cx| LockScreen::new(state, window, cx)).into(),
+            Screen::Locked => {
+                let lock = cx.new(|cx| LockScreen::new(state, window, cx));
+                // Not when the app starts locked.
+                let was_open = matches!(self.screen, Some((Screen::Main, _)));
+                if was_open && !cx.reduce_motion() {
+                    lock.update(cx, |lock, cx| lock.close(cx));
+                }
+                self.lock = Some(lock.clone());
+                lock.into()
+            }
             Screen::Main => cx.new(|cx| Workspace::new(state, window, cx)).into(),
         };
         let title = match wanted {
@@ -265,6 +287,23 @@ impl AppRoot {
         window.set_window_title(&title);
         self.screen = Some((wanted, view.clone()));
         view
+    }
+
+    /// Keeps the lock screen over the workspace until its door is open.
+    fn open_door(&mut self, lock: Entity<LockScreen>, cx: &mut Context<Self>) {
+        lock.update(cx, |lock, cx| lock.open(cx));
+        let id = lock.entity_id();
+        self.opening = Some(lock);
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(vault_door::OPENING).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.opening.as_ref().is_some_and(|l| l.entity_id() == id) {
+                    this.opening = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     fn render_title_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -576,6 +615,91 @@ impl Render for AppRoot {
                 }
             }))
             .child(self.render_title_bar(cx))
-            .child(div().flex_1().min_h_0().child(screen))
+            .child(div().relative().flex_1().min_h_0().child(screen).when_some(
+                self.opening.clone(),
+                |el, door| {
+                    // Takes the clicks meant for what it still covers.
+                    el.child(div().absolute().inset_0().occlude().child(door))
+                },
+            ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[gpui_kit::test]
+    fn unlocking_opens_the_door_over_the_workspace_and_locking_drops_it(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use gpui_kit::base::Root;
+
+        let dir = std::env::temp_dir().join("svm-desktop-vault-door");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let core = crate::core::Core::open_at(&dir);
+        core.create_initial_vault("Personal", "correct horse battery", "recovery-key")
+            .expect("vault");
+        core.lock_vault().expect("lock");
+        let state = cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::theme::init(false, cx);
+            cx.set_reduce_motion(false);
+            AppState::for_test(core.clone(), cx)
+        });
+        let mut view = None;
+        let window = cx.open_window(gpui_kit::size(px(1200.), px(800.)), |window, cx| {
+            let root = cx.new(|cx| AppRoot::new(state.clone(), window, cx));
+            view = Some(root.clone());
+            Root::new(root, window, cx)
+        });
+        let root = view.expect("root");
+        let unlock = |cx: &mut gpui_kit::TestAppContext| {
+            core.unlock(
+                &state.read_with(cx, |s, _| s.primary_vault_id()),
+                "correct horse battery",
+            )
+            .expect("unlock");
+            state.update(cx, |s, cx| s.mark_unlocked(cx));
+        };
+        let shown = |cx: &mut gpui_kit::TestAppContext| {
+            cx.run_until_parked();
+            cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx))
+                .expect("draw");
+            root.read_with(cx, |r, _| {
+                (r.screen.as_ref().map(|(s, _)| *s), r.opening.is_some())
+            })
+        };
+        assert_eq!(shown(cx), (Some(Screen::Locked), false));
+        unlock(cx);
+        assert_eq!(shown(cx), (Some(Screen::Main), true));
+        // Locked again before the door was open: nothing of the vault stays.
+        state.update(cx, |s, cx| s.lock(cx));
+        assert_eq!(shown(cx), (Some(Screen::Locked), false));
+
+        // The password can be typed while the door is still closing.
+        cx.update_window(window.into(), |_, window, cx| {
+            use gpui_kit::test::TestWindowExt as _;
+            window.render_frame(cx);
+            window.press("x", cx);
+        })
+        .expect("type");
+        let typed = root.read_with(cx, |r, cx| {
+            r.lock.as_ref().expect("lock screen").read(cx).typed(cx)
+        });
+        assert_eq!(typed, "x");
+
+        unlock(cx);
+        assert_eq!(shown(cx), (Some(Screen::Main), true));
+        cx.executor().advance_clock(vault_door::OPENING);
+        assert_eq!(shown(cx), (Some(Screen::Main), false));
+
+        state.update(cx, |s, cx| s.lock(cx));
+        assert_eq!(shown(cx), (Some(Screen::Locked), false));
+        cx.update(|cx| cx.set_reduce_motion(true));
+        unlock(cx);
+        assert_eq!(shown(cx), (Some(Screen::Main), false));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

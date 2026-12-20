@@ -84,6 +84,9 @@ Versions use calendar numbering: `YEAR.MONTH.PATCH`.
   save the vault, so do not open it in them.
 - Times in the app (last modified, history, passkeys) are shown in the computer's time zone
   instead of UTC.
+- New lock screen: a vault door with a round lock above the password field. The lock turns while the
+  password is checked; when it is right, the rim turns green and the door opens onto the vault.
+  Locking closes the door again. Skipped when the system asks for reduced motion.
 - The sidebar no longer has a **Passkeys** filter. Logins with a passkey keep their **Passkey** tag.
 - Right-clicking an empty item list offers **New Item** and, while searching, **Clear Search**.
 - New item type **Crypto Wallet**: wallet app or device, wallet type, recovery phrase, passphrase,
