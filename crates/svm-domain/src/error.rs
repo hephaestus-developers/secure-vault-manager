@@ -2,6 +2,11 @@
 //!
 //! Định nghĩa lỗi miền nghiệp vụ dùng chung cho các crate.
 
+/// Thông điệp khi tệp kho do bản app mới hơn ghi. Giao diện so khớp chuỗi này để
+/// không báo nhầm thành sai mật khẩu.
+pub const VAULT_TOO_NEW: &str =
+    "This vault was saved by a newer version of Secure Vault Manager. Update the app to open it.";
+
 /// Lỗi xảy ra trong các thao tác nghiệp vụ miền.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DomainError {

@@ -295,13 +295,17 @@ impl LockScreen {
                     }
                     // Unlocked another way in the meantime, such as from the browser.
                     Err(_) if this.is_opening() => {}
-                    Err(_) => {
+                    Err(err) => {
                         let now = Instant::now();
                         this.motion = Motion::Returning {
                             since: now,
                             from: this.motion.frame(now).angle,
                         };
-                        this.error = Some(failure_message);
+                        this.error = Some(if err == svm_domain::VAULT_TOO_NEW {
+                            tr(svm_domain::VAULT_TOO_NEW)
+                        } else {
+                            failure_message
+                        });
                         this.input.update(cx, |input, cx| {
                             input.set_value("", window, cx);
                             input.focus(window, cx);

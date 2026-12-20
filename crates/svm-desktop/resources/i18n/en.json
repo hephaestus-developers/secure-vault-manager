@@ -117,6 +117,7 @@
   "Forgot password? Use Recovery Key": "Forgot password? Use Recovery Key",
   "Incorrect master password. Please try again.": "Incorrect master password. Please try again.",
   "Invalid Recovery Key. Please check and try again.": "Invalid Recovery Key. Please check and try again.",
+  "This vault was saved by a newer version of Secure Vault Manager. Update the app to open it.": "This vault was saved by a newer version of Secure Vault Manager. Update the app to open it.",
   "Locked - Secure Vault Manager": "Locked - Secure Vault Manager",
   "Master Password": "Master Password",
   "Master password cannot be empty.": "Master password cannot be empty.",

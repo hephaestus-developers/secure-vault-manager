@@ -54,7 +54,7 @@ use svm_crypto::{
     is_valid_kdf_iterations, normalize_recovery_key, random_bytes, sha256, zeroize_slice,
     zeroize_string, KdfParams, AEAD_ID_CHACHA20_POLY1305, LEGACY_KDF_ITERATIONS,
 };
-use svm_domain::{DomainError, JsonValue};
+use svm_domain::{DomainError, JsonValue, VAULT_TOO_NEW};
 use svm_system::{keystore_delete_secret, keystore_get_secret, keystore_set_secret};
 
 use crate::atomic::{
@@ -63,7 +63,7 @@ use crate::atomic::{
 use crate::header::{
     VaultHeader, AAD_ATTACHMENT, AAD_ATTACHMENT_V2, AAD_BIOMETRIC, AAD_MASTER_DEK, AAD_PAYLOAD,
     AAD_RECOVERY_DEK, HEADER_LEN, HEADER_LEN_V1, HEADER_LEN_V2, HEADER_PREFIX_LEN, VAULT_MAGIC,
-    VAULT_VERSION, VAULT_VERSION_V1, VAULT_VERSION_V2, VAULT_VERSION_V3,
+    VAULT_VERSION, VAULT_VERSION_V1, VAULT_VERSION_V2, VAULT_VERSION_V3, VAULT_VERSION_V4,
 };
 
 /// Phong bì `vault.svm` đã tách: header, Payload Nonce, Payload mã hóa và AAD tương ứng phiên bản.
@@ -290,7 +290,7 @@ impl VaultStorage {
         Self::atomic_write(&target, &bytes)
     }
 
-    /// Đọc tệp `vault.svm` (v1, v2, v3 hoặc v4) và tách header, Payload Nonce, Payload mã hóa.
+    /// Đọc tệp `vault.svm` (v1 đến v5) và tách header, Payload Nonce, Payload mã hóa.
     fn read_raw_envelope(&self) -> Result<RawEnvelope, DomainError> {
         let path = self.vault_file_path();
         let bytes = fs::read(&path).map_err(|e| DomainError::Io(e.to_string()))?;
@@ -304,7 +304,13 @@ impl VaultStorage {
             ));
         }
 
-        if bytes[4] == VAULT_VERSION || bytes[4] == VAULT_VERSION_V3 {
+        if bytes[4] > VAULT_VERSION {
+            return Err(DomainError::Parse(VAULT_TOO_NEW.to_string()));
+        }
+        if matches!(
+            bytes[4],
+            VAULT_VERSION | VAULT_VERSION_V4 | VAULT_VERSION_V3
+        ) {
             if bytes.len() < HEADER_LEN + 16 {
                 return Err(too_short());
             }
@@ -320,7 +326,7 @@ impl VaultStorage {
             });
         }
 
-        // Định dạng cũ v1/v2: PBKDF2, AAD Payload cố định. Chỉ đọc, lần ghi sau sẽ thành v3.
+        // Định dạng cũ v1/v2: PBKDF2, AAD Payload cố định. Chỉ đọc, lần ghi sau sẽ thành định dạng hiện tại.
         let (master_iterations, recovery_iterations, mut pos) = match bytes[4] {
             VAULT_VERSION_V1 => (LEGACY_KDF_ITERATIONS, LEGACY_KDF_ITERATIONS, 5),
             VAULT_VERSION_V2 => {

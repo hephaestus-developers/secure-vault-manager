@@ -118,7 +118,7 @@ mod tests {
                 .expect("export json");
         let text = String::from_utf8(bytes.clone()).expect("utf-8");
         assert!(text.contains("\"encrypted\":false"));
-        assert!(text.contains("\"schemaVersion\":2"));
+        assert!(text.contains("\"schemaVersion\":3"));
 
         let bundle = parse_import_bundle_bytes(TransferFormat::Json, &bytes, "").expect("import");
         assert_eq!(bundle.vaults, vaults);
@@ -148,7 +148,7 @@ mod tests {
             1
         );
         let exported = export_items_to_bytes(TransferFormat::Json, &[], "").expect("export");
-        assert!(String::from_utf8_lossy(&exported).contains("\"schemaVersion\":2"));
+        assert!(String::from_utf8_lossy(&exported).contains("\"schemaVersion\":3"));
     }
 
     #[test]

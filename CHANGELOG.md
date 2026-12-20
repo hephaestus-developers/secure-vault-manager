@@ -9,9 +9,10 @@ Versions use calendar numbering: `YEAR.MONTH.PATCH`.
 
 ### Before you upgrade
 
-- **Back up your vault.** The first unlock upgrades it to a new format (v3, Argon2id).
-  Older app versions cannot open it after that.
-- Older versions also cannot read new encrypted backups or new attachments.
+- **Back up your vault.** The first unlock upgrades it to a new format (v5, Argon2id).
+  Older app versions refuse to open it after that, so they cannot misread the new item types
+  as logins. The previous file is kept next to it as `vault.svm.v<old>-backup`.
+- Older versions also cannot import new encrypted backups or new attachments.
 - This version still reads old vaults, backups, and attachments.
 
 ### Security
@@ -64,7 +65,7 @@ Versions use calendar numbering: `YEAR.MONTH.PATCH`.
   command asks, and can remember your answer for that terminal for some minutes. Deleting
   for good is asked about every time.
 - New item type **Environment**: a set of environment variables. Paste or import a `.env` file;
-  values can be references to other items. Older app versions read these items as logins.
+  values can be references to other items.
 - `svm-cli run` starts a command with an environment or the references in a `.env` file;
   `svm-cli read` prints one value; `svm-cli inject` fills in a template; `svm-cli env` manages
   environments. References look like `svm://Vault/Item/field`; the link button next to a field
@@ -105,8 +106,7 @@ Versions use calendar numbering: `YEAR.MONTH.PATCH`.
 - New item type **Bank Account**: bank, name on account, account type, account number, routing
   number, SWIFT, IBAN, PIN, website, and branch name, phone, and address. The account number,
   IBAN, and PIN are hidden. The editor points out mistyped IBANs, SWIFT codes, and US routing
-  numbers. Older app versions read these items as logins and drop the bank fields when they
-  save the vault, so do not open it in them.
+  numbers.
 - Times in the app (last modified, history, passkeys) are shown in the computer's time zone
   instead of UTC.
 - New lock screen: a vault door with a round lock above the password field. The lock turns while the
@@ -117,8 +117,9 @@ Versions use calendar numbering: `YEAR.MONTH.PATCH`.
 - New item type **Crypto Wallet**: wallet app or device, wallet type, recovery phrase, passphrase,
   password, PIN, website, and the wallet's network, address, private key, and derivation path.
   The recovery phrase, passphrase, password, PIN, and private key are hidden. The editor points
-  out recovery phrases with a missing word and mistyped addresses. Older app versions read these
-  items as logins and drop the wallet fields when they save the vault, so do not open it in them.
+  out recovery phrases with a missing word and mistyped addresses.
+- The lock screen says when a vault was saved by a newer app version, instead of reporting a
+  wrong password.
 - Wi-Fi networks: **Show QR Code** displays a code that phones scan to join the network. It is
   made on this computer and hidden again after a minute. Enterprise networks have none, as
   they need an account.

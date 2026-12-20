@@ -54,6 +54,7 @@ impl TransferFormat {
 }
 
 /// Phiên bản lược đồ dữ liệu của bản sao lưu JSON (`schemaVersion`). `2`: passkey nằm
-/// trong mục `Login` (`passkeys`). Bản nhập từ chối gói mới hơn nó hiểu, để không âm
+/// trong mục `Login` (`passkeys`). `3`: thêm loại `bank_account`, `crypto_wallet`,
+/// `environment`. Bản nhập từ chối gói mới hơn nó hiểu, để không âm
 /// thầm bỏ dữ liệu khi khôi phục bằng app cũ.
-pub const BACKUP_SCHEMA_VERSION: i64 = 2;
+pub const BACKUP_SCHEMA_VERSION: i64 = 3;

@@ -43,7 +43,7 @@ pub use crypto_wallet::{
 pub use custom_field::{CustomField, FieldKind};
 pub use database::{database_type_id, database_type_name, DatabaseEngine, DATABASE_ENGINES};
 pub use environment::{env_field_kind, format_dotenv, is_env_name, parse_dotenv, EnvVar};
-pub use error::DomainError;
+pub use error::{DomainError, VAULT_TOO_NEW};
 pub use field_list::{parse_field_list, ListEntry};
 pub use identity::IdentityDetails;
 pub use item::{

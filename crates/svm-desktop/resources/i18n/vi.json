@@ -117,6 +117,7 @@
   "Forgot password? Use Recovery Key": "Quên mật khẩu? Sử dụng Khóa khôi phục",
   "Incorrect master password. Please try again.": "Mật khẩu chính không chính xác. Vui lòng thử lại.",
   "Invalid Recovery Key. Please check and try again.": "Khóa khôi phục không hợp lệ. Vui lòng kiểm tra và thử lại.",
+  "This vault was saved by a newer version of Secure Vault Manager. Update the app to open it.": "Kho này được lưu bởi phiên bản Secure Vault Manager mới hơn. Hãy cập nhật ứng dụng để mở.",
   "Locked - Secure Vault Manager": "Đã khóa - Secure Vault Manager",
   "Master Password": "Mật khẩu chính",
   "Master password cannot be empty.": "Mật khẩu chính không được để trống.",

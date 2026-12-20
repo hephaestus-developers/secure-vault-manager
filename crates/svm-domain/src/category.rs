@@ -7,6 +7,10 @@
 /// Mỗi danh mục đại diện cho một loại thông tin bí mật với cấu trúc payload đặc thù.
 /// `Login` là một tài khoản: mật khẩu, mã TOTP 2FA và passkey là các phương thức
 /// đăng nhập ngang hàng của nó. `Passkey` chỉ còn để đọc dữ liệu cũ (xem [`Category::CREATABLE`]).
+///
+/// Bản app không biết một loại sẽ đọc nó thành `Login`. Vì vậy, thêm loại mới sau khi đã
+/// phát hành thì phải tăng `VAULT_VERSION` (`svm-storage`) và `BACKUP_SCHEMA_VERSION`
+/// (`svm-transfer`), để bản cũ từ chối tệp.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Category {
     /// Thông tin đăng nhập tài khoản (Username, Password, URLs, mã TOTP 2FA).
