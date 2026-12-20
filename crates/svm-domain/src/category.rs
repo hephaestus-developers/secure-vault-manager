@@ -30,15 +30,18 @@ pub enum Category {
     Wifi,
     /// Tài khoản ngân hàng (số tài khoản, SWIFT, IBAN, PIN, chi nhánh).
     BankAccount,
+    /// Ví tiền mã hóa (cụm từ khôi phục, mật khẩu, địa chỉ ví, khóa riêng).
+    CryptoWallet,
 }
 
 impl Category {
     /// Các loại mục người dùng tạo được, theo thứ tự hiển thị. Không có `Passkey`:
     /// passkey là một phần của mục `Login`.
-    pub const CREATABLE: [Category; 9] = [
+    pub const CREATABLE: [Category; 10] = [
         Category::Login,
         Category::Card,
         Category::BankAccount,
+        Category::CryptoWallet,
         Category::Identity,
         Category::SecureNote,
         Category::SshKey,
@@ -60,6 +63,7 @@ impl Category {
             Self::Server => "server",
             Self::Wifi => "wifi",
             Self::BankAccount => "bank_account",
+            Self::CryptoWallet => "crypto_wallet",
         }
     }
 
@@ -76,6 +80,7 @@ impl Category {
             "server" | "servers" | "7" => Self::Server,
             "wifi" | "wi-fi" | "8" => Self::Wifi,
             "bank_account" | "bank_accounts" | "bank" | "9" => Self::BankAccount,
+            "crypto_wallet" | "crypto_wallets" | "crypto" | "wallet" | "10" => Self::CryptoWallet,
             _ => Self::Login,
         }
     }

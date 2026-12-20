@@ -446,6 +446,63 @@ mod tests {
     }
 
     #[test]
+    fn test_cli_crypto_wallet_fields() {
+        let dir = std::env::temp_dir().join("svm-cli-wallet-test");
+        let dir = dir.to_str().expect("utf-8 temp dir").to_string();
+        let _ = std::fs::remove_dir_all(&dir);
+        let run = |extra: &[&str]| {
+            let mut args = vec!["svm-cli", "--data-dir", &dir, "--password", "Master!2026"];
+            args.extend_from_slice(extra);
+            execute_cli(&vec_args(&args))
+        };
+        run(&["init"]).expect("init");
+        // Every flag gets its own name as value, to catch swapped targets.
+        let mut add = vec!["item", "add", "--category", "crypto_wallet"];
+        add.extend(["--title", "Cold storage", "--pass", "app-password"]);
+        for flag in args::WALLET_FLAGS {
+            add.extend([flag, &flag[2..]]);
+        }
+        let added = svm_domain::JsonValue::parse(&run(&add).expect("add")).expect("json");
+        let id = added.get_string("id").expect("id");
+        let load = |extra: &[&str]| {
+            let json = run(&[&["item", "get", &id], extra].concat()).expect("get");
+            let json = svm_domain::JsonValue::parse(&json).expect("json");
+            svm_domain::VaultItem::from_json(&json).expect("item")
+        };
+        let item = load(&["--reveal"]);
+        assert_eq!(item.category, svm_domain::Category::CryptoWallet);
+        assert_eq!(item.password, "app-password");
+        let expected = svm_domain::CryptoWalletDetails {
+            wallet_app: "wallet-app".into(),
+            wallet_type: "wallet-type".into(),
+            recovery_phrase: "recovery-phrase".into(),
+            passphrase: "wallet-passphrase".into(),
+            pin: "wallet-pin".into(),
+            network: "network".into(),
+            address: "wallet-address".into(),
+            private_key: "wallet-private-key".into(),
+            derivation_path: "derivation-path".into(),
+        };
+        assert_eq!(item.crypto_wallet_details, expected);
+        let masked = load(&[]).crypto_wallet_details;
+        assert_eq!(masked.address, "wallet-address");
+        for value in [
+            masked.recovery_phrase,
+            masked.passphrase,
+            masked.pin,
+            masked.private_key,
+        ] {
+            assert_eq!(value, "********");
+        }
+
+        run(&["item", "edit", "--network", "ethereum", &id]).expect("edit");
+        assert_eq!(load(&[]).crypto_wallet_details.network, "Ethereum");
+        assert!(run(&["item", "edit", &id, "--iban", "1"]).is_err());
+        assert!(run(&["item", "add", "--title", "X", "--recovery-phrase", "a b"]).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn test_cli_ssh_keys() {
         let dir = std::env::temp_dir().join("svm-cli-ssh-key-test");
         let dir = dir.to_str().expect("utf-8 temp dir").to_string();

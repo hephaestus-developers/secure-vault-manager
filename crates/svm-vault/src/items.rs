@@ -104,6 +104,16 @@ impl VaultService {
                         .bank_name
                         .to_lowercase()
                         .contains(q)
+                    || item
+                        .crypto_wallet_details
+                        .wallet_app
+                        .to_lowercase()
+                        .contains(q)
+                    || item
+                        .crypto_wallet_details
+                        .network
+                        .to_lowercase()
+                        .contains(q)
                     || item.wifi_ssid.to_lowercase().contains(q)
                     || item
                         .wifi_details
@@ -473,6 +483,16 @@ impl VaultService {
             }
             "iban" | "payload.iban" => Ok(item.bank_account_details.iban.clone()),
             "accountPin" | "payload.account_pin" => Ok(item.bank_account_details.pin.clone()),
+            "recoveryPhrase" | "payload.recovery_phrase" => {
+                Ok(item.crypto_wallet_details.recovery_phrase.clone())
+            }
+            "walletPassphrase" | "payload.wallet_passphrase" => {
+                Ok(item.crypto_wallet_details.passphrase.clone())
+            }
+            "walletPin" | "payload.wallet_pin" => Ok(item.crypto_wallet_details.pin.clone()),
+            "walletPrivateKey" | "payload.wallet_private_key" => {
+                Ok(item.crypto_wallet_details.private_key.clone())
+            }
             other => {
                 let cf_id = other.strip_prefix("custom:").unwrap_or(other);
                 for cf in &item.custom_fields {

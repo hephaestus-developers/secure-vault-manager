@@ -2,7 +2,7 @@
 //!
 //! Macro sinh các nhóm trường văn bản tùy chọn lồng trong `VaultItem`
 //! (`CardDetails`, `IdentityDetails`, `ServerDetails`, `WifiDetails`,
-//! `BankAccountDetails`).
+//! `BankAccountDetails`, `CryptoWalletDetails`).
 
 /// Định nghĩa một struct toàn trường `String`, kèm khóa JSON của từng trường.
 /// Chuỗi rỗng nghĩa là chưa nhập và không được ghi ra JSON.

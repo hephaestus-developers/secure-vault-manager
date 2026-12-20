@@ -12,6 +12,7 @@ mod text_record;
 pub mod bank_account;
 pub mod card;
 pub mod category;
+pub mod crypto_wallet;
 pub mod custom_field;
 pub mod database;
 pub mod error;
@@ -33,6 +34,10 @@ pub use bank_account::{
 };
 pub use card::{detect_card_type, CardDetails, CARD_TYPES};
 pub use category::Category;
+pub use crypto_wallet::{
+    is_plausible_wallet_address, is_recovery_phrase_length, wallet_network_name, wallet_type_name,
+    CryptoWalletDetails, WALLET_NETWORKS, WALLET_TYPES,
+};
 pub use custom_field::{CustomField, FieldKind};
 pub use database::{database_type_id, database_type_name, DatabaseEngine, DATABASE_ENGINES};
 pub use error::DomainError;

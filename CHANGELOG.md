@@ -82,6 +82,11 @@ Versions use calendar numbering: `YEAR.MONTH.PATCH`.
   IBAN, and PIN are hidden. The editor points out mistyped IBANs, SWIFT codes, and US routing
   numbers. Older app versions read these items as logins and drop the bank fields when they
   save the vault, so do not open it in them.
+- New item type **Crypto Wallet**: wallet app or device, wallet type, recovery phrase, passphrase,
+  password, PIN, website, and the wallet's network, address, private key, and derivation path.
+  The recovery phrase, passphrase, password, PIN, and private key are hidden. The editor points
+  out recovery phrases with a missing word and mistyped addresses. Older app versions read these
+  items as logins and drop the wallet fields when they save the vault, so do not open it in them.
 - Wi-Fi networks: **Show QR Code** displays a code that phones scan to join the network. It is
   made on this computer and hidden again after a minute. Enterprise networks have none, as
   they need an account.
@@ -94,8 +99,8 @@ Versions use calendar numbering: `YEAR.MONTH.PATCH`.
   in OpenSSH, PKCS#1, and PKCS#8 formats. New keys can be Ed25519, RSA 3072, or RSA 4096.
   Pasting a private key fills in its public key and fingerprint, and the app says why a key
   cannot be loaded. In the CLI: `item add --ssh-key <FILE>` and `ssh keygen --type rsa`.
-- CLI: `item add` and `item edit` have flags for every card, identity, server, Wi-Fi, and bank account field, and
-  `--field "LABEL=VALUE"` and `--secret-field "LABEL=VALUE"` for custom fields.
+- CLI: `item add` and `item edit` have flags for every card, identity, server, Wi-Fi, bank account,
+  and crypto wallet field, and `--field "LABEL=VALUE"` and `--secret-field "LABEL=VALUE"` for custom fields.
 - Extension tests, TypeScript type checking, and a GitHub CI workflow.
 - Custom fields can be **Yes/No** (a switch) or **Date** (a calendar picker, saved as
   `YYYY-MM-DD`), as well as text and hidden.

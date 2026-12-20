@@ -6,8 +6,9 @@ use svm_crypto::{
     evaluate_password_strength, generate_password, generate_recovery_key, HybridPublicKey,
 };
 use svm_domain::{
-    bank_account_type_name, database_type_id, field_suggestions, wifi_security_name, AutofillMode,
-    Category, CustomField, DatabaseEngine, FieldKind, JsonValue, VaultItem,
+    bank_account_type_name, database_type_id, field_suggestions, wallet_network_name,
+    wallet_type_name, wifi_security_name, AutofillMode, Category, CustomField, DatabaseEngine,
+    FieldKind, JsonValue, VaultItem,
 };
 use svm_ssh_agent::{
     complete_ssh_item, generate_ssh_keypair, inspect_private_key, SshKeyAlgorithm,
@@ -23,7 +24,7 @@ use svm_vault::{zeroize_vault_item, VaultService};
 use crate::args::{
     command_index, extract_positionals, find_flag_value, find_flag_values, has_flag,
     parse_format_str, print_help, BANK_FLAGS, CARD_FLAGS, DATABASE_FLAGS, IDENTITY_FLAGS,
-    SERVER_FLAGS, WIFI_FLAGS,
+    SERVER_FLAGS, WALLET_FLAGS, WIFI_FLAGS,
 };
 
 /// Arguments in which `--password` means the master password: all of them,
@@ -551,8 +552,8 @@ fn resolve_vault_id(svc: &VaultService, key: &str) -> Result<String, String> {
     }
 }
 
-/// Writes the card, identity, database, server, Wi-Fi, bank account and custom field flags of `args` into `item`; returns
-/// whether there were any.
+/// Writes the card, identity, database, server, Wi-Fi, bank account, crypto wallet and
+/// custom field flags of `args` into `item`; returns whether there were any.
 fn set_detail_fields(item: &mut VaultItem, args: &[String]) -> Result<bool, String> {
     let category = item.category;
     let card = &mut item.card_details;
@@ -649,6 +650,31 @@ fn set_detail_fields(item: &mut VaultItem, args: &[String]) -> Result<bool, Stri
     if find_flag_value(args, "--account-type").is_some() {
         bank.account_type = bank_account_type_name(&bank.account_type);
     }
+    let wallet = &mut item.crypto_wallet_details;
+    // In the order of `WALLET_FLAGS`.
+    let targets: [&mut String; WALLET_FLAGS.len()] = [
+        &mut wallet.wallet_app,
+        &mut wallet.wallet_type,
+        &mut wallet.recovery_phrase,
+        &mut wallet.passphrase,
+        &mut wallet.pin,
+        &mut wallet.network,
+        &mut wallet.address,
+        &mut wallet.private_key,
+        &mut wallet.derivation_path,
+    ];
+    let wallet_changed = set_flagged(
+        WALLET_FLAGS.into_iter().zip(targets),
+        category == Category::CryptoWallet,
+        "crypto_wallet",
+        args,
+    )?;
+    if find_flag_value(args, "--wallet-type").is_some() {
+        wallet.wallet_type = wallet_type_name(&wallet.wallet_type);
+    }
+    if find_flag_value(args, "--network").is_some() {
+        wallet.network = wallet_network_name(&wallet.network);
+    }
     let wifi_changed = set_wifi_fields(item, args)?;
     let database_changed = set_database_fields(item, args)?;
     let custom_changed = set_custom_fields(item, args)?;
@@ -671,6 +697,7 @@ fn set_detail_fields(item: &mut VaultItem, args: &[String]) -> Result<bool, Stri
         || server_changed
         || wifi_changed
         || bank_changed
+        || wallet_changed
         || database_changed
         || custom_changed
         || key_changed)
@@ -831,6 +858,10 @@ fn mask_secrets(item: &mut VaultItem) {
     mask(&mut item.bank_account_details.account_number);
     mask(&mut item.bank_account_details.iban);
     mask(&mut item.bank_account_details.pin);
+    mask(&mut item.crypto_wallet_details.recovery_phrase);
+    mask(&mut item.crypto_wallet_details.passphrase);
+    mask(&mut item.crypto_wallet_details.pin);
+    mask(&mut item.crypto_wallet_details.private_key);
     mask(&mut item.server_details.console_password);
     mask(&mut item.wifi_details.base_station_password);
     mask(&mut item.wifi_details.attached_storage_password);

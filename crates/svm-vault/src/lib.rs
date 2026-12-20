@@ -148,6 +148,40 @@ mod tests {
     }
 
     #[test]
+    fn crypto_wallets_are_found_by_app_and_reveal_their_secrets() {
+        let dir = std::env::temp_dir().join(format!("svm_wallet_{}", generate_uuid_v4()));
+        let mut svc = VaultService::with_storage(VaultStorage::new(dir.to_str().unwrap()));
+        svc.create_vault("Personal", "pw").unwrap();
+        let id = svc
+            .upsert_item_json(
+                r#"{"title":"Cold storage","category":"crypto_wallet","password":"app-pw","cryptoWalletDetails":{"walletApp":"Ledger","network":"Ethereum","recoveryPhrase":"abandon\nability","passphrase":"extra","pin":"4821","privateKey":"e9873d"}}"#,
+            )
+            .unwrap();
+        svc.lock();
+        svc.unlock_with_credentials("personal", "pw").unwrap();
+        assert_eq!(svc.items()[0].category, svm_domain::Category::CryptoWallet);
+        for (field, value) in [
+            ("password", "app-pw"),
+            ("recoveryPhrase", "abandon ability"),
+            ("walletPassphrase", "extra"),
+            ("walletPin", "4821"),
+            ("walletPrivateKey", "e9873d"),
+        ] {
+            assert_eq!(svc.reveal_field(&id, field).unwrap(), value);
+        }
+        for search in ["ledger", "ether"] {
+            let list = svc
+                .list_items_json(Some(&format!(
+                    r#"{{"search":"{search}","category":"crypto_wallet"}}"#
+                )))
+                .unwrap();
+            assert!(list.contains(&id));
+            assert!(!list.contains("abandon") && !list.contains("e9873d"));
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn test_vault_service_lifecycle_and_crud() {
         let dir = format!("/tmp/svm_test_vault_svc_{}", generate_uuid_v4());
         let mut svc = VaultService::with_storage(VaultStorage::new(&dir));

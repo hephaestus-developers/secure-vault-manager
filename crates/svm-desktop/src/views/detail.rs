@@ -23,7 +23,7 @@ use gpui_kit::{
 use svm_domain::{
     detect_card_type, field_suggestions, parse_field_list, AutofillMode, Category, CustomField,
     DatabaseEngine, FieldKind, ListEntry, VaultItem, Website, BANK_ACCOUNT_TYPES, CARD_TYPES,
-    DATABASE_ENGINES, GROUP_ADDITIONAL, WIFI_SECURITY_TYPES,
+    DATABASE_ENGINES, GROUP_ADDITIONAL, WALLET_NETWORKS, WALLET_TYPES, WIFI_SECURITY_TYPES,
 };
 use svm_ssh_agent::{
     generate_ssh_keypair, inspect_private_key, GeneratedSshKey, SshKeyAlgorithm, SshKeyError,
@@ -1076,7 +1076,7 @@ impl ItemDetail {
                 let value = fields::get(item, spec.field);
                 let input = text_input(
                     match spec.field {
-                        Field::SshPrivateKey => single_line(&value),
+                        Field::SshPrivateKey | Field::WalletRecoveryPhrase => single_line(&value),
                         _ => value,
                     },
                     spec.placeholder,
@@ -3021,6 +3021,18 @@ impl ItemDetail {
                         )
                         .into_any_element();
                     }
+                    if matches!(spec.field, Field::WalletType | Field::WalletNetwork) {
+                        let (id, choices) = if spec.field == Field::WalletType {
+                            ("wallet-type", WALLET_TYPES.map(tr).to_vec())
+                        } else {
+                            ("wallet-network", WALLET_NETWORKS.map(SharedString::from).to_vec())
+                        };
+                        return labeled(
+                            tr(spec.label),
+                            Self::render_choice_input(id, input, choices, None, |_, _| {}, cx),
+                        )
+                        .into_any_element();
+                    }
                     if spec.field == Field::WifiSecurity {
                         let choices = WIFI_SECURITY_TYPES.map(tr).to_vec();
                         return labeled(
@@ -3070,12 +3082,28 @@ impl ItemDetail {
                     let generate = fields::can_generate(spec.field);
                 let scan = spec.field == Field::TotpSecret;
                 let hint = fields::input_hint(spec.field, &input.read(cx).value());
+                    // Words pasted one per line would otherwise be glued together.
+                    let phrase = (spec.field == Field::WalletRecoveryPhrase).then(|| input.clone());
                     labeled(
                         tr(spec.label),
                         h_flex()
                             .gap_2()
                             .child(div().flex_1().min_w_0().child(
-                                Input::new(input).when(spec.concealed, |el| el.mask_toggle()),
+                                Input::new(input)
+                                    .when(spec.concealed, |el| el.mask_toggle())
+                                    .when_some(phrase, |el, target| {
+                                        el.on_paste(move |clipboard, window, cx| {
+                                            let Some(text) =
+                                                clipboard.text().filter(|t| t.contains('\n'))
+                                            else {
+                                                return false;
+                                            };
+                                            target.update(cx, |input, cx| {
+                                                input.replace(single_line(&text), window, cx)
+                                            });
+                                            true
+                                        })
+                                    }),
                             ))
                             .when(scan, |el| {
                             el.child(

@@ -14,6 +14,7 @@ export type Category =
   | "wifi"
   | "software_license"
   | "bank_account"
+  | "crypto_wallet"
   /** Only from apps before vault v4; passkeys are now part of logins. */
   | "passkey";
 
@@ -125,6 +126,19 @@ export interface BankAccountDetails {
   branchAddress?: string;
 }
 
+/** Fields of a crypto wallet; the app leaves out the empty ones. */
+export interface CryptoWalletDetails {
+  walletApp?: string;
+  walletType?: string;
+  recoveryPhrase?: string;
+  passphrase?: string;
+  pin?: string;
+  network?: string;
+  address?: string;
+  privateKey?: string;
+  derivationPath?: string;
+}
+
 export interface VaultItem {
   id: string;
   vaultId: string;
@@ -153,6 +167,7 @@ export interface VaultItem {
   serverDetails?: ServerDetails;
   wifiDetails?: WifiDetails;
   bankAccountDetails?: BankAccountDetails;
+  cryptoWalletDetails?: CryptoWalletDetails;
   customFields: CustomField[];
   tags: string[];
   passwordStrengthScore: number;

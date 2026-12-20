@@ -2,15 +2,16 @@
 //! the read-only inspector and the editor.
 
 use svm_domain::{
-    bank_account_type_name, database_type_id, database_type_name, is_valid_iban,
-    is_valid_routing_number, is_valid_swift, wifi_security_name, Category, VaultItem,
-    BANK_ACCOUNT_TYPES, GROUP_ADDITIONAL, GROUP_INTERNET, WIFI_NO_SECURITY,
+    bank_account_type_name, database_type_id, database_type_name, is_plausible_wallet_address,
+    is_recovery_phrase_length, is_valid_iban, is_valid_routing_number, is_valid_swift,
+    wallet_network_name, wallet_type_name, wifi_security_name, Category, VaultItem,
+    BANK_ACCOUNT_TYPES, GROUP_ADDITIONAL, GROUP_INTERNET, WALLET_TYPES, WIFI_NO_SECURITY,
 };
 
 use crate::i18n::tr;
 
 /// Item types the user can pick. Passkeys are part of logins, not a type.
-pub const ALL_CATEGORIES: [Category; 9] = Category::CREATABLE;
+pub const ALL_CATEGORIES: [Category; 10] = Category::CREATABLE;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Field {
@@ -81,6 +82,15 @@ pub enum Field {
     BankBranchName,
     BankBranchPhone,
     BankBranchAddress,
+    WalletApp,
+    WalletType,
+    WalletRecoveryPhrase,
+    WalletPassphrase,
+    WalletPin,
+    WalletNetwork,
+    WalletAddress,
+    WalletPrivateKey,
+    WalletDerivationPath,
     SshPrivateKey,
     SshPublicKey,
     SshFingerprint,
@@ -152,6 +162,7 @@ pub fn category_label(category: Category) -> &'static str {
         Category::Server => "Servers",
         Category::Wifi => "Wi-Fi Networks",
         Category::BankAccount => "Bank Accounts",
+        Category::CryptoWallet => "Crypto Wallets",
     }
 }
 
@@ -167,6 +178,7 @@ pub fn category_icon(category: Category) -> &'static str {
         Category::Server => "category_server",
         Category::Wifi => "category_wifi",
         Category::BankAccount => "category_bank",
+        Category::CryptoWallet => "category_wallet",
     }
 }
 
@@ -178,7 +190,7 @@ pub fn category_tone(category: Category) -> usize {
         Category::Card | Category::BankAccount => 2,
         Category::Identity => 3,
         Category::SecureNote | Category::Database => 4,
-        Category::SshKey => 5,
+        Category::SshKey | Category::CryptoWallet => 5,
     }
 }
 
@@ -195,6 +207,7 @@ pub fn section_title(category: Category) -> &'static str {
         Category::Server => "Server Credentials",
         Category::Wifi => "Wi-Fi Network Credentials",
         Category::BankAccount => "Bank Account Details",
+        Category::CryptoWallet => "Crypto Wallet Details",
     }
 }
 
@@ -212,6 +225,7 @@ const CONSOLE: &str = "Admin Console";
 const PROVIDER: &str = "Hosting Provider";
 const BASE_STATION: &str = "Base Station";
 const BRANCH: &str = "Branch Information";
+const WALLET: &str = "Wallet";
 
 /// Whether `field` holds an address that can be opened in the browser.
 pub fn is_link(field: Field) -> bool {
@@ -223,7 +237,7 @@ pub fn is_link(field: Field) -> bool {
 }
 
 /// What looks mistyped in `value`, shown under its input. Only a hint: saving is
-/// never refused, as banks elsewhere may use other formats.
+/// never refused, as other banks and wallets may use other formats.
 pub fn input_hint(field: Field, value: &str) -> Option<&'static str> {
     if value.trim().is_empty() {
         return None;
@@ -237,6 +251,12 @@ pub fn input_hint(field: Field, value: &str) -> Option<&'static str> {
         }
         Field::BankRoutingNumber if !is_valid_routing_number(value) => {
             Some("This is not a valid US routing number. Ignore this for banks elsewhere.")
+        }
+        Field::WalletRecoveryPhrase if !is_recovery_phrase_length(value) => {
+            Some("A recovery phrase usually has 12, 15, 18, 21, or 24 words. Check that none is missing.")
+        }
+        Field::WalletAddress if !is_plausible_wallet_address(value) => {
+            Some("This does not look like a complete wallet address. Check it before sending anything to it.")
         }
         _ => None,
     }
@@ -404,6 +424,36 @@ pub fn fields(category: Category) -> Vec<FieldSpec> {
             spec(BankBranchPhone, "Branch Phone", "024 1234 5678").within(BRANCH),
             spec(BankBranchAddress, "Branch Address", "12 Example Street").within(BRANCH),
         ],
+        Category::CryptoWallet => vec![
+            spec(WalletApp, "Wallet App / Device", "MetaMask, Ledger..."),
+            spec(
+                WalletType,
+                "Wallet Type",
+                "Software Wallet, Hardware Wallet...",
+            ),
+            secret(
+                WalletRecoveryPhrase,
+                "Recovery Phrase",
+                "12 or 24 words, in order",
+            ),
+            secret(
+                WalletPassphrase,
+                "Passphrase (25th Word)",
+                "Optional passphrase",
+            ),
+            secret(Password, "Password", "Account password"),
+            secret(WalletPin, "PIN", "Wallet PIN"),
+            spec(Website, "Website", "https://wallet.example.com"),
+            spec(WalletNetwork, "Network", "Bitcoin, Ethereum, Solana...").within(WALLET),
+            mono(WalletAddress, "Wallet Address", "0x… or bc1…").within(WALLET),
+            secret(
+                WalletPrivateKey,
+                "Private Key",
+                "Private key of this address",
+            )
+            .within(WALLET),
+            mono(WalletDerivationPath, "Derivation Path", "m/44'/60'/0'/0/0").within(WALLET),
+        ],
         Category::Wifi => vec![
             spec(WifiSsid, "Network Name (SSID)", "MyHome_5GHz"),
             spec(WifiSecurity, "Security Type", "WPA2/WPA3"),
@@ -512,6 +562,22 @@ pub fn get(item: &VaultItem, field: Field) -> String {
         BankBranchName => item.bank_account_details.branch_name.clone(),
         BankBranchPhone => item.bank_account_details.branch_phone.clone(),
         BankBranchAddress => item.bank_account_details.branch_address.clone(),
+        WalletApp => item.crypto_wallet_details.wallet_app.clone(),
+        WalletType => {
+            let name = &item.crypto_wallet_details.wallet_type;
+            if WALLET_TYPES.contains(&name.as_str()) {
+                tr(name).to_string()
+            } else {
+                name.clone()
+            }
+        }
+        WalletRecoveryPhrase => item.crypto_wallet_details.recovery_phrase.clone(),
+        WalletPassphrase => item.crypto_wallet_details.passphrase.clone(),
+        WalletPin => item.crypto_wallet_details.pin.clone(),
+        WalletNetwork => item.crypto_wallet_details.network.clone(),
+        WalletAddress => item.crypto_wallet_details.address.clone(),
+        WalletPrivateKey => item.crypto_wallet_details.private_key.clone(),
+        WalletDerivationPath => item.crypto_wallet_details.derivation_path.clone(),
         WifiSecurity if item.wifi_security == WIFI_NO_SECURITY => tr(WIFI_NO_SECURITY).to_string(),
         WifiSecurity => item.wifi_security.clone(),
         WifiHidden if item.wifi_hidden => tr("Yes").to_string(),
@@ -599,6 +665,20 @@ pub fn set(item: &mut VaultItem, field: Field, value: String) {
         BankBranchName => item.bank_account_details.branch_name = value,
         BankBranchPhone => item.bank_account_details.branch_phone = value,
         BankBranchAddress => item.bank_account_details.branch_address = value,
+        WalletApp => item.crypto_wallet_details.wallet_app = value,
+        WalletType => {
+            item.crypto_wallet_details.wallet_type = WALLET_TYPES
+                .into_iter()
+                .find(|name| value.trim() == tr(name).as_ref())
+                .map_or_else(|| wallet_type_name(&value), str::to_string)
+        }
+        WalletRecoveryPhrase => item.crypto_wallet_details.recovery_phrase = value,
+        WalletPassphrase => item.crypto_wallet_details.passphrase = value,
+        WalletPin => item.crypto_wallet_details.pin = value,
+        WalletNetwork => item.crypto_wallet_details.network = wallet_network_name(&value),
+        WalletAddress => item.crypto_wallet_details.address = value,
+        WalletPrivateKey => item.crypto_wallet_details.private_key = value,
+        WalletDerivationPath => item.crypto_wallet_details.derivation_path = value,
         // "No Security" is shown translated and stored in English.
         WifiSecurity if value.trim() == tr(WIFI_NO_SECURITY).as_ref() => {
             item.wifi_security = WIFI_NO_SECURITY.to_string()
@@ -650,6 +730,13 @@ pub fn subtitle(item: &VaultItem) -> String {
         Category::Wifi => item.wifi_ssid.clone(),
         Category::BankAccount => join_present(
             [&item.bank_account_details.bank_name, &item.username],
+            " · ",
+        ),
+        Category::CryptoWallet => join_present(
+            [
+                &item.crypto_wallet_details.wallet_app,
+                &item.crypto_wallet_details.network,
+            ],
             " · ",
         ),
         Category::SshKey => item.ssh_fingerprint.clone(),
@@ -759,6 +846,36 @@ mod tests {
     }
 
     #[test]
+    fn crypto_wallet_fields_hide_the_secrets_and_keep_types_in_english() {
+        assert_eq!(groups(Category::CryptoWallet), [None, Some(WALLET)]);
+        let concealed: Vec<_> = fields(Category::CryptoWallet)
+            .iter()
+            .filter(|s| s.concealed)
+            .map(|s| s.field)
+            .collect();
+        assert_eq!(
+            concealed,
+            [
+                Field::WalletRecoveryPhrase,
+                Field::WalletPassphrase,
+                Field::Password,
+                Field::WalletPin,
+                Field::WalletPrivateKey
+            ]
+        );
+        let mut item = VaultItem::default();
+        for name in WALLET_TYPES {
+            set(&mut item, Field::WalletType, tr(name).to_string());
+            assert_eq!(item.crypto_wallet_details.wallet_type, name);
+            assert_eq!(get(&item, Field::WalletType), tr(name).as_ref());
+        }
+        assert!(input_hint(Field::WalletRecoveryPhrase, "abandon ability").is_some());
+        assert!(input_hint(Field::WalletRecoveryPhrase, &"abandon ".repeat(12)).is_none());
+        assert!(input_hint(Field::WalletAddress, "0x1234").is_some());
+        assert!(input_hint(Field::WalletAddress, "").is_none());
+    }
+
+    #[test]
     fn wifi_fields_come_in_two_groups_and_hide_the_secrets() {
         assert_eq!(groups(Category::Wifi), [None, Some(BASE_STATION)]);
         let concealed: Vec<_> = fields(Category::Wifi)
@@ -803,6 +920,7 @@ mod tests {
                 .chain(fields(Category::Server))
                 .chain(fields(Category::Wifi))
                 .chain(fields(Category::BankAccount))
+                .chain(fields(Category::CryptoWallet))
             {
                 for key in [Some(spec.label), Some(spec.placeholder), spec.group]
                     .into_iter()

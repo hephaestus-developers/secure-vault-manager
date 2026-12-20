@@ -229,6 +229,16 @@ impl Workspace {
                         .bank_name
                         .to_lowercase()
                         .contains(&query)
+                    || it
+                        .crypto_wallet_details
+                        .wallet_app
+                        .to_lowercase()
+                        .contains(&query)
+                    || it
+                        .crypto_wallet_details
+                        .network
+                        .to_lowercase()
+                        .contains(&query)
                     || it.wifi_ssid.to_lowercase().contains(&query)
                     || it
                         .wifi_details
@@ -1104,6 +1114,9 @@ fn item_menu(
         (fields::Field::BankAccountNumber, "Copy Account Number"),
         (fields::Field::BankIban, "Copy IBAN"),
         (fields::Field::BankPin, "Copy PIN"),
+        (fields::Field::WalletAddress, "Copy Wallet Address"),
+        (fields::Field::WalletRecoveryPhrase, "Copy Recovery Phrase"),
+        (fields::Field::WalletPin, "Copy PIN"),
     ] {
         if offers(field) {
             copies.push((label, "copy", ItemAction::Copy(field)));

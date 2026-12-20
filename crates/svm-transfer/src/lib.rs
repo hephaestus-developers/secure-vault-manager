@@ -88,6 +88,10 @@ mod tests {
                 account_number: "0071001".to_string(),
                 ..Default::default()
             },
+            crypto_wallet_details: svm_domain::CryptoWalletDetails {
+                recovery_phrase: "abandon ability able".to_string(),
+                ..Default::default()
+            },
             passkeys: vec![passkey("cred-a", "alice"), passkey("cred-b", "alice-work")],
             created_at: 1_700_000_000_000,
             updated_at: 1_766_000_000_000,

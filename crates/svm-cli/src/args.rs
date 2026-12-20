@@ -24,14 +24,16 @@ pub fn print_help() {
     println!("           [--notes <N>] [--category <CAT>] [--vault <VAULT>]");
     println!("           [--field <LABEL=VALUE>]... [--secret-field <LABEL=VALUE>]...");
     println!(
-        "           [CARD FLAGS | IDENTITY FLAGS | DATABASE FLAGS | SERVER FLAGS | WIFI FLAGS | BANK FLAGS]"
+        "           [CARD FLAGS | IDENTITY FLAGS | DATABASE FLAGS | SERVER FLAGS | WIFI FLAGS | BANK FLAGS |"
     );
+    println!("            WALLET FLAGS]");
     println!("  item edit <ITEM_ID> [--title <T>] [--username <U>] [--password <P>] [--url <URL>]");
     println!("           [--totp <S>] [--notes <N>] [--category <CAT>] [--favorite|--unfavorite]");
     println!("           [--field <LABEL=VALUE>]... [--secret-field <LABEL=VALUE>]...");
     println!(
-        "           [CARD FLAGS | IDENTITY FLAGS | DATABASE FLAGS | SERVER FLAGS | WIFI FLAGS | BANK FLAGS]"
+        "           [CARD FLAGS | IDENTITY FLAGS | DATABASE FLAGS | SERVER FLAGS | WIFI FLAGS | BANK FLAGS |"
     );
+    println!("            WALLET FLAGS]");
     println!(
         "           --field adds or changes a custom field, and removes it when VALUE is empty."
     );
@@ -72,6 +74,14 @@ pub fn print_help() {
     println!("           [--branch-address <A>]");
     println!("           Account types: Checking, Savings, Line of Credit, ATM, Money Market,");
     println!("           Loan, Other, or any other text.");
+    println!("           WALLET FLAGS (--category crypto_wallet; --pass is the app's password,");
+    println!("           --url the wallet's site):");
+    println!("           [--wallet-app <NAME>] [--wallet-type <T>] [--recovery-phrase <WORDS>]");
+    println!("           [--wallet-passphrase <P>] [--wallet-pin <PIN>] [--network <NAME>]");
+    println!("           [--wallet-address <A>] [--wallet-private-key <KEY>]");
+    println!("           [--derivation-path <PATH>]");
+    println!("           Wallet types: Software Wallet, Hardware Wallet, Paper Wallet,");
+    println!("           Multisig Wallet, Other, or any other text.");
     println!("           WIFI FLAGS (--category wifi; --pass is the network password):");
     println!("           [--ssid <NAME>] [--wifi-security <TYPE>] [--wifi-hidden <yes|no>]");
     println!("           [--base-station <NAME>] [--base-station-password <P>]");
@@ -229,6 +239,19 @@ pub const BANK_FLAGS: [&str; 10] = [
     "--branch-address",
 ];
 
+/// Flags of the crypto wallet fields; each takes a value.
+pub const WALLET_FLAGS: [&str; 9] = [
+    "--wallet-app",
+    "--wallet-type",
+    "--recovery-phrase",
+    "--wallet-passphrase",
+    "--wallet-pin",
+    "--network",
+    "--wallet-address",
+    "--wallet-private-key",
+    "--derivation-path",
+];
+
 /// Index in `args` of the command word (the first positional), if any.
 pub fn command_index(args: &[String]) -> Option<usize> {
     positional_indices(args).first().copied()
@@ -284,6 +307,7 @@ fn positional_indices(args: &[String]) -> Vec<usize> {
             || SERVER_FLAGS.contains(&arg.as_str())
             || WIFI_FLAGS.contains(&arg.as_str())
             || BANK_FLAGS.contains(&arg.as_str())
+            || WALLET_FLAGS.contains(&arg.as_str())
         {
             skip_next = true;
             continue;
