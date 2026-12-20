@@ -302,27 +302,27 @@ pub fn masked(secret: &str) -> SharedString {
     }
 }
 
-/// Formats a unix timestamp in milliseconds (or seconds) as local-agnostic
-/// `YYYY-MM-DD HH:MM` UTC.
+/// Formats a unix timestamp in milliseconds (or seconds) as `YYYY-MM-DD HH:MM`
+/// in the computer's time zone.
 pub fn format_timestamp(ts: i64) -> String {
+    format_timestamp_in(ts, jiff::tz::TimeZone::system())
+}
+
+fn format_timestamp_in(ts: i64, zone: jiff::tz::TimeZone) -> String {
     let secs = if ts > 100_000_000_000 { ts / 1000 } else { ts };
     if secs <= 0 {
         return String::new();
     }
-    let days = secs.div_euclid(86_400);
-    let rem = secs.rem_euclid(86_400);
-    let (h, m) = (rem / 3600, (rem % 3600) / 60);
-    // Civil-from-days (Howard Hinnant's algorithm).
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z.rem_euclid(146_097);
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let mo = if mp < 10 { mp + 3 } else { mp - 9 };
-    let y = yoe + era * 400 + i64::from(mo <= 2);
-    format!("{y:04}-{mo:02}-{d:02} {h:02}:{m:02} UTC")
+    let Ok(time) = jiff::Timestamp::from_second(secs) else {
+        return String::new();
+    };
+    // Without a known time zone the time is UTC, and has to say so.
+    let format = if zone.is_unknown() {
+        "%Y-%m-%d %H:%M UTC"
+    } else {
+        "%Y-%m-%d %H:%M"
+    };
+    time.to_zoned_datetime(zone).strftime(format).to_string()
 }
 
 /// A titled group of related rows (inspector sections, settings groups).
@@ -524,9 +524,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn formats_epoch_millis_and_seconds() {
-        assert_eq!(format_timestamp(0), "");
-        assert_eq!(format_timestamp(1_700_000_000), "2023-11-14 22:13 UTC");
-        assert_eq!(format_timestamp(1_700_000_000_000), "2023-11-14 22:13 UTC");
+    fn formats_epoch_millis_and_seconds_in_the_time_zone() {
+        use jiff::tz::{offset, TimeZone};
+
+        let hanoi = TimeZone::fixed(offset(7));
+        assert_eq!(format_timestamp_in(0, hanoi.clone()), "");
+        // Past midnight there, still the day before in UTC.
+        for ts in [1_700_000_000, 1_700_000_000_000] {
+            assert_eq!(format_timestamp_in(ts, hanoi.clone()), "2023-11-15 05:13");
+        }
+        assert_eq!(
+            format_timestamp_in(1_700_000_000, TimeZone::unknown()),
+            "2023-11-14 22:13 UTC"
+        );
     }
 }

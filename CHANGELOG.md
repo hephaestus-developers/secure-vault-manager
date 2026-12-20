@@ -82,6 +82,10 @@ Versions use calendar numbering: `YEAR.MONTH.PATCH`.
   IBAN, and PIN are hidden. The editor points out mistyped IBANs, SWIFT codes, and US routing
   numbers. Older app versions read these items as logins and drop the bank fields when they
   save the vault, so do not open it in them.
+- Times in the app (last modified, history, passkeys) are shown in the computer's time zone
+  instead of UTC.
+- The sidebar no longer has a **Passkeys** filter. Logins with a passkey keep their **Passkey** tag.
+- Right-clicking an empty item list offers **New Item** and, while searching, **Clear Search**.
 - New item type **Crypto Wallet**: wallet app or device, wallet type, recovery phrase, passphrase,
   password, PIN, website, and the wallet's network, address, private key, and derivation path.
   The recovery phrase, passphrase, password, PIN, and private key are hidden. The editor points

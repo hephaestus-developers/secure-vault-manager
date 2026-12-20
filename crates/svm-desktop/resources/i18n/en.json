@@ -709,5 +709,6 @@
   "Copy Wallet Address": "Copy Wallet Address",
   "Copy Recovery Phrase": "Copy Recovery Phrase",
   "A recovery phrase usually has 12, 15, 18, 21, or 24 words. Check that none is missing.": "A recovery phrase usually has 12, 15, 18, 21, or 24 words. Check that none is missing.",
-  "This does not look like a complete wallet address. Check it before sending anything to it.": "This does not look like a complete wallet address. Check it before sending anything to it."
+  "This does not look like a complete wallet address. Check it before sending anything to it.": "This does not look like a complete wallet address. Check it before sending anything to it.",
+  "Clear Search": "Clear Search"
 }

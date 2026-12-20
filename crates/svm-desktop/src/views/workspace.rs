@@ -48,8 +48,6 @@ enum ItemAction {
 pub enum Filter {
     All,
     Favorites,
-    /// Logins that hold a passkey. Passkeys are part of logins, not an item type.
-    Passkeys,
     Category(Category),
     Trash,
 }
@@ -61,7 +59,6 @@ impl Filter {
             _ if item.trashed => false,
             Self::All => true,
             Self::Favorites => item.favorite,
-            Self::Passkeys => item.has_passkey(),
             Self::Category(c) => item.category == c,
         }
     }
@@ -645,14 +642,6 @@ impl Workspace {
                 cx,
             ))
             .child(self.nav_row(
-                "nav-passkeys",
-                fields::category_icon(Category::Passkey),
-                p.categories[fields::category_tone(Category::Passkey)],
-                tr("Passkeys"),
-                Filter::Passkeys,
-                cx,
-            ))
-            .child(self.nav_row(
                 "nav-trash",
                 "category_trash",
                 p.danger,
@@ -878,6 +867,9 @@ impl Workspace {
         } else {
             tr("No matching items")
         };
+        let searching = !self.search.read(cx).value().is_empty();
+        let in_trash = self.filter == Filter::Trash;
+        let workspace = cx.entity().downgrade();
 
         v_flex()
             .h_full()
@@ -920,7 +912,8 @@ impl Workspace {
                     }),
             )
             .child(if count == 0 {
-                v_flex()
+                let empty = v_flex()
+                    .id("item-list-empty")
                     .flex_1()
                     .items_center()
                     .justify_center()
@@ -931,8 +924,15 @@ impl Workspace {
                             .text_sm()
                             .text_color(p.muted_foreground)
                             .child(empty_hint),
-                    )
-                    .into_any_element()
+                    );
+                // An empty trash has nothing to act on.
+                if in_trash && !searching {
+                    empty.into_any_element()
+                } else {
+                    empty
+                        .context_menu(empty_list_menu(workspace, !in_trash, searching))
+                        .into_any_element()
+                }
             } else {
                 uniform_list(
                     "item-list",
@@ -1046,6 +1046,42 @@ fn row_height(state: &AppState) -> f32 {
         52.
     } else {
         68.
+    }
+}
+
+/// The right-click menu of the list while it shows no items.
+fn empty_list_menu(
+    workspace: WeakEntity<Workspace>,
+    can_create: bool,
+    searching: bool,
+) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static {
+    move |menu, _, _| {
+        menu.min_w(px(210.))
+            .when(can_create, |menu| {
+                let workspace = workspace.clone();
+                menu.item(
+                    widgets::shortcut_menu_item(tr("New Item"), NewItem)
+                        .icon(widgets::button_icon("plus"))
+                        .on_click(move |_, window, cx| {
+                            let _ = workspace.update(cx, |this, cx| this.new_item(window, cx));
+                        }),
+                )
+            })
+            .when(searching, |menu| {
+                let workspace = workspace.clone();
+                menu.item(
+                    widgets::menu_item(tr("Clear Search"))
+                        .icon(widgets::button_icon("search"))
+                        .on_click(move |_, window, cx| {
+                            let _ = workspace.update(cx, |this, cx| {
+                                this.search
+                                    .update(cx, |input, cx| input.set_value("", window, cx));
+                                this.recompute(cx);
+                                cx.notify();
+                            });
+                        }),
+                )
+            })
     }
 }
 
@@ -1176,7 +1212,7 @@ fn item_menu(
         let current = current_vault.clone();
         let (move_workspace, move_id) = (workspace.clone(), id.clone());
         menu = menu.submenu_with_icon(
-            Some(widgets::button_icon("vault_safe")),
+            Some(widgets::submenu_icon("vault_safe")),
             tr("Move to Vault"),
             window,
             cx,
@@ -1335,6 +1371,67 @@ mod tests {
             });
             assert_eq!(shown, (vault.clone(), count));
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[gpui_kit::test]
+    fn right_clicking_an_empty_list_offers_to_create_or_clear(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::base::Root;
+        use gpui_kit::test::TestWindowExt as _;
+
+        let dir = std::env::temp_dir().join("svm-desktop-empty-list-menu");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let core = crate::core::Core::open_at(&dir);
+        core.create_initial_vault("Empty", "correct horse battery", "recovery-key")
+            .expect("vault");
+        let state = cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::theme::init(false, cx);
+            AppState::for_test(core, cx)
+        });
+        let mut view = None;
+        let window = cx.open_window(gpui_kit::size(px(1200.), px(800.)), |window, cx| {
+            let workspace = cx.new(|cx| Workspace::new(state.clone(), window, cx));
+            view = Some(workspace.clone());
+            Root::new(workspace, window, cx)
+        });
+        let workspace = view.expect("workspace");
+        cx.run_until_parked();
+        cx.update_window(window.into(), |_, window, cx| {
+            workspace.update(cx, |this, cx| {
+                this.search
+                    .update(cx, |input, cx| input.set_value("nothing", window, cx))
+            });
+        })
+        .expect("search");
+        cx.run_until_parked();
+        // The second entry clears the search; the first creates an item.
+        for downs in [2, 1] {
+            let downs = std::iter::repeat_n("down", downs);
+            for step in std::iter::once("open").chain(downs).chain(["enter"]) {
+                cx.update_window(window.into(), |_, window, cx| {
+                    window.render_frame(cx);
+                    match step {
+                        "open" => {
+                            // The middle of the second column.
+                            let event = gpui_kit::MouseDownEvent {
+                                button: gpui_kit::MouseButton::Right,
+                                position: gpui_kit::point(px(400.), px(450.)),
+                                click_count: 1,
+                                ..Default::default()
+                            };
+                            window.dispatch_event(gpui_kit::PlatformInput::MouseDown(event), cx);
+                        }
+                        key => window.press(key, cx),
+                    }
+                })
+                .expect("step");
+                cx.run_until_parked();
+            }
+            cx.update(|cx| assert_eq!(workspace.read(cx).search.read(cx).value(), ""));
+        }
+        assert!(cx.update(|cx| workspace.read(cx).detail.read(cx).is_editing()));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

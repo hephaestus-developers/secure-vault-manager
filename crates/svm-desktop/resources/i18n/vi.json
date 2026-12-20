@@ -764,5 +764,6 @@
   "Copy Wallet Address": "Sao chép địa chỉ ví",
   "Copy Recovery Phrase": "Sao chép cụm từ khôi phục",
   "A recovery phrase usually has 12, 15, 18, 21, or 24 words. Check that none is missing.": "Cụm từ khôi phục thường có 12, 15, 18, 21 hoặc 24 từ. Hãy kiểm tra xem có thiếu từ nào không.",
-  "This does not look like a complete wallet address. Check it before sending anything to it.": "Đây có vẻ chưa phải địa chỉ ví đầy đủ. Hãy kiểm tra trước khi chuyển tiền tới địa chỉ này."
+  "This does not look like a complete wallet address. Check it before sending anything to it.": "Đây có vẻ chưa phải địa chỉ ví đầy đủ. Hãy kiểm tra trước khi chuyển tiền tới địa chỉ này.",
+  "Clear Search": "Xóa tìm kiếm"
 }
