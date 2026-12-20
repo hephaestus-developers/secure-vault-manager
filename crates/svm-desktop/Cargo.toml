@@ -19,6 +19,7 @@ svm-core = { path = "../svm-core" }
 svm-domain = { path = "../svm-domain" }
 svm-crypto = { path = "../svm-crypto" }
 # Registrable domains, to describe each website's autofill rule.
+svm-ssh-agent = { path = "../svm-ssh-agent" }
 svm-webauthn = { path = "../svm-webauthn" }
 # Calendar dates for "date" custom fields (same version GPUI Kit's date picker uses).
 jiff = "1.1.1"

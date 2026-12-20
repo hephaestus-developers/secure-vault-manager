@@ -5,8 +5,13 @@ use std::env;
 use svm_crypto::{
     evaluate_password_strength, generate_password, generate_recovery_key, HybridPublicKey,
 };
-use svm_domain::{field_suggestions, Category, CustomField, FieldKind, JsonValue, VaultItem};
-use svm_ssh_agent::generate_ssh_keypair;
+use svm_domain::{
+    database_type_id, field_suggestions, AutofillMode, Category, CustomField, DatabaseEngine,
+    FieldKind, JsonValue, VaultItem,
+};
+use svm_ssh_agent::{
+    complete_ssh_item, generate_ssh_keypair, inspect_private_key, SshKeyAlgorithm,
+};
 use svm_storage::VaultStorage;
 use svm_totp::{generate_totp, parse_otpauth_uri};
 use svm_transfer::{
@@ -17,7 +22,7 @@ use svm_vault::{zeroize_vault_item, VaultService};
 
 use crate::args::{
     command_index, extract_positionals, find_flag_value, find_flag_values, has_flag,
-    parse_format_str, print_help, CARD_FLAGS, IDENTITY_FLAGS,
+    parse_format_str, print_help, CARD_FLAGS, DATABASE_FLAGS, IDENTITY_FLAGS,
 };
 
 /// Arguments in which `--password` means the master password: all of them,
@@ -227,10 +232,16 @@ pub fn execute_cli(args: &[String]) -> Result<String, String> {
                         None => svc.default_vault_id(),
                     };
 
+                    let category = item_category(&cat_str)?;
                     let mut item = VaultItem {
                         vault_id,
                         title,
-                        category: item_category(&cat_str)?,
+                        category,
+                        website_autofill: if url.trim().is_empty() {
+                            AutofillMode::default()
+                        } else {
+                            AutofillMode::default_for(category)
+                        },
                         username,
                         password,
                         website_url: url,
@@ -252,6 +263,10 @@ pub fn execute_cli(args: &[String]) -> Result<String, String> {
                         zeroize_vault_item(&mut item);
                         return Err("Item is in the trash; restore it first".to_string());
                     }
+                    // A rule left at its default follows the new category, and a first
+                    // website gets the default rule.
+                    let default_rule = item.website_url.trim().is_empty()
+                        || item.website_autofill == AutofillMode::default_for(item.category);
                     let mut changed = false;
                     if let Some(v) = find_flag_value(args, "--pass")
                         .or_else(|| find_flag_value(command_scope(args), "--password"))
@@ -276,6 +291,9 @@ pub fn execute_cli(args: &[String]) -> Result<String, String> {
                         }
                         item.category = item_category(&cat)?;
                         changed = true;
+                    }
+                    if default_rule && !item.website_url.trim().is_empty() {
+                        item.website_autofill = AutofillMode::default_for(item.category);
                     }
                     changed |= set_detail_fields(&mut item, args)?;
                     if has_flag(args, "--favorite") || has_flag(args, "--unfavorite") {
@@ -394,7 +412,17 @@ pub fn execute_cli(args: &[String]) -> Result<String, String> {
             }
             let comment = find_flag_value(args, "--comment")
                 .unwrap_or_else(|| "user@secure-vault".to_string());
-            let kp = generate_ssh_keypair(&comment);
+            let kind = find_flag_value(args, "--type").unwrap_or_else(|| "ed25519".to_string());
+            let bits = find_flag_value(args, "--bits");
+            let algorithm = match (kind.to_ascii_lowercase().as_str(), bits.as_deref()) {
+                ("ed25519", None) => SshKeyAlgorithm::Ed25519,
+                ("rsa", None | Some("3072")) => SshKeyAlgorithm::Rsa3072,
+                ("rsa", Some("4096")) => SshKeyAlgorithm::Rsa4096,
+                ("rsa", Some(_)) => return Err("--bits must be 3072 or 4096".to_string()),
+                ("ed25519", Some(_)) => return Err("--bits is only for --type rsa".to_string()),
+                _ => return Err(format!("Unknown key type: {kind} (use ed25519 or rsa)")),
+            };
+            let kp = generate_ssh_keypair(algorithm, &comment)?;
             let mut out = JsonValue::new_object();
             out.insert("publicKey", JsonValue::String(kp.public_key_openssh));
             out.insert("fingerprint", JsonValue::String(kp.fingerprint_sha256));
@@ -580,8 +608,61 @@ fn set_detail_fields(item: &mut VaultItem, args: &[String]) -> Result<bool, Stri
         "identity",
         args,
     )?;
+    let database_changed = set_database_fields(item, args)?;
     let custom_changed = set_custom_fields(item, args)?;
-    Ok(card_changed || identity_changed || custom_changed)
+    let key_changed = match find_flag_value(args, "--ssh-key") {
+        Some(_) if category != Category::SshKey => {
+            return Err("--ssh-key is only for --category ssh_key items".to_string());
+        }
+        Some(path) => {
+            let key = std::fs::read_to_string(&path)
+                .map_err(|e| format!("Cannot read the SSH key file: {e}"))?;
+            inspect_private_key(&key).map_err(|e| e.message().replace("%1", e.detail()))?;
+            item.ssh_private_key = key;
+            true
+        }
+        None => false,
+    };
+    complete_ssh_item(item);
+    Ok(card_changed || identity_changed || database_changed || custom_changed || key_changed)
+}
+
+/// Applies the `DATABASE_FLAGS`. Changing the type to a known engine also moves a
+/// port that is unset or the previous engine's default.
+fn set_database_fields(item: &mut VaultItem, args: &[String]) -> Result<bool, String> {
+    let previous = DatabaseEngine::find(&item.db_type);
+    let mut port = String::new();
+    // In the order of `DATABASE_FLAGS`.
+    let targets: [&mut String; DATABASE_FLAGS.len()] = [
+        &mut item.db_type,
+        &mut item.db_host,
+        &mut port,
+        &mut item.db_name,
+    ];
+    let changed = set_flagged(
+        DATABASE_FLAGS.into_iter().zip(targets),
+        item.category == Category::Database,
+        "database",
+        args,
+    )?;
+    if find_flag_value(args, "--db-type").is_some() {
+        item.db_type = database_type_id(&item.db_type);
+        if let Some(engine) = DatabaseEngine::find(&item.db_type) {
+            item.db_port = engine.port_replacing(previous, item.db_port);
+        }
+    }
+    if find_flag_value(args, "--db-port").is_some() {
+        item.db_port = match port.trim() {
+            "" => 0,
+            port => port
+                .parse::<u16>()
+                .ok()
+                .filter(|port| *port > 0)
+                .map(i32::from)
+                .ok_or("--db-port needs a number from 1 to 65535")?,
+        };
+    }
+    Ok(changed)
 }
 
 /// Applies `--field` and `--secret-field`: sets the custom field with that label,
@@ -660,9 +741,12 @@ fn mask_secrets(item: &mut VaultItem) {
     };
     mask(&mut item.password);
     mask(&mut item.totp_secret);
+    mask(&mut item.ssh_private_key);
     mask(&mut item.card_number);
     mask(&mut item.card_cvv);
     mask(&mut item.card_details.pin);
+    // Not a secret, but up to 87,000 characters of no use in a terminal.
+    mask(&mut item.custom_icon);
     for field in &mut item.custom_fields {
         if field.kind == FieldKind::Concealed {
             mask(&mut field.value);

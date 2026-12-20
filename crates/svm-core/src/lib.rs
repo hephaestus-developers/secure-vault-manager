@@ -7,9 +7,11 @@
 pub mod bridge;
 mod browser_requests;
 pub mod context;
+mod favicon;
 
 pub use bridge::*;
 pub use context::{SvmContext, SvmEventCallback};
+pub use favicon::{CachedFavicon, FaviconRequest};
 pub use svm_system::authenticate_os_user;
 /// Nhận diện tệp sao lưu SVM (mật khẩu hoặc niêm phong hậu lượng tử) theo magic bytes.
 pub use svm_transfer::{is_sealed_backup, is_svm_backup};

@@ -450,4 +450,51 @@ mod tests {
         assert_eq!(imported.category, svm_domain::Category::Login);
         let _ = fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn logos_stay_out_of_lists_and_history_and_survive_a_restore() {
+        let dir = std::env::temp_dir().join(format!("svm-logo-{}", svm_crypto::generate_uuid_v4()));
+        let mut svc =
+            VaultService::with_storage(svm_storage::VaultStorage::new(dir.to_string_lossy()));
+        svc.create_vault("Personal", "MasterPass!123").unwrap();
+        let logo = |tail: &str| format!("iVBORw0KGgo{tail}");
+        let id = svc
+            .upsert_item(svm_domain::VaultItem {
+                title: "First".into(),
+                custom_icon: logo("AAAA"),
+                ..Default::default()
+            })
+            .unwrap();
+        let get = |svc: &VaultService| svc.items().iter().find(|i| i.id == id).unwrap().clone();
+
+        let plain = svc.list_items_json(None).unwrap();
+        let with = svc
+            .list_items_json(Some(r#"{"includeIcons":true}"#))
+            .unwrap();
+        assert!(!plain.contains("customIcon") && with.contains(&logo("AAAA")));
+
+        // Changing only the logo is saved but is not a revision.
+        let mut item = get(&svc);
+        item.custom_icon = logo("BBBB");
+        svc.upsert_item(item).unwrap();
+        assert_eq!(get(&svc).custom_icon, logo("BBBB"));
+        assert_eq!(svc.list_history_json(&id).unwrap(), "[]");
+
+        let mut item = get(&svc);
+        item.title = "Second".into();
+        svc.upsert_item(item).unwrap();
+        let history = svc.list_history_json(&id).unwrap();
+        assert!(history.contains("First") && !history.contains("customIcon"));
+        svc.restore_history(&id, 1).unwrap();
+        let restored = get(&svc);
+        assert_eq!(restored.title, "First");
+        assert_eq!(restored.custom_icon, logo("BBBB"));
+
+        // Part of the encrypted vault itself.
+        svc.lock();
+        svc.unlock_with_credentials("personal", "MasterPass!123")
+            .unwrap();
+        assert_eq!(get(&svc).custom_icon, logo("BBBB"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

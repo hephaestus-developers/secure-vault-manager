@@ -134,7 +134,8 @@ pub fn execute_passkey_assertion(
     )
 }
 
-/// Trích xuất hostname từ URL và chuẩn hóa chữ thường.
+/// Trích xuất hostname từ URL và chuẩn hóa chữ thường. Địa chỉ IPv6 trả về dạng rút gọn
+/// trong ngoặc vuông (`[::1]`), như trình duyệt; địa chỉ IPv6 sai cú pháp trả về `None`.
 pub fn extract_normalized_host(raw: &str) -> Option<String> {
     let trimmed = raw.trim().to_ascii_lowercase();
     if trimmed.is_empty() {
@@ -146,6 +147,20 @@ pub fn extract_normalized_host(raw: &str) -> Option<String> {
         .next()
         .unwrap_or("")
         .trim_end_matches('.');
+    // Địa chỉ IPv6 tự chứa dấu hai chấm, nên không cắt cổng như host thường được.
+    let ipv6 = match host_port.strip_prefix('[') {
+        Some(rest) => {
+            let (address, port) = rest.split_once(']')?;
+            if !port.is_empty() && !port.starts_with(':') {
+                return None;
+            }
+            Some(address.parse::<std::net::Ipv6Addr>().ok()?)
+        }
+        None => host_port.parse().ok(),
+    };
+    if let Some(address) = ipv6 {
+        return Some(format!("[{address}]"));
+    }
     let host = host_port.split(':').next().unwrap_or("");
     if host.is_empty() {
         None
@@ -242,7 +257,7 @@ pub fn is_insecure_fill(saved_url: &str, page_origin: &str) -> bool {
         || page_host
             .parse::<std::net::Ipv4Addr>()
             .is_ok_and(|ip| ip.is_loopback())
-        || page.starts_with("http://[::1]")
+        || page_host == "[::1]"
     {
         return false;
     }
@@ -708,6 +723,29 @@ mod tests {
         // Legacy passkeys that already counted keep counting.
         pk.sign_count = 5;
         assert_eq!(bump_passkey_sign_count(&mut pk), 6);
+    }
+
+    #[test]
+    fn ipv6_hosts_are_told_apart() {
+        for (raw, host) in [
+            ("http://[::1]:5601/app", Some("[::1]")),
+            ("[::1]", Some("[::1]")),
+            ("::1", Some("[::1]")),
+            ("https://[FE80:0:0:0:0:0:0:1]", Some("[fe80::1]")),
+            ("http://[::1", None),
+            ("http://[::1].evil.com", None),
+            ("http://[not-an-address]", None),
+            ("db.lan:5601", Some("db.lan")),
+        ] {
+            assert_eq!(extract_normalized_host(raw).as_deref(), host, "{raw}");
+        }
+        assert!(is_matching_login_domain("http://[::1]:80", "[::1]"));
+        assert!(!is_matching_login_domain("http://[::1]", "[2001:db8::1]"));
+        assert!(!is_insecure_fill("https://[::1]", "http://[::1]:3000"));
+        assert!(is_insecure_fill(
+            "https://[2001:db8::1]",
+            "http://[2001:db8::1]"
+        ));
     }
 
     #[test]

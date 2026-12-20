@@ -2,7 +2,7 @@
 //! the active vault, and persisted preferences (theme, language).
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -14,7 +14,7 @@ use svm_domain::{JsonValue, VaultItem, VaultProfile};
 use crate::{
     core::{Core, CoreEvent, PromptRequest},
     i18n::{self, tr_args, Language},
-    platform, theme,
+    logo, platform, theme,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -72,7 +72,11 @@ pub struct AppState {
     pub unlocked: bool,
     pub vaults: Vec<VaultProfile>,
     pub active_vault: String,
+    /// Change it through [`Self::set_items`]. Their logos are in [`Self::logo`].
     pub items: Vec<VaultItem>,
+    /// Grows with every change of `items`, so that views holding indices into
+    /// it can tell that they are out of date.
+    pub items_revision: u64,
     /// Id of the item selected in the workspace list, for the menubar's
     /// Item menu. Set by the workspace; cleared on lock.
     pub selected_item: Option<String>,
@@ -87,7 +91,12 @@ pub struct AppState {
     /// SSH signing requests waiting for the user, oldest first.
     pub pending_prompts: Vec<PromptRequest>,
     /// Website icons by host; `None` while fetching or when there is none.
+    /// Logos the user picked, by item id.
+    logos: HashMap<String, Arc<Image>>,
     favicons: HashMap<String, Option<Arc<Image>>>,
+    /// Hosts whose icon is still to be fetched, and how many fetches are running.
+    favicon_queue: VecDeque<String>,
+    favicon_fetches: usize,
     /// A new item was requested from the command line; the workspace opens
     /// the editor once the vault is unlocked.
     new_item_requested: bool,
@@ -110,13 +119,17 @@ impl AppState {
             active_vault: primary_vault(&list.vaults),
             vaults: list.vaults,
             items: Vec::new(),
+            items_revision: 0,
             selected_item: None,
             sidebar_collapsed: false,
             settings,
             core,
             last_activity: Instant::now(),
             copied_secret_digest: None,
+            logos: HashMap::new(),
             favicons: HashMap::new(),
+            favicon_queue: VecDeque::new(),
+            favicon_fetches: 0,
             new_item_requested: false,
             pending_prompts: Vec::new(),
         });
@@ -174,13 +187,17 @@ impl AppState {
             active_vault: primary_vault(&list.vaults),
             vaults: list.vaults,
             items: Vec::new(),
+            items_revision: 0,
             selected_item: None,
             sidebar_collapsed: false,
             settings: JsonValue::new_object(),
             core,
             last_activity: Instant::now(),
             copied_secret_digest: None,
+            logos: HashMap::new(),
             favicons: HashMap::new(),
+            favicon_queue: VecDeque::new(),
+            favicon_fetches: 0,
             new_item_requested: false,
             pending_prompts: Vec::new(),
         })
@@ -371,11 +388,12 @@ impl AppState {
             return;
         }
         self.unlocked = false;
-        self.items.clear();
+        self.set_items(Vec::new());
         self.selected_item = None;
         // The next unlock opens a fresh workspace with the sidebar expanded.
         self.sidebar_collapsed = false;
         self.favicons.clear();
+        self.favicon_queue.clear();
         if self.settings.get_bool_or("clear_clipboard_on_lock", true) {
             self.wipe_own_clipboard(cx);
         }
@@ -418,8 +436,9 @@ impl AppState {
         self.unlocked = false;
         self.configured = false;
         self.vaults.clear();
-        self.items.clear();
+        self.set_items(Vec::new());
         self.favicons.clear();
+        self.favicon_queue.clear();
         self.settings = self.core.settings();
         self.wipe_own_clipboard(cx);
         cx.emit(AppEvent::Locked);
@@ -434,12 +453,25 @@ impl AppState {
         }
     }
 
+    fn set_items(&mut self, mut items: Vec<VaultItem>) {
+        // Decoded here once rather than for every row drawn.
+        self.logos = items
+            .iter_mut()
+            .filter_map(|item| {
+                let icon = std::mem::take(&mut item.custom_icon);
+                Some((item.id.clone(), logo::image(&icon)?))
+            })
+            .collect();
+        self.items = items;
+        self.items_revision += 1;
+    }
+
     pub fn reload_items(&mut self, cx: &mut Context<Self>) {
         if !self.unlocked {
             return;
         }
         match self.core.list_items(&self.active_vault) {
-            Ok(items) => self.items = items,
+            Ok(items) => self.set_items(items),
             Err(err) => eprintln!("[state] list_items failed: {err}"),
         }
         cx.emit(AppEvent::ItemsReloaded);
@@ -473,6 +505,11 @@ impl AppState {
         std::mem::take(&mut self.new_item_requested)
     }
 
+    /// The logo the user picked for a listed item.
+    pub fn logo(&self, item_id: &str) -> Option<Arc<Image>> {
+        self.logos.get(item_id).cloned()
+    }
+
     /// The website icon for `url`, once fetched (opt-in: the domain is sent
     /// to the website).
     pub fn favicon(&self, url: &str) -> Option<Arc<Image>> {
@@ -492,24 +529,53 @@ impl AppState {
                 continue;
             }
             self.favicons.insert(host.clone(), None);
-            let core = self.core.clone();
-            cx.spawn(async move |this, cx| {
-                let fetch_host = host.clone();
-                let bytes = cx
-                    .background_spawn(async move { core.fetch_favicon(&fetch_host) })
+            self.favicon_queue.push_back(host);
+        }
+        while self.favicon_fetches < MAX_FAVICON_FETCHES && self.fetch_next_favicon(cx) {}
+    }
+
+    /// Starts fetching the next queued icon; `false` when there is none.
+    fn fetch_next_favicon(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(host) = self.favicon_queue.pop_front() else {
+            return false;
+        };
+        self.favicon_fetches += 1;
+        let request = self.core.favicon_request(&host);
+        cx.spawn(async move |this, cx| {
+            if let Some(request) = request {
+                let (request, cached) = cx
+                    .background_spawn(async move {
+                        let cached = request.cached();
+                        (request, cached)
+                    })
                     .await;
-                let image = bytes.and_then(|bytes| {
-                    let format = sniff_image_format(&bytes)?;
-                    Some(Arc::new(Image::from_bytes(format, bytes)))
-                });
-                if image.is_some() {
-                    let _ = this.update(cx, |this, cx| {
-                        this.favicons.insert(host, image);
-                        cx.notify();
-                    });
+                if let Some(data) = cached.data {
+                    let _ = this.update(cx, |this, cx| this.show_favicon(&host, data, cx));
                 }
-            })
-            .detach();
+                if cached.needs_download {
+                    let data = cx.background_spawn(async move { request.download() }).await;
+                    if let Some(data) = data {
+                        let _ = this.update(cx, |this, cx| this.show_favicon(&host, data, cx));
+                    }
+                }
+            }
+            let _ = this.update(cx, |this, cx| {
+                this.favicon_fetches -= 1;
+                this.fetch_next_favicon(cx);
+            });
+        })
+        .detach();
+        true
+    }
+
+    fn show_favicon(&mut self, host: &str, data: Vec<u8>, cx: &mut Context<Self>) {
+        let Some(format) = sniff_image_format(&data) else {
+            return;
+        };
+        // Locking the vault meanwhile forgot the icons.
+        if let Some(icon) = self.favicons.get_mut(host) {
+            *icon = Some(Arc::new(Image::from_bytes(format, data)));
+            cx.notify();
         }
     }
 
@@ -612,6 +678,10 @@ fn primary_vault(vaults: &[VaultProfile]) -> String {
         .map(|v| v.id.clone())
         .unwrap_or_else(|| "personal".to_string())
 }
+
+/// Icons fetched at once. Each one blocks a background thread, for seconds when
+/// the website does not answer.
+const MAX_FAVICON_FETCHES: usize = 3;
 
 /// The host part of a website URL (`https://www.github.com/x` → `www.github.com`).
 fn favicon_host(url: &str) -> Option<String> {

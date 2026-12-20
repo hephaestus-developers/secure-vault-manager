@@ -30,6 +30,8 @@ Versions use calendar numbering: `YEAR.MONTH.PATCH`.
 - New attachments are rejected if their end has been cut off. Add old attachments again
   to protect them too.
 - SSH keys stop working as soon as they are trashed or deleted.
+- SSH private keys have their own hidden field. Before, they were shown in the notes. Keys
+  already there move to the new field.
 - SSH signing is refused if approval is required but cannot be requested, or if the vault
   locks while waiting for approval.
 - Passwords waiting to be imported are wiped from memory when the vault locks.
@@ -42,6 +44,8 @@ Versions use calendar numbering: `YEAR.MONTH.PATCH`.
   in the first 0.3 seconds, or when the button is transparent or covered.
 - A request for a password or 2FA code that does not say which site it comes from is now
   refused. Before, it was allowed.
+- A login saved for an IPv6 address, such as `http://[::1]`, is filled only on that address.
+  Before, it matched every website opened by an IPv6 address.
 - The extension no longer asks for the `tabs` permission.
 - The QR scanner no longer copies the 2FA code to the clipboard on its own. Press **Copy**
   to copy it.
@@ -53,8 +57,18 @@ Versions use calendar numbering: `YEAR.MONTH.PATCH`.
   needed. In the app: **Settings → Data → Export for Recipient** and **Copy Public Key**.
   In the CLI: `svm-cli identity` and `svm-cli export --recipient <KEY|@FILE>`.
   Importing a sealed backup needs no password.
-- Database items: fields for each database engine, a connection URI and command builder,
-  and autofill for database web pages.
+- Database items:
+  - Pick the database type from a list (PostgreSQL, MySQL, Oracle, Elasticsearch, and more) or
+    type your own. A known type fills in its default port; a port you set yourself is kept.
+  - One click adds a SID, an alias, or connection options.
+  - Management URLs, for tools such as Kibana, phpMyAdmin, or the MinIO console that use the
+    database's own account. The extension fills that account there.
+  - CLI: `--db-type`, `--db-host`, `--db-port`, and `--db-name` for `item add` and `item edit`.
+- Custom logos: while editing an item, click its logo to choose an image or paste one. It is
+  scaled down to at most 128×128 pixels, stored inside the encrypted vault, and included in
+  backups. Editing the item in an older app version can drop the logo.
+- Autofill rule **Only fill on this exact host and port**, for services that share one machine.
+  It is the default for the management URLs of databases.
 - Credit cards: card type (recognised from the number, or picked from a list), valid-from
   date, issuing bank, phone numbers, website, PIN, and credit and cash limits. The PIN is
   hidden like the security code.
@@ -64,6 +78,10 @@ Versions use calendar numbering: `YEAR.MONTH.PATCH`.
 - Suggested fields: one click adds an interest rate or issue number to a card, or Zalo,
   Telegram, WhatsApp, or a reminder question and answer to an identity. Their labels can be
   changed, so any of them can become a field of your own.
+- SSH keys: RSA keys (2048 bits and up) and keys with a passphrase now work in the SSH agent,
+  in OpenSSH, PKCS#1, and PKCS#8 formats. New keys can be Ed25519, RSA 3072, or RSA 4096.
+  Pasting a private key fills in its public key and fingerprint, and the app says why a key
+  cannot be loaded. In the CLI: `item add --ssh-key <FILE>` and `ssh keygen --type rsa`.
 - CLI: `item add` and `item edit` have flags for every card and identity field, and
   `--field "LABEL=VALUE"` and `--secret-field "LABEL=VALUE"` for custom fields.
 - Extension tests, TypeScript type checking, and a GitHub CI workflow.
@@ -132,6 +150,10 @@ Versions use calendar numbering: `YEAR.MONTH.PATCH`.
 
 ### Fixed
 
+- The app no longer crashes when you switch to a vault with fewer items.
+- The app no longer freezes while website icons download, for example after switching vaults.
+- Websites without an icon are no longer asked again every time the app opens, only after 7 days
+  (1 hour when the computer seems offline). Saved icons are refreshed after 30 days.
 - The popup header no longer shows the vault status. The popup's own screen already shows it.
 - The extension's layout no longer breaks with long text, such as Vietnamese labels or long
   titles and usernames:

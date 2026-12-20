@@ -4,9 +4,10 @@
 //!   Suffix List), nên `accounts.google.com` điền được trên `google.com` và
 //!   `mail.google.com`, nhưng `foo.github.io` không điền trên `bar.github.io`.
 //! - [`AutofillMode::ExactHost`]: đúng host đã lưu, không tên miền con hay cha.
+//! - [`AutofillMode::HostPort`]: như `ExactHost` và đúng cả cổng.
 //! - [`AutofillMode::Never`]: trang chỉ là liên kết, không dùng để tự điền.
 
-use svm_domain::{AutofillMode, VaultItem, Website};
+use svm_domain::{AutofillMode, JsonValue, VaultItem, Website};
 
 use crate::authenticator::extract_normalized_host;
 
@@ -17,6 +18,60 @@ fn host_of(url_or_host: &str) -> Option<String> {
 
 fn is_ip(host: &str) -> bool {
     host.parse::<std::net::Ipv4Addr>().is_ok() || host.starts_with('[') || host.contains(':')
+}
+
+/// Host và cổng của `url`; cổng suy ra từ scheme khi không ghi rõ, `None` khi
+/// không biết cả hai.
+fn host_port_of(url: &str) -> Option<(String, Option<u16>)> {
+    let url = url.trim().to_ascii_lowercase();
+    let (scheme, rest) = url.split_once("://").unwrap_or(("", &url));
+    let authority = rest.split(['/', '?', '#']).next()?;
+    let authority = authority.rsplit('@').next()?;
+    // Địa chỉ IPv6 nằm trong ngoặc vuông và tự chứa dấu hai chấm.
+    let host_end = authority.find(']').map_or(0, |end| end + 1);
+    let (host, port) = match authority[host_end..].find(':') {
+        Some(colon) => {
+            let (host, port) = authority.split_at(host_end + colon);
+            (host, &port[1..])
+        }
+        None => (authority, ""),
+    };
+    let port = match (port, scheme) {
+        ("", "http") => Some(80),
+        ("", "https") => Some(443),
+        ("", _) => None,
+        (port, _) => Some(port.parse().ok()?),
+    };
+    Some((extract_normalized_host(host)?, port))
+}
+
+/// `target` có đúng host và cổng của `saved` không. Trang không rõ cổng thì không
+/// khớp; địa chỉ lưu không ghi scheme lẫn cổng được hiểu là cổng web mặc định.
+fn same_host_port(saved: &str, target: &str) -> bool {
+    let (Some((saved_host, saved_port)), Some((host, Some(port)))) =
+        (host_port_of(saved), host_port_of(target))
+    else {
+        return false;
+    };
+    saved_host == host && saved_port.map_or(port == 80 || port == 443, |saved| saved == port)
+}
+
+/// Trang mà yêu cầu `payload` của extension nói tới: origin đầy đủ (có cổng) khi
+/// nó thuộc `domain`, ngược lại là `domain`. `callerOrigin` do extension tự xác định
+/// cho content script; `pageOrigin` chỉ có nghĩa khi yêu cầu đến từ popup.
+pub fn request_page<'a>(payload: &'a JsonValue, domain: &'a str) -> &'a str {
+    let key = if payload.get_bool_or("fromPopup", false) {
+        "pageOrigin"
+    } else {
+        "callerOrigin"
+    };
+    let origin = payload.get_str_or(key, "");
+    // Popup gửi tên miền đã bỏ `www.`.
+    let bare = |url| host_of(url).map(|h| h.trim_start_matches("www.").to_string());
+    match bare(origin) {
+        Some(host) if bare(domain).as_ref() == Some(&host) => origin,
+        _ => domain,
+    }
 }
 
 /// Tên miền đăng ký (eTLD+1) của `host`, ví dụ `accounts.google.co.uk` →
@@ -33,12 +88,14 @@ pub fn registrable_domain(host: &str) -> Option<String> {
 
 /// Trang web `website` có cho phép tự điền trên trang `target` (URL, origin hoặc host) không.
 pub fn website_matches(website: &Website, target: &str) -> bool {
-    let (Some(saved), Some(target)) = (host_of(&website.url), host_of(target)) else {
+    let page = target;
+    let (Some(saved), Some(target)) = (host_of(&website.url), host_of(page)) else {
         return false;
     };
     match website.autofill {
         AutofillMode::Never => false,
         AutofillMode::ExactHost => saved == target,
+        AutofillMode::HostPort => same_host_port(&website.url, page),
         AutofillMode::Anywhere => {
             saved == target
                 || registrable_domain(&saved)
@@ -139,6 +196,11 @@ mod tests {
         let nas = site("http://192.168.1.10:5000", AutofillMode::Anywhere);
         assert!(website_matches(&nas, "http://192.168.1.10"));
         assert!(!website_matches(&nas, "192.168.1.11"));
+        for mode in [AutofillMode::Anywhere, AutofillMode::ExactHost] {
+            let v6 = site("http://[::1]:5000", mode);
+            assert!(website_matches(&v6, "[::1]"));
+            assert!(!website_matches(&v6, "http://[2001:db8::1]:5000"));
+        }
     }
 
     #[test]
@@ -158,6 +220,55 @@ mod tests {
         }
         let never = site("https://google.com", AutofillMode::Never);
         assert!(!website_matches(&never, "google.com"));
+    }
+
+    #[test]
+    fn host_and_port_tell_services_on_one_machine_apart() {
+        let cases = [
+            ("https://db.lan:5601/app", "https://db.lan:5601", true),
+            ("https://db.lan:5601", "https://DB.LAN.:5601/login?x", true),
+            ("https://db.lan:5601", "https://db.lan:9001", false),
+            ("https://db.lan:5601", "https://db.lan", false),
+            ("https://db.lan:5601", "https://a.db.lan:5601", false),
+            ("https://db.lan", "https://db.lan:443", true),
+            ("https://db.lan", "http://db.lan", false),
+            ("db.lan", "http://db.lan", true),
+            ("db.lan", "http://db.lan:5601", false),
+            ("db.lan:5601", "http://db.lan:5601", true),
+            ("http://[::1]:5601", "http://[::1]:5601", true),
+            ("http://[::1]:5601", "http://[::1]:9001", false),
+            ("http://[0:0:0:0:0:0:0:1]:5601", "http://[::1]:5601", true),
+            ("http://[::1]:5601", "http://[fe80::1]:5601", false),
+            // A page whose port is unknown is refused.
+            ("https://db.lan:5601", "db.lan", false),
+            ("https://db.lan:bad", "https://db.lan:443", false),
+        ];
+        for (saved, target, fills) in cases {
+            let website = site(saved, AutofillMode::HostPort);
+            assert_eq!(
+                website_matches(&website, target),
+                fills,
+                "{saved} on {target}"
+            );
+        }
+    }
+
+    #[test]
+    fn requests_name_the_page_with_its_port_only_for_their_own_site() {
+        let page = |payload: &str, domain: &str| {
+            request_page(&JsonValue::parse(payload).unwrap(), domain).to_string()
+        };
+        let caller = r#"{"callerOrigin":"https://db.lan:5601","pageOrigin":"https://db.lan:1"}"#;
+        assert_eq!(page(caller, "db.lan"), "https://db.lan:5601");
+        assert_eq!(page(caller, "other.lan"), "other.lan");
+        assert_eq!(page("{}", "db.lan"), "db.lan");
+        // A page cannot use the popup's field.
+        assert_eq!(
+            page(r#"{"pageOrigin":"https://db.lan:5601"}"#, "db.lan"),
+            "db.lan"
+        );
+        let popup = r#"{"fromPopup":true,"callerOrigin":"","pageOrigin":"https://www.x.com:81"}"#;
+        assert_eq!(page(popup, "x.com"), "https://www.x.com:81");
     }
 
     #[test]

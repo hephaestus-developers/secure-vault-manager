@@ -19,7 +19,7 @@ export type Category =
 export type FieldKind = "text" | "concealed" | "url" | "totp" | "date" | "boolean";
 
 /** How a saved website takes part in autofill. */
-export type AutofillMode = "anywhere" | "host" | "never";
+export type AutofillMode = "anywhere" | "host" | "host_port" | "never";
 
 export interface Website {
   url: string;

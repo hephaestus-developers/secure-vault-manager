@@ -2,6 +2,7 @@
 //!
 //! Các trang web của một mục đăng nhập và quy tắc tự điền cho từng trang.
 
+use crate::category::Category;
 use crate::json::JsonValue;
 
 /// Cách một trang web đã lưu tham gia vào việc tự điền.
@@ -13,19 +14,32 @@ pub enum AutofillMode {
     Anywhere,
     /// Chỉ điền trên đúng host đã lưu, không điền trên tên miền con hay tên miền cha.
     ExactHost,
+    /// Chỉ điền trên đúng host và cổng đã lưu: các dịch vụ khác cổng trên cùng máy
+    /// chủ là những trang khác nhau.
+    HostPort,
     /// Không bao giờ dùng trang này để tự điền; chỉ giữ làm liên kết.
     Never,
 }
 
 impl AutofillMode {
     /// Mọi chế độ, theo thứ tự hiển thị.
-    pub const ALL: [Self; 3] = [Self::Anywhere, Self::ExactHost, Self::Never];
+    pub const ALL: [Self; 4] = [Self::Anywhere, Self::ExactHost, Self::HostPort, Self::Never];
+
+    /// Quy tắc của trang web mới thêm vào mục loại `category`. Trang quản trị cơ sở
+    /// dữ liệu hay nằm cùng máy chủ với dịch vụ khác nên chỉ khớp đúng cổng.
+    pub const fn default_for(category: Category) -> Self {
+        match category {
+            Category::Database => Self::HostPort,
+            _ => Self::Anywhere,
+        }
+    }
 
     /// Chuỗi định danh lưu trong JSON.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Anywhere => "anywhere",
             Self::ExactHost => "host",
+            Self::HostPort => "host_port",
             Self::Never => "never",
         }
     }
@@ -34,6 +48,7 @@ impl AutofillMode {
     pub fn parse_str(s: &str) -> Self {
         match s.trim().to_ascii_lowercase().as_str() {
             "host" | "exact" | "exact_host" => Self::ExactHost,
+            "host_port" => Self::HostPort,
             "never" => Self::Never,
             _ => Self::Anywhere,
         }

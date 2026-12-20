@@ -696,6 +696,18 @@ impl SettingsView {
         } else {
             tr("Stopped")
         };
+        // Shown while the vault is unlocked, whether or not the agent runs.
+        let problems: Vec<AnyElement> = status
+            .problems
+            .iter()
+            .map(|problem| {
+                let text = tr_args(
+                    "Key \"%1\" is not loaded. %2",
+                    &[&problem.title, &problem.message()],
+                );
+                widgets::banner(Tone::Warning, text, cx).into_any_element()
+            })
+            .collect();
 
         v_flex()
             .gap_4()
@@ -713,6 +725,7 @@ impl SettingsView {
                         div(),
                         cx,
                     ))
+                    .children(problems)
                     .child(setting_row(
                         tr("SSH Auth Socket"),
                         socket.clone(),

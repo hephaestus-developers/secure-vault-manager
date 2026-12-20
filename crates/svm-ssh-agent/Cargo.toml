@@ -6,6 +6,10 @@ authors.workspace = true
 license.workspace = true
 
 [dependencies]
+aws-lc-rs = "1.20.0"
+num-bigint-dig = { version = "0.9.1", features = ["zeroize"] }
+pkcs8 = { version = "0.11.0", features = ["encryption"] }
 ring = "0.17.14"
+ssh-key = { version = "0.7.0", default-features = false, features = ["std", "encryption"] }
 svm-domain = { path = "../svm-domain" }
 svm-crypto = { path = "../svm-crypto" }

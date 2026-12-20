@@ -10,10 +10,10 @@ use std::time::Duration;
 #[cfg(unix)]
 use std::os::unix::net::{UnixListener, UnixStream};
 
-use svm_crypto::zeroize_string;
+use svm_crypto::{sha256, zeroize_slice};
 use svm_domain::{Category, JsonValue, VaultItem};
 
-use crate::keygen::{parse_openssh_ed25519_private_key, sign_ssh_ed25519};
+use crate::key::{fingerprint, push_ssh_string, read_ssh_string, SshKeyError, SshPrivateKey};
 
 const SSH_AGENT_FAILURE: u8 = 5;
 const SSH_AGENTC_REQUEST_IDENTITIES: u8 = 11;
@@ -21,19 +21,14 @@ const SSH_AGENT_IDENTITIES_ANSWER: u8 = 12;
 const SSH_AGENTC_SIGN_REQUEST: u8 = 13;
 const SSH_AGENT_SIGN_RESPONSE: u8 = 14;
 
-/// Khóa SSH đang được giữ trong bộ nhớ của SSH Agent.
+/// Một mục khóa SSH của kho: khóa đã giải mã, hoặc lý do không nạp được.
 #[derive(Clone)]
-pub struct LoadedSshKey {
-    pub public_wire: Vec<u8>,
-    pub comment: String,
-    pub fingerprint: String,
-    pub private_pem: String,
-}
-
-impl Drop for LoadedSshKey {
-    fn drop(&mut self) {
-        zeroize_string(&mut self.private_pem);
-    }
+pub struct AgentKey {
+    item_id: String,
+    comment: String,
+    /// Băm của PEM và passphrase: không đổi thì không giải mã lại (bcrypt rất chậm).
+    source: [u8; 32],
+    key: Result<Arc<SshPrivateKey>, SshKeyError>,
 }
 
 /// Callback xác nhận người dùng khi SSH Agent ký yêu cầu từ client.
@@ -43,28 +38,8 @@ pub type SshApprovalCallback = Arc<dyn Fn(&str, &str) -> bool + Send + Sync>;
 pub struct SshAgentSharedState {
     pub unlocked: AtomicBool,
     pub prompt_approval: AtomicBool,
-    pub keys: Mutex<Vec<LoadedSshKey>>,
+    pub keys: Mutex<Vec<AgentKey>>,
     pub approval_cb: Mutex<Option<SshApprovalCallback>>,
-}
-
-fn push_string(buf: &mut Vec<u8>, data: &[u8]) {
-    buf.extend_from_slice(&(data.len() as u32).to_be_bytes());
-    buf.extend_from_slice(data);
-}
-
-fn read_string<'a>(data: &'a [u8], cur: &mut usize) -> Option<&'a [u8]> {
-    if *cur + 4 > data.len() {
-        return None;
-    }
-    let len =
-        u32::from_be_bytes([data[*cur], data[*cur + 1], data[*cur + 2], data[*cur + 3]]) as usize;
-    *cur += 4;
-    if *cur + len > data.len() {
-        return None;
-    }
-    let slice = &data[*cur..*cur + len];
-    *cur += len;
-    Some(slice)
 }
 
 /// Xử lý một bản tin OpenSSH Agent đơn lẻ và trả về gói phản hồi wire format `[type][payload]`.
@@ -84,12 +59,16 @@ pub fn handle_agent_message(msg: &[u8], shared: &SshAgentSharedState) -> Vec<u8>
                 return out;
             }
             let guard = shared.keys.lock().unwrap_or_else(|e| e.into_inner());
-            let mut out = Vec::with_capacity(16 + guard.len() * 96);
+            let usable: Vec<_> = guard
+                .iter()
+                .filter_map(|k| Some((k.key.as_ref().ok()?, &k.comment)))
+                .collect();
+            let mut out = Vec::with_capacity(16 + usable.len() * 96);
             out.push(SSH_AGENT_IDENTITIES_ANSWER);
-            out.extend_from_slice(&(guard.len() as u32).to_be_bytes());
-            for k in guard.iter() {
-                push_string(&mut out, &k.public_wire);
-                push_string(&mut out, k.comment.as_bytes());
+            out.extend_from_slice(&(usable.len() as u32).to_be_bytes());
+            for (key, comment) in usable {
+                push_ssh_string(&mut out, key.public_wire());
+                push_ssh_string(&mut out, comment.as_bytes());
             }
             out
         }
@@ -98,17 +77,25 @@ pub fn handle_agent_message(msg: &[u8], shared: &SshAgentSharedState) -> Vec<u8>
                 return vec![SSH_AGENT_FAILURE];
             }
             let mut cur = 0usize;
-            let Some(key_blob) = read_string(body, &mut cur) else {
+            let Some(key_blob) = read_ssh_string(body, &mut cur) else {
                 return vec![SSH_AGENT_FAILURE];
             };
-            let Some(data_to_sign) = read_string(body, &mut cur) else {
+            let Some(data_to_sign) = read_ssh_string(body, &mut cur) else {
                 return vec![SSH_AGENT_FAILURE];
             };
-            let matched = {
+            // Cờ chọn hàm băm cho RSA; client cũ có thể bỏ trống.
+            let flags = body
+                .get(cur..cur + 4)
+                .and_then(|b| b.try_into().ok())
+                .map_or(0, u32::from_be_bytes);
+            let find = || {
                 let guard = shared.keys.lock().unwrap_or_else(|e| e.into_inner());
-                guard.iter().find(|k| k.public_wire == key_blob).cloned()
+                guard.iter().find_map(|k| {
+                    let key = k.key.as_ref().ok()?;
+                    (key.public_wire() == key_blob).then(|| (Arc::clone(key), k.comment.clone()))
+                })
             };
-            let Some(key) = matched else {
+            let Some((key, comment)) = find() else {
                 return vec![SSH_AGENT_FAILURE];
             };
 
@@ -119,27 +106,21 @@ pub fn handle_agent_message(msg: &[u8], shared: &SshAgentSharedState) -> Vec<u8>
                     .unwrap_or_else(|e| e.into_inner())
                     .clone();
                 // Bắt buộc phê duyệt mà không có nơi để hỏi thì từ chối.
-                let approved = cb_opt.is_some_and(|cb| cb(&key.comment, &key.fingerprint));
+                let approved = cb_opt.is_some_and(|cb| cb(&comment, &fingerprint(key_blob)));
                 if !approved {
                     return vec![SSH_AGENT_FAILURE];
                 }
                 // Kho có thể đã khóa, hoặc khóa SSH đã bị xóa, trong lúc chờ phê duyệt.
-                let still_loaded = shared
-                    .keys
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .iter()
-                    .any(|k| k.public_wire == key.public_wire);
-                if !shared.unlocked.load(Ordering::SeqCst) || !still_loaded {
+                if !shared.unlocked.load(Ordering::SeqCst) || find().is_none() {
                     return vec![SSH_AGENT_FAILURE];
                 }
             }
 
-            match sign_ssh_ed25519(&key.private_pem, data_to_sign) {
+            match key.sign(data_to_sign, flags) {
                 Ok(sig_blob) => {
                     let mut out = Vec::with_capacity(5 + sig_blob.len());
                     out.push(SSH_AGENT_SIGN_RESPONSE);
-                    push_string(&mut out, &sig_blob);
+                    push_ssh_string(&mut out, &sig_blob);
                     out
                 }
                 Err(_) => vec![SSH_AGENT_FAILURE],
@@ -253,35 +234,36 @@ impl SshAgentServer {
             .prompt_approval
             .store(prompt_approval, Ordering::SeqCst);
 
-        let mut loaded = Vec::new();
-        if unlocked {
-            for it in items {
-                if it.trashed || it.category != Category::SshKey {
-                    continue;
-                }
-                let pem = if it.notes.contains("BEGIN OPENSSH PRIVATE KEY") {
-                    it.notes.as_str()
-                } else if it.password.contains("BEGIN OPENSSH PRIVATE KEY") {
-                    it.password.as_str()
-                } else {
-                    continue;
-                };
-                if let Ok((_, _, pub_wire)) = parse_openssh_ed25519_private_key(pem) {
-                    loaded.push(LoadedSshKey {
-                        public_wire: pub_wire,
-                        comment: if it.title.is_empty() {
-                            it.username.clone()
-                        } else {
-                            it.title.clone()
-                        },
-                        fingerprint: it.ssh_fingerprint.clone(),
-                        private_pem: pem.to_string(),
-                    });
-                }
-            }
-        }
         let mut guard = self.shared.keys.lock().unwrap_or_else(|e| e.into_inner());
-        *guard = loaded;
+        if !unlocked {
+            guard.clear();
+            return;
+        }
+        let mut keys = Vec::new();
+        for it in items {
+            if it.trashed || it.category != Category::SshKey || it.ssh_private_key.trim().is_empty()
+            {
+                continue;
+            }
+            let mut input = format!("{}\0{}", it.ssh_private_key, it.password).into_bytes();
+            let source = sha256(&input);
+            zeroize_slice(&mut input);
+            let known = guard.iter().find(|k| k.source == source);
+            keys.push(AgentKey {
+                item_id: it.id.clone(),
+                comment: if it.title.is_empty() {
+                    it.username.clone()
+                } else {
+                    it.title.clone()
+                },
+                source,
+                key: known.map_or_else(
+                    || SshPrivateKey::parse(&it.ssh_private_key, &it.password).map(Arc::new),
+                    |k| k.key.clone(),
+                ),
+            });
+        }
+        *guard = keys;
     }
 
     /// Kiểm tra xem SSH Agent daemon có đang lắng nghe kết nối hay không.
@@ -387,15 +369,24 @@ impl SshAgentServer {
         StoppingConnections(active)
     }
 
-    /// Trả về trạng thái SSH Agent dưới dạng JSON kèm số lượng khóa SSH đang có trong kho.
-    pub fn status_json(&self, items: &[VaultItem]) -> String {
-        let loaded_keys = items
-            .iter()
-            .filter(|it| !it.trashed && it.category == Category::SshKey)
-            .count();
+    /// Trạng thái SSH Agent dưới dạng JSON: số khóa nạp được, và các mục có khóa
+    /// riêng không nạp được kèm lý do.
+    pub fn status_json(&self) -> String {
+        let keys = self.shared.keys.lock().unwrap_or_else(|e| e.into_inner());
+        let mut problems = JsonValue::new_array();
+        for (key, error) in keys.iter().filter_map(|k| Some((k, k.key.as_ref().err()?))) {
+            let mut problem = JsonValue::new_object();
+            problem.insert("id", JsonValue::String(key.item_id.clone()));
+            problem.insert("title", JsonValue::String(key.comment.clone()));
+            problem.insert("reason", JsonValue::String(error.message().to_string()));
+            problem.insert("detail", JsonValue::String(error.detail().to_string()));
+            problems.push(problem);
+        }
+        let loaded_keys = keys.iter().filter(|k| k.key.is_ok()).count();
         let mut obj = JsonValue::new_object();
         obj.insert("running", JsonValue::Bool(self.is_running()));
         obj.insert("loaded_keys", JsonValue::Number(loaded_keys as f64));
+        obj.insert("problems", problems);
         obj.insert("socket_path", JsonValue::String(self.socket_path.clone()));
         obj.to_json_string()
     }

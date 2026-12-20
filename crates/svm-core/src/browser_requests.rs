@@ -34,7 +34,8 @@ fn caller_may_read(
             "Yêu cầu từ trang web thiếu tên miền nguồn nên bị từ chối",
         ));
     }
-    if !svm_webauthn::site_may_fill(item, caller_domain) {
+    let page = svm_webauthn::request_page(payload, caller_domain);
+    if !svm_webauthn::site_may_fill(item, page) {
         return Err((
             "DOMAIN_MISMATCH",
             "Mục đăng nhập không khớp với tên miền trang web hiện tại",
@@ -46,7 +47,8 @@ fn caller_may_read(
 /// The website whose scheme decides whether filling the caller's page is
 /// insecure: the one that lets the caller's site fill, else the primary one.
 fn fill_url(payload: &JsonValue, item: &VaultItem) -> String {
-    svm_webauthn::fill_website(item, payload.get_str_or("callerDomain", ""))
+    let page = svm_webauthn::request_page(payload, payload.get_str_or("callerDomain", ""));
+    svm_webauthn::fill_website(item, page)
         .map_or_else(|| item.website_url.clone(), |website| website.url)
 }
 
@@ -250,6 +252,7 @@ pub(crate) fn dispatch_bridge_request(ctx_raw: usize, req_json: &str) -> String 
             let from_popup = payload.get_bool_or("fromPopup", false);
             let query = payload.get_str_or("query", "").trim().to_lowercase();
             let page_origin = payload.get_str_or("callerOrigin", "");
+            let page = svm_webauthn::request_page(&payload, &domain);
             let mut matches = JsonValue::new_array();
             if let Ok(rt) = unsafe { (*ctx).runtime.lock() } {
                 for item in rt.vault_service.items() {
@@ -269,7 +272,7 @@ pub(crate) fn dispatch_bridge_request(ctx_raw: usize, req_json: &str) -> String 
                             || svm_webauthn::websites_contain(item, &query)
                     } else if domain.is_empty() {
                         false
-                    } else if let Some(website) = svm_webauthn::fill_website(item, &domain) {
+                    } else if let Some(website) = svm_webauthn::fill_website(item, page) {
                         matched_url = Some(website.url);
                         true
                     } else if item.category == Category::Login && item.websites().is_empty() {
@@ -1172,6 +1175,50 @@ mod tests {
             minio_creds[0].get_string("category").as_deref(),
             Some("database")
         );
+
+        // Kibana and MinIO share a machine: each is offered, and read, on its own port.
+        {
+            let mut rt = ctx.inner.runtime.lock().unwrap();
+            for (id, url) in [
+                ("db-es", "https://ops.internal:5601"),
+                ("db-s3", "https://ops.internal:9001"),
+            ] {
+                let item = svm_domain::VaultItem {
+                    id: id.to_string(),
+                    title: id.to_string(),
+                    category: svm_domain::Category::Database,
+                    password: "secret".to_string(),
+                    website_url: url.to_string(),
+                    website_autofill: svm_domain::AutofillMode::HostPort,
+                    ..Default::default()
+                };
+                rt.vault_service.upsert_item(item).unwrap();
+            }
+        }
+        for source in [
+            r#""callerOrigin":"https://ops.internal:5601""#,
+            r#""fromPopup":true,"pageOrigin":"https://ops.internal:5601""#,
+        ] {
+            let request = format!(
+                r#"{{"requestId":"r4","action":"get_credentials","payload":{{"domain":"ops.internal",{source}}}}}"#
+            );
+            let response = dispatch_bridge_request(raw, &request);
+            assert!(
+                response.contains("db-es") && !response.contains("db-s3"),
+                "{response}"
+            );
+        }
+        for (port, allowed) in [(":5601", true), (":9001", false), ("", false)] {
+            let request = format!(
+                r#"{{"requestId":"r5","action":"fill_credential","payload":{{"itemId":"db-es","callerDomain":"ops.internal","callerOrigin":"https://ops.internal{port}"}}}}"#
+            );
+            let response = dispatch_bridge_request(raw, &request);
+            assert_eq!(
+                response.contains("credential_secret"),
+                allowed,
+                "{response}"
+            );
+        }
 
         let no_url_resp = dispatch_bridge_request(
             raw,

@@ -75,6 +75,8 @@ pub struct Workspace {
     selected: Option<String>,
     /// Indices into `AppState::items` that pass the filter and search.
     visible: Vec<usize>,
+    /// The [`AppState::items_revision`] that `visible` indexes.
+    visible_revision: u64,
     list_scroll: UniformListScrollHandle,
     /// Language the input placeholders were last rendered in.
     placeholder_lang: Language,
@@ -94,6 +96,7 @@ impl Workspace {
                 |this, _, event: &InputEvent, window, cx| match event {
                     InputEvent::Change => this.recompute(cx),
                     InputEvent::PressEnter { .. } => {
+                        this.sync_visible(cx);
                         if !this.visible.is_empty() {
                             let keep = this.selected.as_ref().is_some_and(|id| {
                                 let items = &this.state.read(cx).items;
@@ -185,6 +188,7 @@ impl Workspace {
             filter: Filter::All,
             selected: None,
             visible: Vec::new(),
+            visible_revision: 0,
             list_scroll: UniformListScrollHandle::new(),
             placeholder_lang: language(),
             _subscriptions: subscriptions,
@@ -225,8 +229,18 @@ impl Workspace {
             .map(|(i, _)| i)
             .collect();
         visible.sort_by_cached_key(|&i| state.items[i].title.to_lowercase());
+        self.visible_revision = state.items_revision;
         self.visible = visible;
         cx.notify();
+    }
+
+    /// Brings `visible` up to date with the items. `AppEvent::ItemsReloaded` is
+    /// delivered only after the current update, and the window may be drawn
+    /// before that.
+    fn sync_visible(&mut self, cx: &mut Context<Self>) {
+        if self.visible_revision != self.state.read(cx).items_revision {
+            self.recompute(cx);
+        }
     }
 
     fn set_filter(&mut self, filter: Filter, window: &mut Window, cx: &mut Context<Self>) {
@@ -266,6 +280,7 @@ impl Workspace {
     }
 
     fn select_step(&mut self, delta: isize, window: &mut Window, cx: &mut Context<Self>) {
+        self.sync_visible(cx);
         if self.visible.is_empty() {
             return;
         }
@@ -286,6 +301,7 @@ impl Workspace {
     }
 
     fn scroll_to_selected(&mut self, cx: &mut Context<Self>) {
+        self.sync_visible(cx);
         let Some(id) = &self.selected else { return };
         let items = &self.state.read(cx).items;
         if let Some(row) = self.visible.iter().position(|&i| &items[i].id == id) {
@@ -721,8 +737,9 @@ impl Workspace {
                 // Scored on save; 1-49 means a weak password (0: none set).
                 let weak = !item.trashed && (1..50).contains(&item.password_strength_score);
                 let menu = item_menu(cx.entity().downgrade(), &item, &vaults);
+                let logo = state.logo(&item.id);
                 let favicon = state.favicon(&item.website_url);
-                if favicon.is_none() && !item.website_url.trim().is_empty() {
+                if logo.is_none() && favicon.is_none() && !item.website_url.trim().is_empty() {
                     wanted_icons.push(item.website_url.clone());
                 }
                 div()
@@ -748,17 +765,22 @@ impl Workspace {
                                     .justify_center()
                                     .rounded(px(logo_radius))
                                     .bg(tone.opacity(0.14))
-                                    .child(match favicon {
-                                        Some(image) => gpui_kit::img(image)
-                                            .size(px(img_size))
+                                    .child(
+                                        match logo
+                                            .map(|l| (l, logo_size - 6.))
+                                            .or(favicon.map(|f| (f, img_size)))
+                                        {
+                                            Some((image, size)) => gpui_kit::img(image)
+                                                .size(px(size))
+                                                .into_any_element(),
+                                            None => widgets::icon(
+                                                fields::category_icon(item.category),
+                                                px(icon_size),
+                                                tone,
+                                            )
                                             .into_any_element(),
-                                        None => widgets::icon(
-                                            fields::category_icon(item.category),
-                                            px(icon_size),
-                                            tone,
-                                        )
-                                        .into_any_element(),
-                                    }),
+                                        },
+                                    ),
                             )
                             .child(
                                 v_flex()
@@ -891,6 +913,7 @@ impl Workspace {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_visible(cx);
         if self.placeholder_lang != language() {
             self.placeholder_lang = language();
             self.search.update(cx, |input, cx| {
@@ -1173,5 +1196,86 @@ fn danger_menu_entry(
     match icon {
         Some(icon) => entry.icon(widgets::button_icon(icon)),
         None => entry,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Switching goes through the menu, one window update per user action, as in the app.
+    #[gpui_kit::test]
+    fn switching_vaults_back_and_forth_shows_each_list(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::base::Root;
+        use gpui_kit::test::TestWindowExt as _;
+
+        let dir = std::env::temp_dir().join("svm-desktop-switch-vaults");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let core = crate::core::Core::open_at(&dir);
+        core.create_initial_vault("Big", "correct horse battery", "recovery-key")
+            .expect("vault");
+        let big = core.list_vaults().vaults[0].id.clone();
+        let small = core.create_vault("Small", "vault_work", "").expect("vault");
+        for (vault, count) in [(&big, 40), (&small, 2)] {
+            for n in 0..count {
+                let item = svm_domain::VaultItem {
+                    title: format!("Item {n:02}"),
+                    vault_id: vault.clone(),
+                    ..Default::default()
+                };
+                core.upsert_item(&item).expect("item");
+            }
+        }
+        let state = cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::theme::init(false, cx);
+            AppState::for_test(core, cx)
+        });
+        let mut view = None;
+        let window = cx.open_window(gpui_kit::size(px(1200.), px(800.)), |window, cx| {
+            let workspace = cx.new(|cx| Workspace::new(state.clone(), window, cx));
+            view = Some(workspace.clone());
+            Root::new(workspace, window, cx)
+        });
+        let workspace = view.expect("workspace");
+        cx.run_until_parked();
+        for (downs, vault, count) in [(2, &small, 2), (1, &big, 40), (2, &small, 2), (1, &big, 40)]
+        {
+            // Scrolled to the end with an item open, the state most at odds
+            // with the other list.
+            cx.update_window(window.into(), |_, window, cx| {
+                window.render_frame(cx);
+                workspace.update(cx, |this, cx| {
+                    let last = *this.visible.last().expect("items");
+                    let id = this.state.read(cx).items[last].id.clone();
+                    this.select(Some(id), window, cx);
+                    this.scroll_to_selected(cx);
+                });
+                window.render_frame(cx);
+            })
+            .expect("select");
+            cx.run_until_parked();
+            let downs = std::iter::repeat_n("down", downs);
+            for step in std::iter::once("open").chain(downs).chain(["enter"]) {
+                cx.update_window(window.into(), |_, window, cx| {
+                    window.render_frame(cx);
+                    match step {
+                        "open" => window.click("vault-switcher", cx),
+                        key => window.press(key, cx),
+                    }
+                })
+                .expect("step");
+                cx.run_until_parked();
+            }
+            let shown = cx.update(|cx| {
+                (
+                    state.read(cx).active_vault.clone(),
+                    workspace.read(cx).visible.len(),
+                )
+            });
+            assert_eq!(shown, (vault.clone(), count));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

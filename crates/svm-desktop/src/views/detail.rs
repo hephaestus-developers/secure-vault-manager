@@ -3,24 +3,30 @@
 
 use std::{
     collections::HashSet,
+    path::PathBuf,
+    sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use gpui_kit::component::button::Button;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::date_picker::{DatePicker, DatePickerState};
-use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
+use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::menu::DropdownMenu as _;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{h_flex, v_flex, Disableable as _, Side, WindowExt as _};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    div, px, relative, AnyElement, App, Context, Entity, EventEmitter, FontWeight, Hsla,
-    SharedString, Task, Window,
+    div, px, relative, AnyElement, App, Context, Entity, EventEmitter, FontWeight, Hsla, Image,
+    SharedString, Subscription, Task, Window,
 };
 use svm_domain::{
     detect_card_type, field_suggestions, parse_field_list, AutofillMode, Category, CustomField,
-    FieldKind, ListEntry, VaultItem, Website, CARD_TYPES,
+    DatabaseEngine, FieldKind, ListEntry, VaultItem, Website, CARD_TYPES, DATABASE_ENGINES,
+    GROUP_ADDITIONAL,
+};
+use svm_ssh_agent::{
+    generate_ssh_keypair, inspect_private_key, GeneratedSshKey, SshKeyAlgorithm, SshKeyError,
 };
 
 use super::fields::{self, Field, FieldSpec, ALL_CATEGORIES};
@@ -28,6 +34,7 @@ use super::{dialogs, history};
 use crate::{
     core::Attachment,
     i18n::{tr, tr_args},
+    logo,
     state::{AppEvent, AppState},
     theme::{metrics, Palette},
     widgets::{self, Tone},
@@ -219,6 +226,7 @@ fn autofill_short(mode: AutofillMode) -> SharedString {
     tr(match mode {
         AutofillMode::Anywhere => "Anywhere",
         AutofillMode::ExactHost => "Exact Host",
+        AutofillMode::HostPort => "Host and Port",
         AutofillMode::Never => "Never Fill",
     })
 }
@@ -228,6 +236,7 @@ fn autofill_label(mode: AutofillMode) -> SharedString {
     tr(match mode {
         AutofillMode::Anywhere => "Fill anywhere on this website",
         AutofillMode::ExactHost => "Only fill on this exact host",
+        AutofillMode::HostPort => "Only fill on this exact host and port",
         AutofillMode::Never => "Never fill on this website",
     })
 }
@@ -245,6 +254,10 @@ fn autofill_caption(mode: AutofillMode, url: &str) -> Option<SharedString> {
         },
         AutofillMode::ExactHost => tr_args(
             "This item will fill only on %1, never on its subdomains or parent domains.",
+            &[&host],
+        ),
+        AutofillMode::HostPort => tr_args(
+            "This item will fill only on %1 and the port of this address.",
             &[&host],
         ),
         AutofillMode::Never => tr_args(
@@ -273,6 +286,16 @@ struct Editor {
     list_import: Option<ListImport>,
     /// Titles of the optional field groups that are unfolded.
     open_groups: HashSet<&'static str>,
+    /// The SSH key pair being generated.
+    generating_ssh: Option<Task<()>>,
+    /// The database engine last recognised in the type input.
+    engine: Option<&'static DatabaseEngine>,
+    _engine_watch: Option<Subscription>,
+    /// See [`VaultItem::custom_icon`], and the image it holds.
+    custom_icon: String,
+    logo: Option<Arc<Image>>,
+    /// The picture being chosen or scaled; dropped with the editor.
+    choosing_logo: Option<Task<()>>,
 }
 
 pub struct ItemDetail {
@@ -284,6 +307,8 @@ pub struct ItemDetail {
     revealed_custom: HashSet<String>,
     totp: Option<(String, i32)>,
     confirm_purge: bool,
+    /// Why the SSH agent cannot use the shown item's key.
+    ssh_problem: Option<SharedString>,
     error: Option<SharedString>,
     attachments: Vec<Attachment>,
     /// Id of the copy button showing its confirmation, and the timer ending it.
@@ -292,6 +317,8 @@ pub struct ItemDetail {
     open_passkeys: HashSet<String>,
     /// Credential id of the passkey whose Remove button asks for confirmation.
     confirm_remove_passkey: Option<String>,
+    /// The logo the user picked for the shown item.
+    logo: Option<Arc<Image>>,
     _totp_task: Option<Task<()>>,
 }
 
@@ -326,11 +353,13 @@ impl ItemDetail {
             revealed_custom: HashSet::new(),
             totp: None,
             confirm_purge: false,
+            ssh_problem: None,
             error: None,
             attachments: Vec::new(),
             copied: None,
             open_passkeys: HashSet::new(),
             confirm_remove_passkey: None,
+            logo: None,
             _totp_task: None,
         }
     }
@@ -343,10 +372,12 @@ impl ItemDetail {
         self.revealed_custom.clear();
         self.totp = None;
         self.confirm_purge = false;
+        self.ssh_problem = None;
         self.error = None;
         self.attachments.clear();
         self.copied = None;
         self.open_passkeys.clear();
+        self.logo = None;
         self.confirm_remove_passkey = None;
         self._totp_task = None;
         cx.notify();
@@ -568,62 +599,254 @@ impl ItemDetail {
         .detach();
     }
 
-    /// Fills the SSH fields with a new Ed25519 key pair generated by the core.
-    fn generate_ssh_key(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(editor), Some(item)) = (&self.editor, &self.item) else {
+    /// Makes the picture in a file the user picks the logo of the edited item.
+    fn choose_logo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let picked = cx.prompt_for_paths(gpui_kit::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some(tr("Select Logo Image")),
+        });
+        let picked = async move {
+            let Ok(Ok(Some(paths))) = picked.await else {
+                return None;
+            };
+            paths.into_iter().next()
+        };
+        self.prepare_logo(
+            picked,
+            |path: PathBuf| logo::prepare_file(&path),
+            window,
+            cx,
+        );
+    }
+
+    fn paste_logo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let image = cx.read_from_clipboard().and_then(|item| {
+            item.entries().iter().find_map(|entry| match entry {
+                gpui_kit::ClipboardEntry::Image(image) => Some(image.bytes().to_vec()),
+                _ => None,
+            })
+        });
+        let Some(image) = image else {
+            window.push_notification(tr("The clipboard does not contain an image."), cx);
             return;
         };
-        let title = editor.title.read(cx).value().trim().to_string();
-        let title = if title.is_empty() {
-            "Generated SSH Key (Ed25519)".to_string()
-        } else {
-            title
-        };
-        let comment = editor
-            .inputs
-            .iter()
-            .find(|(spec, _)| spec.field == Field::Username)
-            .map(|(_, input)| input.read(cx).value().trim().to_string())
-            .filter(|c| !c.is_empty())
-            .unwrap_or_else(|| "user@secure-vault".to_string());
-        let core = self.state.read(cx).core.clone();
-        let generated = core
-            .generate_ssh_key(&item.vault_id, &title, &comment)
-            .and_then(|id| core.get_item(&id));
-        let generated = match generated {
-            Ok(generated) => generated,
-            Err(err) => {
-                self.error = Some(err.into());
-                cx.notify();
-                return;
-            }
-        };
+        let image = std::future::ready(Some(image));
+        self.prepare_logo(image, |bytes: Vec<u8>| logo::prepare(&bytes), window, cx);
+    }
+
+    /// Scales the picture from `source` in the background, as photos take a while.
+    fn prepare_logo<T: Send + 'static>(
+        &mut self,
+        source: impl std::future::Future<Output = Option<T>> + 'static,
+        prepare: fn(T) -> Result<String, SharedString>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(editor) = &mut self.editor else {
             return;
         };
-        for (spec, input) in &editor.inputs {
-            let value = match spec.field {
-                Field::SshPublicKey => &generated.ssh_public_key,
-                Field::SshFingerprint => &generated.ssh_fingerprint,
-                _ => continue,
-            };
-            input.update(cx, |input, cx| input.set_value(value.clone(), window, cx));
+        editor.choosing_logo = Some(cx.spawn_in(window, async move |this, cx| {
+            let Some(source) = source.await else { return };
+            let icon = cx.background_spawn(async move { prepare(source) }).await;
+            let _ = this.update_in(cx, |this, window, cx| match icon {
+                Ok(icon) => this.set_logo(icon, cx),
+                Err(err) => window.push_notification(err, cx),
+            });
+        }));
+    }
+
+    /// Sets the logo of the edited item; an empty `icon` brings the default back.
+    fn set_logo(&mut self, icon: String, cx: &mut Context<Self>) {
+        if let Some(editor) = &mut self.editor {
+            editor.logo = logo::image(&icon);
+            editor.custom_icon = icon;
+            cx.notify();
         }
-        editor.notes.update(cx, |notes, cx| {
-            notes.set_value(generated.notes.clone(), window, cx)
-        });
-        let is_new = editor.is_new;
-        editor.is_new = false;
-        if let Some(item) = &mut self.item {
-            item.is_ssh_loaded = true;
-            if is_new {
-                // Keep editing the item the core just created.
-                item.id = generated.id.clone();
-            } else if generated.id != item.id {
-                let _ = core.purge_item(&generated.id);
+    }
+
+    /// The logo in the editor: a button with the ways to change it.
+    fn render_logo_button(
+        &self,
+        editor: &Editor,
+        website_url: &str,
+        tone: Hsla,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let p = *Palette::get(cx);
+        let detail = cx.entity().downgrade();
+        let custom = !editor.custom_icon.is_empty();
+        let logo = self.render_logo(editor.category, website_url, editor.logo.clone(), tone, cx);
+        Button::new("edit-logo")
+            .ghost()
+            .size(px(56.))
+            .p_0()
+            .flex_none()
+            .tooltip(tr("Change Logo"))
+            .child(
+                div().relative().child(logo).child(
+                    div()
+                        .absolute()
+                        .right(px(-4.))
+                        .bottom(px(-4.))
+                        .size(px(20.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded_full()
+                        .border_1()
+                        .border_color(p.border)
+                        .bg(p.background)
+                        .child(widgets::icon("edit", px(11.), p.muted_foreground)),
+                ),
+            )
+            .dropdown_menu(move |menu, _, _| {
+                let entry = |label: &str, run: fn(&mut Self, &mut Window, &mut Context<Self>)| {
+                    let detail = detail.clone();
+                    widgets::menu_item(tr(label)).on_click(move |_, window, cx| {
+                        let _ = detail.update(cx, |this, cx| run(this, window, cx));
+                    })
+                };
+                menu.min_w(px(200.))
+                    .item(entry("Choose Image...", Self::choose_logo))
+                    .item(entry("Paste from Clipboard", Self::paste_logo))
+                    .when(custom, |menu| {
+                        menu.item(entry("Use Default Logo", |this, _, cx| {
+                            this.set_logo(String::new(), cx)
+                        }))
+                    })
+            })
+            .into_any_element()
+    }
+
+    /// Fills the SSH fields with a new key pair. It is made in the background,
+    /// as RSA takes a while, and saved with the item.
+    fn generate_ssh_key(
+        &mut self,
+        algorithm: SshKeyAlgorithm,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(editor) = &mut self.editor else {
+            return;
+        };
+        let job = cx
+            .background_spawn(async move { generate_ssh_keypair(algorithm, "user@secure-vault") });
+        // Dropped with the editor, so a closed form is never filled in.
+        editor.generating_ssh = Some(cx.spawn_in(window, async move |this, cx| {
+            let generated = job.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.fill_ssh_key(algorithm, generated, window, cx)
+            });
+        }));
+        cx.notify();
+    }
+
+    fn fill_ssh_key(
+        &mut self,
+        algorithm: SshKeyAlgorithm,
+        generated: Result<GeneratedSshKey, String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(editor) = &mut self.editor else {
+            return;
+        };
+        if let Some(task) = editor.generating_ssh.take() {
+            task.detach();
+        }
+        match generated {
+            Ok(key) => {
+                for (spec, input) in &editor.inputs {
+                    let value = match spec.field {
+                        Field::SshPrivateKey => single_line(&key.private_key_pem),
+                        Field::SshPublicKey => key.public_key_openssh.clone(),
+                        Field::SshFingerprint => key.fingerprint_sha256.clone(),
+                        // The passphrase of the key before; the new one has none.
+                        Field::Password => String::new(),
+                        _ => continue,
+                    };
+                    input.update(cx, |input, cx| input.set_value(value, window, cx));
+                }
+                if editor.title.read(cx).value().trim().is_empty() {
+                    let title = tr_args("SSH Key (%1)", &[algorithm.name()]);
+                    editor
+                        .title
+                        .update(cx, |input, cx| input.set_value(title, window, cx));
+                }
             }
+            Err(err) => self.error = Some(err.into()),
         }
         cx.notify();
+    }
+
+    /// What the private key input holds: its type and fingerprint, or why it
+    /// cannot be used.
+    fn ssh_key_caption(editor: &Editor, text: &str, cx: &App) -> Option<(SharedString, bool)> {
+        if text.trim().is_empty() {
+            return None;
+        }
+        let problem = |err: SshKeyError| Some((tr_args(err.message(), &[err.detail()]), true));
+        let info = match inspect_private_key(text) {
+            Ok(info) => info,
+            Err(err) => return problem(err),
+        };
+        let has_passphrase = editor.inputs.iter().any(|(spec, input)| {
+            spec.field == Field::Password && !input.read(cx).value().is_empty()
+        });
+        if info.encrypted && !has_passphrase {
+            return problem(SshKeyError::PassphraseRequired);
+        }
+        let name = info.name()?;
+        Some((
+            tr_args(
+                "%1 key. The public key and fingerprint are filled in when you save.",
+                &[&name],
+            ),
+            false,
+        ))
+    }
+
+    /// The private key on one masked line; a pasted key keeps its line breaks
+    /// as spaces, and saving restores them.
+    fn render_private_key_input(
+        &self,
+        editor: &Editor,
+        input: &Entity<InputState>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let p = *Palette::get(cx);
+        let caption = Self::ssh_key_caption(editor, &input.read(cx).value(), cx);
+        let target = input.clone();
+        v_flex()
+            .gap_1()
+            .child(
+                Input::new(input)
+                    .mask_toggle()
+                    .on_paste(move |clipboard, window, cx| {
+                        let Some(text) = clipboard.text().filter(|t| t.contains('\n')) else {
+                            return false;
+                        };
+                        target.update(cx, |input, cx| {
+                            input.replace(single_line(&text), window, cx)
+                        });
+                        true
+                    }),
+            )
+            .when_some(caption, |el, (text, problem)| {
+                el.child(
+                    div()
+                        .text_xs()
+                        .text_color(if problem {
+                            p.warning
+                        } else {
+                            p.muted_foreground
+                        })
+                        .child(text),
+                )
+            })
+            .into_any_element()
     }
 
     pub fn show(&mut self, id: Option<String>, _window: &mut Window, cx: &mut Context<Self>) {
@@ -635,6 +858,15 @@ impl ItemDetail {
                 if item.has_totp {
                     self.start_totp(item.id.clone(), cx);
                 }
+                if item.category == Category::SshKey {
+                    self.ssh_problem = core
+                        .ssh_agent_status()
+                        .problems
+                        .iter()
+                        .find(|problem| problem.item_id == item.id)
+                        .map(|problem| problem.message());
+                }
+                self.logo = logo::image(&item.custom_icon);
                 self.item = Some(item);
                 self.reload_attachments(cx);
             }
@@ -652,6 +884,7 @@ impl ItemDetail {
         };
         self.editor = Some(Self::build_editor(&item, true, window, cx));
         self.item = Some(item);
+        self.watch_engine(window, cx);
         if let Some(editor) = &self.editor {
             editor.title.update(cx, |input, cx| input.focus(window, cx));
         }
@@ -824,12 +1057,22 @@ impl ItemDetail {
                     .iter()
                     .filter_map(|f| fields::custom_group(item.category, &f.group)),
             )
+            // The management URL, SID and connection options are part of most connections.
+            .chain(
+                (item.category == Category::Database)
+                    .then(|| fields::custom_group(item.category, GROUP_ADDITIONAL))
+                    .flatten(),
+            )
             .collect();
         let inputs = fields::fields(item.category)
             .into_iter()
             .map(|spec| {
+                let value = fields::get(item, spec.field);
                 let input = text_input(
-                    fields::get(item, spec.field),
+                    match spec.field {
+                        Field::SshPrivateKey => single_line(&value),
+                        _ => value,
+                    },
                     spec.placeholder,
                     spec.concealed,
                     window,
@@ -881,12 +1124,99 @@ impl ItemDetail {
             },
             title,
             inputs,
-            website_autofill: item.website_autofill,
+            website_autofill: if item.website_url.trim().is_empty() {
+                AutofillMode::default_for(item.category)
+            } else {
+                item.website_autofill
+            },
             additional_websites,
             notes,
             custom,
             list_import: None,
             open_groups,
+            generating_ssh: None,
+            engine: DatabaseEngine::find(&item.db_type),
+            _engine_watch: None,
+            custom_icon: item.custom_icon.clone(),
+            logo: logo::image(&item.custom_icon),
+            choosing_logo: None,
+        }
+    }
+
+    /// Follows the database type input, so that the port and the sample
+    /// management URL match the engine typed or picked there.
+    fn watch_engine(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(input) = self.editor_input(Field::DbType) else {
+            return;
+        };
+        let watch = cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| {
+            if let InputEvent::Change = event {
+                this.engine_changed(window, cx);
+            }
+        });
+        if let Some(editor) = &mut self.editor {
+            editor._engine_watch = Some(watch);
+        }
+        self.show_engine_samples(window, cx);
+    }
+
+    fn editor_input(&self, field: Field) -> Option<Entity<InputState>> {
+        let inputs = &self.editor.as_ref()?.inputs;
+        let (_, input) = inputs.iter().find(|(spec, _)| spec.field == field)?;
+        Some(input.clone())
+    }
+
+    fn engine_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(type_input), Some(port_input)) = (
+            self.editor_input(Field::DbType),
+            self.editor_input(Field::DbPort),
+        ) else {
+            return;
+        };
+        let Some(engine) = DatabaseEngine::find(&type_input.read(cx).value()) else {
+            return;
+        };
+        let Some(editor) = &mut self.editor else {
+            return;
+        };
+        let previous = editor.engine.replace(engine);
+        let typed = port_input.read(cx).value().trim().to_string();
+        // Anything but a number is left for the user to correct.
+        let current = if typed.is_empty() {
+            Some(0)
+        } else {
+            typed.parse().ok()
+        };
+        if let Some(port) = current {
+            let port = engine.port_replacing(previous, port);
+            let port = if port > 0 {
+                port.to_string()
+            } else {
+                String::new()
+            };
+            if port != typed {
+                port_input.update(cx, |input, cx| input.set_value(port, window, cx));
+            }
+        }
+        self.show_engine_samples(window, cx);
+        cx.notify();
+    }
+
+    fn show_engine_samples(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(engine) = self.editor.as_ref().and_then(|e| e.engine) else {
+            return;
+        };
+        let port = match engine.default_port {
+            0 => String::new(),
+            port => port.to_string(),
+        };
+        for (field, sample) in [
+            (Field::DbPort, port),
+            (Field::Website, engine.console_url.to_string()),
+        ] {
+            if let Some(input) = self.editor_input(field) {
+                input.update(cx, |input, cx| input.set_placeholder(sample, window, cx));
+            }
         }
     }
 
@@ -896,6 +1226,7 @@ impl ItemDetail {
             return;
         }
         self.editor = Some(Self::build_editor(item, false, window, cx));
+        self.watch_engine(window, cx);
         self.confirm_purge = false;
         cx.notify();
     }
@@ -906,12 +1237,17 @@ impl ItemDetail {
         let Some(mut item) = self.collect(cx) else {
             return;
         };
+        // A rule left at its default follows the new category's default.
+        if item.website_autofill == AutofillMode::default_for(item.category) {
+            item.website_autofill = AutofillMode::default_for(category);
+        }
         item.category = category;
         let list_import = self.editor.as_mut().and_then(|e| e.list_import.take());
         let mut editor = Self::build_editor(&item, true, window, cx);
         editor.list_import = list_import;
         self.editor = Some(editor);
         self.item = Some(item);
+        self.watch_engine(window, cx);
         cx.notify();
     }
 
@@ -922,12 +1258,22 @@ impl ItemDetail {
         item.category = editor.category;
         item.title = editor.title.read(cx).value().trim().to_string();
         for (spec, input) in &editor.inputs {
-            fields::set(&mut item, spec.field, input.read(cx).value().to_string());
+            let value = input.read(cx).value().to_string();
+            // The input shows the key on one line; an untouched key stays as it is.
+            if spec.field == Field::SshPrivateKey && value == single_line(&item.ssh_private_key) {
+                continue;
+            }
+            fields::set(&mut item, spec.field, value);
         }
-        // Only logins show the autofill rules and the other websites; other
+        // Only logins and databases show the autofill rules and the other websites; other
         // categories must not keep rules nobody can see.
-        if item.category == Category::Login {
-            item.website_autofill = editor.website_autofill;
+        if fields::has_website_rules(item.category) {
+            // Without a website there is nothing to apply the rule to.
+            item.website_autofill = if item.website_url.trim().is_empty() {
+                AutofillMode::default()
+            } else {
+                editor.website_autofill
+            };
             item.additional_websites = editor
                 .additional_websites
                 .iter()
@@ -938,6 +1284,7 @@ impl ItemDetail {
             item.website_autofill = AutofillMode::Anywhere;
             item.additional_websites.clear();
         }
+        item.custom_icon = editor.custom_icon.clone();
         item.notes = editor.notes.read(cx).value().to_string();
         item.custom_fields = editor
             .custom
@@ -1050,7 +1397,7 @@ impl ItemDetail {
         url.update(cx, |input, cx| input.focus(window, cx));
         editor.additional_websites.push(WebsiteEditor {
             url,
-            autofill: AutofillMode::Anywhere,
+            autofill: AutofillMode::default_for(editor.category),
         });
         cx.notify();
     }
@@ -1072,7 +1419,7 @@ impl ItemDetail {
                     .then(|| editor.additional_websites.remove(0));
                 let (url, autofill) = match next {
                     Some(next) => (next.url.read(cx).value().to_string(), next.autofill),
-                    None => (String::new(), AutofillMode::Anywhere),
+                    None => (String::new(), AutofillMode::default_for(editor.category)),
                 };
                 editor.website_autofill = autofill;
                 if let Some((_, input)) = editor
@@ -1494,8 +1841,8 @@ impl ItemDetail {
         if field == Field::TotpSecret {
             return item.has_totp.then(|| self.render_totp_row(cx));
         }
-        // A login with several websites or a non-default rule lists them all.
-        if field == Field::Website && item.category == Category::Login {
+        // An item with several websites or a non-default rule lists them all.
+        if field == Field::Website && fields::has_website_rules(item.category) {
             let websites = item.websites();
             let plain = websites.len() == 1 && websites[0].autofill == AutofillMode::Anywhere;
             if !websites.is_empty() && !plain {
@@ -1574,7 +1921,7 @@ impl ItemDetail {
         Some(widgets::value_row(label, actions, value).into_any_element())
     }
 
-    /// Every website of a login, each with its own Open and Copy buttons and
+    /// Every website of an item, each with its own Open and Copy buttons and
     /// its autofill rule when it is not the default one.
     fn render_websites(
         &self,
@@ -1706,11 +2053,12 @@ impl ItemDetail {
         &self,
         category: Category,
         website_url: &str,
-        tone: gpui_kit::Hsla,
+        logo: Option<Arc<Image>>,
+        tone: Hsla,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    ) -> impl IntoElement + use<> {
         let favicon = self.state.read(cx).favicon(website_url);
-        if favicon.is_none() && !website_url.trim().is_empty() {
+        if logo.is_none() && favicon.is_none() && !website_url.trim().is_empty() {
             let state = self.state.clone();
             let url = website_url.to_string();
             cx.defer(move |cx| state.update(cx, |s, cx| s.request_favicons(vec![url], cx)));
@@ -1723,8 +2071,8 @@ impl ItemDetail {
             .justify_center()
             .rounded(px(12.))
             .bg(tone.opacity(0.14))
-            .child(match favicon {
-                Some(image) => gpui_kit::img(image).size(px(30.)).into_any_element(),
+            .child(match logo.map(|l| (l, 48.)).or(favicon.map(|f| (f, 30.))) {
+                Some((image, size)) => gpui_kit::img(image).size(px(size)).into_any_element(),
                 None => {
                     widgets::icon(fields::category_icon(category), px(28.), tone).into_any_element()
                 }
@@ -1746,7 +2094,13 @@ impl ItemDetail {
                     .min_w(px(220.))
                     .items_center()
                     .gap_3()
-                    .child(self.render_logo(item.category, &item.website_url, tone, cx))
+                    .child(self.render_logo(
+                        item.category,
+                        &item.website_url,
+                        self.logo.clone(),
+                        tone,
+                        cx,
+                    ))
                     .child(
                         v_flex()
                             .flex_1()
@@ -1886,6 +2240,10 @@ impl ItemDetail {
             .child(header)
             .when_some(self.error.clone(), |el, err| {
                 el.child(widgets::banner(Tone::Danger, err, cx))
+            })
+            .when_some(self.ssh_problem.clone(), |el, problem| {
+                let text = tr_args("SSH Agent cannot use this key. %1", &[&problem]);
+                el.child(widgets::banner(Tone::Warning, text, cx))
             })
             .children(field_cards)
             .when(item.has_passkey(), |el| {
@@ -2299,7 +2657,7 @@ impl ItemDetail {
             .into_any_element()
     }
 
-    /// The websites of a login in the editor: each address with its autofill
+    /// The websites of an item in the editor: each address with its autofill
     /// rule, explained for that very site.
     fn render_website_inputs(
         &self,
@@ -2395,6 +2753,7 @@ impl ItemDetail {
         input: &Entity<InputState>,
         choices: Vec<SharedString>,
         caption: Option<SharedString>,
+        on_choose: impl Fn(&mut Window, &mut App) + Clone + 'static,
         cx: &App,
     ) -> AnyElement {
         let p = *Palette::get(cx);
@@ -2412,9 +2771,14 @@ impl ItemDetail {
                             .label(tr("Choose"))
                             .dropdown_caret(true)
                             .dropdown_menu(move |mut menu, _, _| {
-                                menu = menu.min_w(px(180.)).check_side(Side::Right);
+                                menu = menu
+                                    .min_w(px(180.))
+                                    .max_h(px(360.))
+                                    .scrollable(true)
+                                    .check_side(Side::Right);
                                 for choice in choices.clone() {
                                     let target = target.clone();
+                                    let on_choose = on_choose.clone();
                                     menu = menu.item(
                                         widgets::menu_item(choice.clone())
                                             .checked(choice.to_lowercase() == current)
@@ -2422,6 +2786,7 @@ impl ItemDetail {
                                                 target.update(cx, |input, cx| {
                                                     input.set_value(choice.clone(), window, cx)
                                                 });
+                                                on_choose(window, cx);
                                             }),
                                     );
                                 }
@@ -2551,7 +2916,7 @@ impl ItemDetail {
                     .min_w(px(240.))
                     .items_center()
                     .gap_3()
-                    .child(self.render_logo(editor.category, &edit_url, tone, cx))
+                    .child(self.render_logo_button(editor, &edit_url, tone, cx))
                     .child(
                         v_flex()
                             .flex_1()
@@ -2581,7 +2946,7 @@ impl ItemDetail {
                 .iter()
                 .enumerate()
                 .map(|(ix, (spec, input))| {
-                    if spec.field == Field::Website && editor.category == Category::Login {
+                    if spec.field == Field::Website && fields::has_website_rules(editor.category) {
                         return labeled(tr(spec.label), self.render_website_inputs(editor, input, cx))
                             .into_any_element();
                     }
@@ -2590,7 +2955,36 @@ impl ItemDetail {
                         let caption = Self::card_type_caption(editor, input, cx);
                         return labeled(
                             tr(spec.label),
-                            Self::render_choice_input("card-type", input, choices, caption, cx),
+                            Self::render_choice_input(
+                                "card-type",
+                                input,
+                                choices,
+                                caption,
+                                |_, _| {},
+                                cx,
+                            ),
+                        )
+                        .into_any_element();
+                    }
+                    if spec.field == Field::DbType {
+                        let choices = DATABASE_ENGINES.iter().map(|e| e.name.into()).collect();
+                        let detail = cx.entity().downgrade();
+                        // Setting a value does not emit a change, so tell the editor.
+                        let on_choose = move |window: &mut Window, cx: &mut App| {
+                            let _ = detail.update(cx, |this, cx| this.engine_changed(window, cx));
+                        };
+                        return labeled(
+                            tr(spec.label),
+                            Self::render_choice_input(
+                                "db-type", input, choices, None, on_choose, cx,
+                            ),
+                        )
+                        .into_any_element();
+                    }
+                    if spec.field == Field::SshPrivateKey {
+                        return labeled(
+                            tr(spec.label),
+                            self.render_private_key_input(editor, input, cx),
                         )
                         .into_any_element();
                     }
@@ -2598,7 +2992,7 @@ impl ItemDetail {
                         let choices = ["Male", "Female", "Other"].map(tr).to_vec();
                         return labeled(
                             tr(spec.label),
-                            Self::render_choice_input("gender", input, choices, None, cx),
+                            Self::render_choice_input("gender", input, choices, None, |_, _| {}, cx),
                         )
                         .into_any_element();
                     }
@@ -2642,9 +3036,39 @@ impl ItemDetail {
             }
         }
         let mut ssh_generator = (editor.category == Category::SshKey).then(|| {
-            widgets::input_action_button("generate-ssh", tr("Generate Ed25519 SSH Keypair"))
-                .icon(widgets::button_icon("category_ssh"))
-                .on_click(cx.listener(|this, _, window, cx| this.generate_ssh_key(window, cx)))
+            let busy = editor.generating_ssh.is_some();
+            let detail = cx.entity().downgrade();
+            h_flex().child(
+                Button::new("generate-ssh")
+                    .outline()
+                    .icon(widgets::button_icon("category_ssh"))
+                    .label(if busy {
+                        tr("Generating Key...")
+                    } else {
+                        tr("Generate Key Pair")
+                    })
+                    .disabled(busy)
+                    .dropdown_caret(true)
+                    .dropdown_menu(move |mut menu, _, _| {
+                        for algorithm in SshKeyAlgorithm::ALL {
+                            let detail = detail.clone();
+                            let label = match algorithm {
+                                SshKeyAlgorithm::Ed25519 => {
+                                    tr_args("%1 (recommended)", &[algorithm.name()])
+                                }
+                                _ => algorithm.name().into(),
+                            };
+                            menu = menu.item(widgets::menu_item(label).on_click(
+                                move |_, window, cx| {
+                                    let _ = detail.update(cx, |this, cx| {
+                                        this.generate_ssh_key(algorithm, window, cx)
+                                    });
+                                },
+                            ));
+                        }
+                        menu
+                    }),
+            )
         });
 
         let all_custom_inputs: Vec<AnyElement> = editor
@@ -3041,7 +3465,7 @@ mod tests {
     fn with_detail(
         cx: &mut gpui_kit::TestAppContext,
         f: impl FnOnce(&Entity<ItemDetail>, &mut Window, &mut App),
-    ) {
+    ) -> std::path::PathBuf {
         use gpui_kit::base::Root;
 
         let dir = std::env::temp_dir().join(format!("svm-desktop-{}", new_custom_field_id()));
@@ -3067,6 +3491,7 @@ mod tests {
         })
         .expect("window");
         let _ = std::fs::remove_dir_all(&dir);
+        dir
     }
 
     fn custom_fields(detail: &Entity<ItemDetail>, cx: &App) -> Vec<(String, String, FieldKind)> {
@@ -3166,6 +3591,73 @@ mod tests {
                     .len(),
                 3
             );
+        });
+    }
+
+    #[gpui_kit::test]
+    fn pasted_ssh_keys_are_stored_intact_and_described(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::test::TestWindowExt as _;
+
+        let pem = include_str!("../../../svm-ssh-agent/tests/fixtures/rsa_passphrase.pem");
+        let legacy = include_str!("../../../svm-ssh-agent/tests/fixtures/rsa_pkcs1_legacy.pem");
+        let public = include_str!("../../../svm-ssh-agent/tests/fixtures/rsa_passphrase.pub");
+        with_detail(cx, |detail, window, cx| {
+            let input = |field: Field, cx: &App| {
+                let editor = detail.read(cx).editor.as_ref().expect("editor");
+                let found = editor.inputs.iter().find(|(spec, _)| spec.field == field);
+                found.expect("field").1.clone()
+            };
+            let caption = |cx: &App| {
+                let editor = detail.read(cx).editor.as_ref().expect("editor");
+                let text = input(Field::SshPrivateKey, cx).read(cx).value().to_string();
+                ItemDetail::ssh_key_caption(editor, &text, cx)
+            };
+            for (key, problem) in [(pem, None), (legacy, Some(SshKeyError::LegacyEncryption))] {
+                detail.update(cx, |this, cx| this.create(Category::SshKey, window, cx));
+                window.render_frame(cx);
+                cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(key.into()));
+                input(Field::SshPrivateKey, cx).update(cx, |input, cx| input.focus(window, cx));
+                window.render_frame(cx);
+                window.press("secondary-v", cx);
+                window.render_frame(cx);
+                assert!(caption(cx).expect("caption").1, "a problem is shown");
+                input(Field::Password, cx)
+                    .update(cx, |input, cx| input.set_value("secret", window, cx));
+                window.render_frame(cx);
+                assert_eq!(caption(cx).expect("caption").1, problem.is_some());
+
+                detail.update(cx, |this, cx| this.save(window, cx));
+                window.render_frame(cx);
+                let saved = detail.read(cx).item.clone().expect("saved item");
+                assert_eq!(saved.ssh_private_key, key);
+                let message = problem.as_ref().map(|p| tr(p.message()));
+                assert_eq!(detail.read(cx).ssh_problem, message);
+                if problem.is_none() {
+                    assert_eq!(saved.ssh_public_key, public.trim());
+                    assert!(saved.ssh_fingerprint.starts_with("SHA256:"));
+                }
+                // Saving again without touching the key keeps it.
+                detail.update(cx, |this, cx| this.edit(window, cx));
+                window.render_frame(cx);
+                detail.update(cx, |this, cx| this.save(window, cx));
+                let saved = detail.read(cx).item.clone().expect("saved item");
+                assert_eq!(saved.ssh_private_key, key);
+            }
+
+            // A generated key replaces the fields, passphrase included.
+            detail.update(cx, |this, cx| {
+                this.create(Category::SshKey, window, cx);
+                let algorithm = SshKeyAlgorithm::Ed25519;
+                let key = generate_ssh_keypair(algorithm, "me");
+                this.fill_ssh_key(algorithm, key.clone(), window, cx);
+                this.save(window, cx);
+                let (item, key) = (this.item.clone().expect("item"), key.expect("key"));
+                assert_eq!(item.ssh_private_key, key.private_key_pem);
+                assert_eq!(item.ssh_public_key, key.public_key_openssh);
+                assert_eq!(item.ssh_fingerprint, key.fingerprint_sha256);
+                assert!(item.title.contains("Ed25519"));
+                assert!(this.ssh_problem.is_none());
+            });
         });
     }
 
@@ -3420,6 +3912,160 @@ mod tests {
             )
         );
         assert!(autofill_caption(AutofillMode::Never, "").is_none());
+    }
+
+    #[gpui_kit::test]
+    fn databases_follow_their_engine_and_keep_management_urls(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::test::TestWindowExt as _;
+
+        with_detail(cx, |detail, window, cx| {
+            let input = |field: Field, cx: &App| {
+                let input = detail.read(cx).editor_input(field);
+                input.expect("input")
+            };
+            let set = |field: Field, text: &'static str, window: &mut Window, cx: &mut App| {
+                input(field, cx).update(cx, |input, cx| input.set_value(text, window, cx));
+                if field == Field::DbType {
+                    detail.update(cx, |this, cx| this.engine_changed(window, cx));
+                }
+            };
+            let port = |cx: &App| input(Field::DbPort, cx).read(cx).value().to_string();
+
+            // A URL typed for a login gets the stricter rule as a database.
+            set(Field::Website, "https://kibana.lan:5601", window, cx);
+            detail.update(cx, |this, cx| {
+                this.change_category(Category::Database, window, cx)
+            });
+            window.render_frame(cx);
+            set(Field::DbType, "MySQL", window, cx);
+            assert_eq!(port(cx), "3306");
+            set(Field::DbType, "Elasticsearch", window, cx);
+            assert_eq!(port(cx), "9200");
+            set(Field::DbPort, "9300", window, cx);
+            set(Field::DbType, "Oracle", window, cx);
+            assert_eq!(port(cx), "9300");
+            set(Field::DbPort, "", window, cx);
+            set(Field::DbType, "Redis", window, cx);
+            assert_eq!(port(cx), "6379");
+
+            for id in ["suggest-SID", "suggest-Alias", "suggest-Connection Options"] {
+                window.click(id, cx);
+                window.render_frame(cx);
+            }
+            detail.update(cx, |this, cx| {
+                let custom = &this.editor.as_ref().expect("editor").custom;
+                let CustomValue::Text(sid) = &custom[0].value else {
+                    panic!("no text input");
+                };
+                sid.update(cx, |input, cx| input.set_value("ORCL", window, cx));
+                this.add_website(window, cx);
+                let sites = &this.editor.as_ref().expect("editor").additional_websites;
+                sites[0].url.update(cx, |input, cx| {
+                    input.set_value("https://cerebro.lan:9000", window, cx)
+                });
+                this.save(window, cx);
+            });
+            let item = detail.read(cx).item.clone().expect("saved");
+            assert_eq!((item.db_type.as_str(), item.db_port), ("redis", 6379));
+            assert_eq!(item.website_autofill, AutofillMode::HostPort);
+            assert_eq!(
+                item.additional_websites,
+                [Website::new(
+                    "https://cerebro.lan:9000",
+                    AutofillMode::HostPort
+                )]
+            );
+            let fields: Vec<_> = item
+                .custom_fields
+                .iter()
+                .map(|f| (f.value.as_str(), f.group.as_str()))
+                .collect();
+            assert_eq!(fields, [("ORCL", "additional")]);
+            window.render_frame(cx);
+            assert!(window.try_find("open-site-1").is_some());
+
+            // Editing changes nothing by itself.
+            detail.update(cx, |this, cx| this.edit(window, cx));
+            let unchanged = detail.read(cx).collect(cx).expect("editor");
+            assert_eq!(unchanged, item);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn logos_are_pasted_saved_listed_and_removed(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::test::TestWindowExt as _;
+
+        let mut view = None;
+        let dir = with_detail(cx, |detail, window, cx| {
+            window.render_frame(cx);
+            let png = logo::tests::noise(300, 300, image::ImageFormat::Png);
+            let picture = Image::from_bytes(gpui_kit::ImageFormat::Png, png);
+            cx.write_to_clipboard(gpui_kit::ClipboardItem::new_image(&picture));
+            window.click("edit-logo", cx);
+            window.render_frame(cx);
+            detail.update(cx, |this, cx| this.paste_logo(window, cx));
+            view = Some((detail.clone(), window.window_handle()));
+        });
+        cx.run_until_parked();
+        let (detail, window) = view.expect("inspector");
+        cx.update_window(window, |_, window, cx| {
+            let editor = |cx: &App| {
+                let editor = detail.read(cx).editor.as_ref().expect("editor");
+                (editor.custom_icon.clone(), editor.logo.is_some())
+            };
+            let (icon, shown) = editor(cx);
+            assert!(svm_domain::is_custom_icon(&icon) && shown);
+            // Kept when the type of the new item changes.
+            detail.update(cx, |this, cx| {
+                this.change_category(Category::Wifi, window, cx)
+            });
+            assert_eq!(editor(cx).0, icon);
+            let item = detail.read(cx).collect(cx).expect("item");
+            assert_eq!(item.custom_icon, icon);
+            window.render_frame(cx);
+            // `(shown in the list, shown in the inspector)` once saved.
+            let save = |window: &mut Window, cx: &mut App| {
+                detail.update(cx, |this, cx| {
+                    this.save(window, cx);
+                    this.state.update(cx, |s, cx| s.reload_items(cx));
+                });
+                window.render_frame(cx);
+                let this = detail.read(cx);
+                let id = &this.item.as_ref().expect("saved").id;
+                (this.state.read(cx).logo(id).is_some(), this.logo.is_some())
+            };
+            assert_eq!(save(window, cx), (true, true));
+            detail.update(cx, |this, cx| this.edit(window, cx));
+            assert_eq!(editor(cx).0, icon);
+            detail.update(cx, |this, cx| this.set_logo(String::new(), cx));
+            assert_eq!(editor(cx), (String::new(), false));
+            assert_eq!(save(window, cx), (false, false));
+        })
+        .expect("window");
+        // Saving brought the folder back.
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[gpui_kit::test]
+    fn typing_a_database_type_fills_in_its_port(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::test::TestWindowExt as _;
+
+        let mut view = None;
+        with_detail(cx, |detail, window, cx| {
+            detail.update(cx, |this, cx| this.create(Category::Database, window, cx));
+            let input = detail.read(cx).editor_input(Field::DbType).expect("type");
+            input.update(cx, |input, cx| input.focus(window, cx));
+            window.render_frame(cx);
+            window.input("mysql", cx);
+            view = Some(detail.clone());
+        });
+        // Input events are delivered once the update above is over.
+        cx.run_until_parked();
+        let detail = view.expect("inspector");
+        cx.update(|cx| {
+            let port = detail.read(cx).editor_input(Field::DbPort).expect("port");
+            assert_eq!(port.read(cx).value().to_string(), "3306");
+        });
     }
 
     #[gpui_kit::test]

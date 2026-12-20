@@ -10,7 +10,7 @@ use crate::category::Category;
 use crate::custom_field::{CustomField, FieldKind};
 use crate::json::JsonValue;
 
-/// Nhóm "Additional Details" của thẻ.
+/// Nhóm "Additional Details" của thẻ và cơ sở dữ liệu.
 pub const GROUP_ADDITIONAL: &str = "additional";
 /// Nhóm "Internet Details" của danh tính.
 pub const GROUP_INTERNET: &str = "internet";
@@ -24,7 +24,8 @@ pub struct FieldSuggestion {
     /// Nhãn tiếng Anh, cũng là khóa dịch của giao diện.
     pub label: &'static str,
     pub kind: FieldKind,
-    /// Khóa của trường khi còn là trường cố định trong `cardDetails`/`identityDetails`.
+    /// Khóa của trường khi còn là trường cố định trong `cardDetails`/`identityDetails`;
+    /// rỗng khi chưa từng là trường cố định.
     former_key: &'static str,
 }
 
@@ -45,8 +46,8 @@ const fn suggestion(
 }
 
 /// Mọi trường gợi ý, theo thứ tự hiển thị.
-pub const FIELD_SUGGESTIONS: [FieldSuggestion; 7] = {
-    use Category::{Card, Identity};
+pub const FIELD_SUGGESTIONS: [FieldSuggestion; 10] = {
+    use Category::{Card, Database, Identity};
     use FieldKind::{Concealed, Text};
     [
         suggestion(
@@ -74,6 +75,9 @@ pub const FIELD_SUGGESTIONS: [FieldSuggestion; 7] = {
             Concealed,
             "reminderAnswer",
         ),
+        suggestion(Database, GROUP_ADDITIONAL, "SID", Text, ""),
+        suggestion(Database, GROUP_ADDITIONAL, "Alias", Text, ""),
+        suggestion(Database, GROUP_ADDITIONAL, "Connection Options", Text, ""),
     ]
 };
 

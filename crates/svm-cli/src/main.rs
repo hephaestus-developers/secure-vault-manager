@@ -234,6 +234,101 @@ mod tests {
     }
 
     #[test]
+    fn test_cli_database_fields() {
+        let dir = std::env::temp_dir().join("svm-cli-database-test");
+        let dir = dir.to_str().expect("utf-8 temp dir").to_string();
+        let _ = std::fs::remove_dir_all(&dir);
+        let run = |extra: &[&str]| {
+            let mut args = vec!["svm-cli", "--data-dir", &dir, "--password", "Master!2026"];
+            args.extend_from_slice(extra);
+            execute_cli(&vec_args(&args))
+        };
+        run(&["init"]).expect("init");
+        let add = [
+            "item",
+            "add",
+            "--title",
+            "Search",
+            "--category",
+            "database",
+            "--db-type",
+            "Elastic",
+            "--db-host",
+            "es.lan",
+            "--url",
+            "https://es.lan:5601",
+            "--field",
+            "sid=ORCL",
+        ];
+        let added = svm_domain::JsonValue::parse(&run(&add).expect("add")).expect("json");
+        let id = added.get_string("id").expect("id");
+        let load = || {
+            let json = run(&["item", "get", &id, "--reveal"]).expect("get");
+            let json = svm_domain::JsonValue::parse(&json).expect("json");
+            svm_domain::VaultItem::from_json(&json).expect("item")
+        };
+        let item = load();
+        assert_eq!(
+            (item.db_type.as_str(), item.db_host.as_str(), item.db_port),
+            ("elasticsearch", "es.lan", 9200)
+        );
+        assert_eq!(item.website_autofill, svm_domain::AutofillMode::HostPort);
+        assert_eq!(item.custom_fields[0].label, "SID");
+        assert_eq!(item.custom_fields[0].group, "additional");
+
+        run(&["item", "edit", "--db-type", "oracle", &id]).expect("retype");
+        assert_eq!(load().db_port, 1521);
+        run(&["item", "edit", &id, "--db-port", "1600", "--db-name", "app"]).expect("port");
+        run(&["item", "edit", &id, "--db-type", "MySQL"]).expect("retype");
+        let item = load();
+        assert_eq!((item.db_port, item.db_name.as_str()), (1600, "app"));
+        for port in ["0", "70000", "x"] {
+            assert!(
+                run(&["item", "edit", &id, "--db-port", port]).is_err(),
+                "{port}"
+            );
+        }
+        assert!(run(&["item", "add", "--title", "X", "--db-host", "h"]).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_cli_ssh_keys() {
+        let dir = std::env::temp_dir().join("svm-cli-ssh-key-test");
+        let dir = dir.to_str().expect("utf-8 temp dir").to_string();
+        let _ = std::fs::remove_dir_all(&dir);
+        let run = |extra: &[&str]| {
+            let mut args = vec!["svm-cli", "--data-dir", &dir, "--password", "Master!2026"];
+            args.extend_from_slice(extra);
+            execute_cli(&vec_args(&args))
+        };
+        run(&["init"]).expect("init");
+        let fixture = |name: &str| {
+            let dir = env!("CARGO_MANIFEST_DIR");
+            format!("{dir}/../svm-ssh-agent/tests/fixtures/{name}.pem")
+        };
+        let add = ["item", "add", "--title", "Prod", "--category", "ssh_key"];
+        let key = fixture("rsa_pkcs8_passphrase");
+        let added = run(&[&add[..], &["--ssh-key", &key, "--pass", "secret"]].concat());
+        let added = svm_domain::JsonValue::parse(&added.expect("add")).expect("json");
+        let id = added.get_string("id").expect("id");
+        let masked = run(&["item", "get", &id]).expect("get");
+        assert!(masked.contains("ssh-rsa AAAA") && masked.contains("SHA256:"));
+        assert!(!masked.contains("PRIVATE KEY"));
+        let shown = run(&["item", "get", &id, "--reveal"]).expect("reveal");
+        assert!(shown.contains("BEGIN ENCRYPTED PRIVATE KEY"));
+
+        let ecdsa = fixture("ecdsa");
+        let err = run(&[&add[..], &["--ssh-key", &ecdsa]].concat()).unwrap_err();
+        assert!(err.contains("ecdsa-sha2-nistp256"), "{err}");
+        assert!(run(&["item", "add", "--title", "X", "--ssh-key", &key]).is_err());
+        let rsa = run(&["ssh", "keygen", "--type", "rsa"]).expect("keygen");
+        assert!(rsa.contains("ssh-rsa AAAA"));
+        assert!(run(&["ssh", "keygen", "--type", "rsa", "--bits", "1024"]).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn test_cli_custom_and_suggested_fields() {
         let dir = std::env::temp_dir().join("svm-cli-custom-field-test");
         let dir = dir.to_str().expect("utf-8 temp dir").to_string();

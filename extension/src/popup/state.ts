@@ -238,6 +238,8 @@ export async function fetchCredentialsForState(): Promise<void> {
   const [credsResp, passkeysResp] = await Promise.all([
     sendExtensionBridgeMessage<CredentialsListPayload>("get_credentials", {
       domain: state.activeDomain,
+      // With its port: some websites are saved for one port only.
+      pageOrigin: state.activeDomain ? new URL(state.activeOrigin).origin : "",
       query: trimmedQuery,
     }),
     state.activeDomain && !trimmedQuery

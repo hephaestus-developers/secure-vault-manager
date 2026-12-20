@@ -10,8 +10,11 @@ use std::{
 };
 
 use futures::channel::mpsc::{unbounded, UnboundedReceiver, UnboundedSender};
-use svm_core::FfiContext;
+use gpui_kit::SharedString;
+use svm_core::{FaviconRequest, FfiContext};
 use svm_domain::{JsonValue, VaultItem, VaultProfile};
+
+use crate::i18n::tr_args;
 
 /// Events the core pushes, possibly from its own worker threads.
 #[derive(Clone, Debug)]
@@ -271,6 +274,7 @@ impl Core {
         let mut filter = JsonValue::new_object();
         filter.insert("vaultId", JsonValue::String(vault_id.into()));
         filter.insert("includeTrashed", JsonValue::Bool(true));
+        filter.insert("includeIcons", JsonValue::Bool(true));
         let res = self.lock().list_items(&filter.to_json_string());
         if !res.success {
             return Err(res.error_message);
@@ -479,25 +483,11 @@ impl Core {
         Ok(if parsed.is_empty() { decoded } else { parsed })
     }
 
-    /// Generates an Ed25519 key pair stored as a new SSH-key item; returns
-    /// the new item's id.
-    pub fn generate_ssh_key(
-        &self,
-        vault_id: &str,
-        title: &str,
-        comment: &str,
-    ) -> CoreResult<String> {
-        let id = string_result(self.lock().generate_ssh_key(vault_id, title, comment))?;
-        if id.is_empty() {
-            Err("Key generation failed".into())
-        } else {
-            Ok(id)
-        }
-    }
-
-    pub fn fetch_favicon(&self, domain: &str) -> Option<Vec<u8>> {
-        let res = self.lock().fetch_favicon(domain);
-        (res.success && !res.data.is_empty()).then_some(res.data)
+    /// The request for the icon of `domain`, when the settings allow one. Reading
+    /// and downloading it do not lock the core: a download can take seconds, and
+    /// the UI thread needs the core to list items.
+    pub fn favicon_request(&self, domain: &str) -> Option<FaviconRequest> {
+        self.lock().favicon_request(domain).ok()
     }
 
     // ── Import / export ────────────────────────────────────────────────
@@ -600,6 +590,11 @@ impl Core {
         SshAgentStatus {
             running: json.get_bool_or("running", false),
             loaded_keys: json.get_i64_or("loaded_keys", 0).max(0) as usize,
+            problems: json
+                .get("problems")
+                .and_then(|v| v.as_array())
+                .map(|list| list.iter().map(SshKeyProblem::from_json).collect())
+                .unwrap_or_default(),
             socket_path: json.get_str_or("socket_path", "").to_string(),
         }
     }
@@ -626,9 +621,36 @@ pub struct Attachment {
     pub size_bytes: u64,
 }
 
+/// Why the SSH agent could not load the key of an item.
+pub struct SshKeyProblem {
+    pub item_id: String,
+    pub title: String,
+    /// Translation key, with `detail` as its `%1`.
+    reason: String,
+    detail: String,
+}
+
+impl SshKeyProblem {
+    fn from_json(json: &JsonValue) -> Self {
+        let get = |key: &str| json.get_str_or(key, "").to_string();
+        Self {
+            item_id: get("id"),
+            title: get("title"),
+            reason: get("reason"),
+            detail: get("detail"),
+        }
+    }
+
+    pub fn message(&self) -> SharedString {
+        tr_args(&self.reason, &[&self.detail])
+    }
+}
+
 pub struct SshAgentStatus {
     pub running: bool,
     pub loaded_keys: usize,
+    /// Items whose private key the agent cannot use.
+    pub problems: Vec<SshKeyProblem>,
     pub socket_path: String,
 }
 
@@ -673,4 +695,50 @@ pub fn generate_recovery_key() -> String {
         }
     }
     out
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::{sync::mpsc, thread, time::Duration};
+
+    #[test]
+    fn a_slow_favicon_does_not_block_the_core() {
+        let dir = std::env::temp_dir().join("svm-desktop-slow-favicon");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("favicons")).expect("temp dir");
+        let core = Core::open_at(&dir);
+        let mut settings = JsonValue::new_object();
+        settings.insert("favicon_fetch_enabled", JsonValue::Bool(true));
+        core.save_settings(&settings).expect("settings");
+        // A cached icon that is a pipe: reading it waits for the writer below,
+        // like a download waiting for a server.
+        let pipe = dir.join("favicons/slow.example.bin");
+        let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+        assert!(made.expect("mkfifo").success());
+
+        let fetching = core.clone();
+        let fetch = thread::spawn(move || {
+            let request = fetching.favicon_request("https://slow.example")?;
+            request.fetch()
+        });
+        // Opening the pipe returns once the fetch is reading it.
+        let mut writer = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&pipe)
+            .expect("pipe");
+        let (done, listed) = mpsc::channel();
+        let listing = core.clone();
+        thread::spawn(move || {
+            listing.list_vaults();
+            let _ = done.send(());
+        });
+        let free = listed.recv_timeout(Duration::from_secs(5)).is_ok();
+        let png = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+        std::io::Write::write_all(&mut writer, &png).expect("icon");
+        drop(writer);
+        assert_eq!(fetch.join().expect("fetch").as_deref(), Some(&png[..]));
+        assert!(free, "the core was locked during the fetch");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

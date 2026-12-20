@@ -24,7 +24,7 @@ Không cần tài khoản. Không đồng bộ đám mây. Không theo dõi.
 | **Tự động điền** | Điền và lưu mật khẩu trên Chrome, Edge, Brave và Firefox |
 | **Passkey** | Đăng nhập trang web mà không cần mật khẩu |
 | **Mã 2FA** | Tạo mã dùng một lần, quét mã QR ngay trên trang web |
-| **SSH Agent** | Dùng khóa Ed25519 và duyệt từng lần ký (Linux, macOS) |
+| **SSH Agent** | Dùng khóa Ed25519 và RSA, kể cả khóa có passphrase, và duyệt từng lần ký (Linux, macOS) |
 | **Mở khóa nhanh** | Dùng vân tay, Touch ID, Windows Hello hoặc mật khẩu hệ điều hành |
 | **Nhập dữ liệu** | Từ bản sao lưu `.svm` hoặc tệp `.json` do chính ứng dụng xuất |
 | **Chia sẻ bản sao lưu** | Gửi bản sao lưu cho kho của người khác mà không cần chia sẻ mật khẩu |

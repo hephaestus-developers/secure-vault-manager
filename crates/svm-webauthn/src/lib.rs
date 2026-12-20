@@ -19,7 +19,8 @@ pub use authenticator::{
     PasskeyItemParams, PasskeyMatch,
 };
 pub use autofill::{
-    fill_website, registrable_domain, same_site, site_may_fill, website_matches, websites_contain,
+    fill_website, registrable_domain, request_page, same_site, site_may_fill, website_matches,
+    websites_contain,
 };
 pub use fido2::{
     authenticate_passkey_assertion, create_passkey_credential, PasskeyAssertion,

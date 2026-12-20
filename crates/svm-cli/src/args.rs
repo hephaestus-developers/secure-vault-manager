@@ -23,16 +23,21 @@ pub fn print_help() {
     println!("  item add --title <T> [--username <U>] [--password <P>] [--url <URL>] [--totp <S>]");
     println!("           [--notes <N>] [--category <CAT>] [--vault <VAULT>]");
     println!("           [--field <LABEL=VALUE>]... [--secret-field <LABEL=VALUE>]...");
-    println!("           [CARD FLAGS | IDENTITY FLAGS]");
+    println!("           [CARD FLAGS | IDENTITY FLAGS | DATABASE FLAGS]");
     println!("  item edit <ITEM_ID> [--title <T>] [--username <U>] [--password <P>] [--url <URL>]");
     println!("           [--totp <S>] [--notes <N>] [--category <CAT>] [--favorite|--unfavorite]");
     println!("           [--field <LABEL=VALUE>]... [--secret-field <LABEL=VALUE>]...");
-    println!("           [CARD FLAGS | IDENTITY FLAGS]");
+    println!("           [CARD FLAGS | IDENTITY FLAGS | DATABASE FLAGS]");
     println!(
         "           --field adds or changes a custom field, and removes it when VALUE is empty."
     );
     println!("           Suggested for cards: Interest Rate, Issue Number. For identities: Zalo,");
-    println!("           Telegram, WhatsApp, Reminder Question, Reminder Answer.");
+    println!(
+        "           Telegram, WhatsApp, Reminder Question, Reminder Answer. For databases: SID,"
+    );
+    println!("           Alias, Connection Options.");
+    println!("           --ssh-key <FILE> reads the private key of an ssh_key item; --pass is its");
+    println!("           passphrase. The public key and fingerprint are filled in from it.");
     println!("           CARD FLAGS (--category card; --username is the cardholder, --url the bank's site):");
     println!("           [--card-type <T>] [--card-number <N>] [--valid-from <MM/YY>] [--expiry <MM/YY>]");
     println!("           [--cvv <C>] [--bank <B>] [--phone-local <P>] [--phone-toll-free <P>]");
@@ -46,6 +51,9 @@ pub fn print_help() {
         "           [--phone <P>] [--phone-home <P>] [--phone-cell <P>] [--phone-business <P>]"
     );
     println!("           [--email <E>] [--internet-username <U>]");
+    println!("           DATABASE FLAGS (--category database; --url is the management website):");
+    println!("           [--db-type <T>] [--db-host <H>] [--db-port <P>] [--db-name <N>]");
+    println!("           A known type such as mysql or oracle brings its default port.");
     println!(
         "  item move <ITEM_ID> <VAULT>              Move an item to another vault (ID or name)"
     );
@@ -55,7 +63,10 @@ pub fn print_help() {
     println!("  totp <SECRET_OR_OTPAUTH_URI> [--time <UNIX_SECS>]   Generate RFC 6238 TOTP code");
     println!("  password generate [--length <N>] [--no-symbols]     Generate a strong password");
     println!("  password strength <PASSWORD>            Evaluate password entropy & score");
-    println!("  ssh keygen [--comment <COMMENT>]        Generate an OpenSSH Ed25519 keypair");
+    println!("  ssh keygen [--type <ed25519|rsa>] [--bits <3072|4096>] [--comment <COMMENT>]");
+    println!(
+        "                                          Generate an SSH keypair (default: ed25519)"
+    );
     println!("  identity                                Show this vault's post-quantum public key");
     println!("  export --format <svm|json> --output <FILE> [--key <BACKUP_PW>]");
     println!("  export --recipient <svmpq1:KEY|@FILE> --output <FILE>");
@@ -153,6 +164,9 @@ pub const IDENTITY_FLAGS: [&str; 22] = [
     "--internet-username",
 ];
 
+/// Flags of the database fields; each takes a value.
+pub const DATABASE_FLAGS: [&str; 4] = ["--db-type", "--db-host", "--db-port", "--db-name"];
+
 /// Index in `args` of the command word (the first positional), if any.
 pub fn command_index(args: &[String]) -> Option<usize> {
     positional_indices(args).first().copied()
@@ -176,6 +190,9 @@ fn positional_indices(args: &[String]) -> Vec<usize> {
                 | "--master-password"
                 | "--vault"
                 | "--notes"
+                | "--ssh-key"
+                | "--type"
+                | "--bits"
                 | "--field"
                 | "--secret-field"
                 | "--name"
@@ -199,7 +216,10 @@ fn positional_indices(args: &[String]) -> Vec<usize> {
             skip_next = true;
             continue;
         }
-        if CARD_FLAGS.contains(&arg.as_str()) || IDENTITY_FLAGS.contains(&arg.as_str()) {
+        if CARD_FLAGS.contains(&arg.as_str())
+            || IDENTITY_FLAGS.contains(&arg.as_str())
+            || DATABASE_FLAGS.contains(&arg.as_str())
+        {
             skip_next = true;
             continue;
         }

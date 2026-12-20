@@ -8,6 +8,7 @@ use crate::custom_field::CustomField;
 use crate::identity::IdentityDetails;
 use crate::json::JsonValue;
 use crate::passkey::PasskeyCredential;
+use crate::private_key::PrivateKeyPem;
 use crate::suggestion::adopt_former_fields;
 use crate::website::{AutofillMode, Website};
 
@@ -65,6 +66,15 @@ impl VaultProfile {
     }
 }
 
+/// Kích thước tối đa của ảnh PNG trong [`VaultItem::custom_icon`].
+pub const MAX_CUSTOM_ICON_BYTES: usize = 64 * 1024;
+
+/// `icon` có thể là logo hợp lệ không: Base64 của một tệp PNG trong giới hạn. Dữ liệu
+/// nhập từ ngoài vào có thể chứa bất cứ gì; nơi hiển thị còn phải kiểm tra cỡ ảnh.
+pub fn is_custom_icon(icon: &str) -> bool {
+    icon.starts_with("iVBORw0KGgo") && icon.len() <= MAX_CUSTOM_ICON_BYTES.div_ceil(3) * 4
+}
+
 /// Thực thể mục kho dữ liệu cơ bản chung cho toàn bộ 9 danh mục nghiệp vụ.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VaultItem {
@@ -103,6 +113,8 @@ pub struct VaultItem {
     pub passkeys: Vec<PasskeyCredential>,
     /// Cờ đánh dấu khóa SSH đang nạp vào Agent.
     pub is_ssh_loaded: bool,
+    /// Khóa riêng SSH dạng PEM (bí mật); passphrase của nó nằm trong `password`.
+    pub ssh_private_key: String,
     /// Khóa công khai OpenSSH.
     pub ssh_public_key: String,
     /// Dấu vân tay SHA256 của khóa SSH.
@@ -121,7 +133,7 @@ pub struct VaultItem {
     pub db_type: String,
     /// Máy chủ cơ sở dữ liệu (Host:Port).
     pub db_host: String,
-    /// Cổng kết nối cơ sở dữ liệu.
+    /// Cổng kết nối cơ sở dữ liệu; `0` khi chưa đặt.
     pub db_port: i32,
     /// Tên cơ sở dữ liệu.
     pub db_name: String,
@@ -131,6 +143,9 @@ pub struct VaultItem {
     pub wifi_security: String,
     /// Danh sách các trường tùy biến do người dùng mở rộng.
     pub custom_fields: Vec<CustomField>,
+    /// Logo do người dùng chọn: ảnh PNG nhỏ mã hóa Base64 (xem [`is_custom_icon`]),
+    /// rỗng khi dùng logo mặc định. Lịch sử sửa đổi không giữ logo.
+    pub custom_icon: String,
     /// Dấu thời gian tạo mục (Unix timestamp tính bằng mili-giây).
     pub created_at: i64,
     /// Dấu thời gian cập nhật gần nhất (Unix timestamp tính bằng mili-giây).
@@ -159,6 +174,7 @@ impl Default for VaultItem {
             has_totp: false,
             passkeys: Vec::new(),
             is_ssh_loaded: false,
+            ssh_private_key: String::new(),
             ssh_public_key: String::new(),
             ssh_fingerprint: String::new(),
             card_number: String::new(),
@@ -168,11 +184,12 @@ impl Default for VaultItem {
             identity_details: IdentityDetails::default(),
             db_type: String::new(),
             db_host: String::new(),
-            db_port: 5432,
+            db_port: 0,
             db_name: String::new(),
             wifi_ssid: String::new(),
             wifi_security: "WPA2/WPA3".to_string(),
             custom_fields: Vec::new(),
+            custom_icon: String::new(),
             created_at: 0,
             updated_at: 0,
             password_strength_score: 85,
@@ -207,7 +224,32 @@ impl VaultItem {
         if self.category != Category::Identity {
             self.identity_details = IdentityDetails::default();
         }
+        if self.category != Category::SshKey {
+            self.ssh_private_key.clear();
+        }
         self.move_legacy_contact();
+        self.tidy_ssh_private_key();
+    }
+
+    /// Đưa khóa riêng SSH về dạng PEM chuẩn. Trước đây khóa nằm trong `notes` (hoặc
+    /// `password`), nên khi chưa có khóa thì chuyển từ đó sang, giữ phần còn lại.
+    fn tidy_ssh_private_key(&mut self) {
+        if self.category != Category::SshKey {
+            return;
+        }
+        if !self.ssh_private_key.trim().is_empty() {
+            if let Some((key, _)) = PrivateKeyPem::find(&self.ssh_private_key) {
+                self.ssh_private_key = key.to_string();
+            }
+            return;
+        }
+        for field in [&mut self.notes, &mut self.password] {
+            if let Some((key, rest)) = PrivateKeyPem::find(field) {
+                self.ssh_private_key = key.to_string();
+                *field = rest;
+                return;
+            }
+        }
     }
 
     /// Trước đây `Identity` lưu email hoặc điện thoại liên hệ trong `website_url`.
@@ -273,6 +315,12 @@ impl VaultItem {
 
     fn json(&self, passkey_keys: bool) -> JsonValue {
         let mut obj = JsonValue::new_object();
+        if !self.ssh_private_key.is_empty() {
+            obj.insert(
+                "sshPrivateKey",
+                JsonValue::String(self.ssh_private_key.clone()),
+            );
+        }
         obj.insert("id", JsonValue::String(self.id.clone()));
         obj.insert("vaultId", JsonValue::String(self.vault_id.clone()));
         obj.insert("title", JsonValue::String(self.title.clone()));
@@ -323,6 +371,9 @@ impl VaultItem {
             cf_arr.push(cf.to_json());
         }
         obj.insert("customFields", cf_arr);
+        if !self.custom_icon.is_empty() {
+            obj.insert("customIcon", JsonValue::String(self.custom_icon.clone()));
+        }
 
         obj.insert("createdAt", JsonValue::Number(self.created_at as f64));
         obj.insert("updatedAt", JsonValue::Number(self.updated_at as f64));
@@ -482,6 +533,7 @@ impl VaultItem {
             has_totp,
             passkeys,
             is_ssh_loaded: val.get_bool_or("isSshLoaded", false),
+            ssh_private_key: val.get_string("sshPrivateKey").unwrap_or_default(),
             ssh_public_key: val.get_string("sshPublicKey").unwrap_or_default(),
             ssh_fingerprint: val.get_string("sshFingerprint").unwrap_or_default(),
             card_number: val.get_string("cardNumber").unwrap_or_default(),
@@ -500,18 +552,23 @@ impl VaultItem {
                 .or_else(|| val.get_string("db_type"))
                 .unwrap_or_default(),
             db_host: val.get_string("dbHost").unwrap_or_default(),
-            db_port: val.get_i64_or("dbPort", 5432) as i32,
+            db_port: val.get_i64_or("dbPort", 0) as i32,
             db_name: val.get_string("dbName").unwrap_or_default(),
             wifi_ssid: val.get_string("wifiSsid").unwrap_or_default(),
             wifi_security: val
                 .get_string("wifiSecurity")
                 .unwrap_or_else(|| "WPA2/WPA3".to_string()),
             custom_fields,
+            custom_icon: val
+                .get_string("customIcon")
+                .filter(|icon| is_custom_icon(icon))
+                .unwrap_or_default(),
             created_at,
             updated_at: val.get_i64_or("updatedAt", 0),
             password_strength_score: val.get_i64_or("passwordStrengthScore", 85) as i32,
         };
         item.move_legacy_contact();
+        item.tidy_ssh_private_key();
         Some(item)
     }
 }
@@ -597,6 +654,24 @@ mod tests {
     }
 
     #[test]
+    fn custom_icons_round_trip_outside_summaries_and_are_checked() {
+        let icon = "iVBORw0KGgoAAAANSUhEUg==";
+        let mut item = VaultItem {
+            custom_icon: icon.into(),
+            ..VaultItem::default()
+        };
+        assert_eq!(VaultItem::from_json(&item.to_json()).as_ref(), Some(&item));
+        assert!(!item.to_summary_json().to_json_string().contains(icon));
+        for bad in ["<svg/>".to_string(), icon.repeat(5000)] {
+            item.custom_icon = bad;
+            let read = VaultItem::from_json(&item.to_json()).unwrap();
+            assert_eq!(read.custom_icon, "");
+        }
+        item.custom_icon.clear();
+        assert!(item.to_json().get("customIcon").is_none());
+    }
+
+    #[test]
     fn card_details_round_trip_and_keep_secrets_out_of_summaries() {
         let item = VaultItem {
             category: Category::Card,
@@ -679,6 +754,31 @@ mod tests {
         // The fields left their old place.
         let saved = item.to_json();
         assert!(saved.get("identityDetails").unwrap().get("zalo").is_none());
+    }
+
+    #[test]
+    fn ssh_private_keys_leave_the_notes_and_the_summaries() {
+        let pem = "-----BEGIN PRIVATE KEY-----\nQUJD\n-----END PRIVATE KEY-----\n";
+        let load = |category: &str, field: &str| {
+            let mut json = JsonValue::new_object();
+            json.insert("category", JsonValue::String(category.into()));
+            json.insert(field, JsonValue::String(format!("prod\n{pem}port 22")));
+            VaultItem::from_json(&json).unwrap()
+        };
+        let item = load("ssh_key", "notes");
+        assert_eq!(item.ssh_private_key, pem);
+        assert_eq!(item.notes, "prod\nport 22");
+        assert_eq!(load("ssh_key", "password").ssh_private_key, pem);
+        assert_eq!(VaultItem::from_json(&item.to_json()).unwrap(), item);
+        assert!(!item.to_summary_json().to_json_string().contains("QUJD"));
+
+        // Keys in the notes of other items stay where they are.
+        let note = load("secure_note", "notes");
+        assert!(note.ssh_private_key.is_empty() && note.notes.contains("QUJD"));
+        let mut item = item;
+        item.category = Category::Login;
+        item.normalize_details();
+        assert!(item.ssh_private_key.is_empty());
     }
 
     #[test]

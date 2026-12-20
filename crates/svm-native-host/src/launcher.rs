@@ -226,7 +226,8 @@ fn caller_refusal(payload: &JsonValue, item: &VaultItem) -> Option<(&'static str
             "Request from a web page has no caller domain",
         ));
     }
-    if !svm_webauthn::site_may_fill(item, caller_domain) {
+    let page = svm_webauthn::request_page(payload, caller_domain);
+    if !svm_webauthn::site_may_fill(item, page) {
         return Some((
             "DOMAIN_MISMATCH",
             "Credential does not match the current website domain",
@@ -351,9 +352,14 @@ impl NativeHostRouter {
                 let from_popup = payload.get_bool_or("fromPopup", false);
                 let query = payload.get_str_or("query", "").trim().to_lowercase();
 
+                let page = svm_webauthn::request_page(&payload, &domain);
                 let mut matches = JsonValue::new_array();
                 for item in self.vault.items() {
-                    if item.trashed || item.category != Category::Login {
+                    let web_fillable = matches!(
+                        item.category,
+                        Category::Login | Category::Database | Category::Server
+                    );
+                    if item.trashed || !web_fillable {
                         continue;
                     }
                     let mut matched_url = None;
@@ -363,10 +369,10 @@ impl NativeHostRouter {
                             || svm_webauthn::websites_contain(item, &query)
                     } else if domain.is_empty() {
                         false
-                    } else if let Some(website) = svm_webauthn::fill_website(item, &domain) {
+                    } else if let Some(website) = svm_webauthn::fill_website(item, page) {
                         matched_url = Some(website.url);
                         true
-                    } else if item.websites().is_empty() {
+                    } else if item.category == Category::Login && item.websites().is_empty() {
                         let title_low = item.title.to_lowercase();
                         domain.len() >= 4
                             && (title_low == domain || title_low.ends_with(&format!(".{domain}")))
@@ -377,6 +383,10 @@ impl NativeHostRouter {
                         let mut cred = JsonValue::new_object();
                         cred.insert("id", JsonValue::String(item.id.clone()));
                         cred.insert("title", JsonValue::String(item.title.clone()));
+                        cred.insert(
+                            "category",
+                            JsonValue::String(item.category.as_str().to_string()),
+                        );
                         cred.insert("username", JsonValue::String(item.username.clone()));
                         cred.insert("websiteUrl", JsonValue::String(item.website_url.clone()));
                         if let Some(url) = matched_url {

@@ -12,6 +12,16 @@ use crate::defaults::current_timestamp_ms;
 use crate::migration::convert_legacy_passkey_item;
 use crate::service::VaultService;
 
+/// `item` chỉ khác `prev` (đã bỏ logo) ở logo và thời điểm sửa.
+fn same_but_logo(prev: &VaultItem, item: &VaultItem) -> bool {
+    let mut item = item.clone();
+    item.custom_icon.clear();
+    item.updated_at = prev.updated_at;
+    let same = *prev == item;
+    crate::service::zeroize_vault_item(&mut item);
+    same
+}
+
 impl VaultService {
     /// Lấy danh sách các mục trong kho theo bộ lọc JSON.
     pub fn list_items_json(&self, filter_json: Option<&str>) -> Result<String, DomainError> {
@@ -50,6 +60,10 @@ impl VaultService {
             .as_ref()
             .map(|f| f.get_bool_or("includeTrashed", f.get_bool_or("include_trashed", true)))
             .unwrap_or(true);
+        // Logos are many times the size of the rest, so only a caller showing them asks.
+        let include_icons = filter
+            .as_ref()
+            .is_some_and(|f| f.get_bool_or("includeIcons", false));
 
         let mut arr = JsonValue::new_array();
         for item in &self.items {
@@ -88,7 +102,11 @@ impl VaultService {
                     continue;
                 }
             }
-            arr.push(item.to_summary_json());
+            let mut summary = item.to_summary_json();
+            if include_icons && !item.custom_icon.is_empty() {
+                summary.insert("customIcon", JsonValue::String(item.custom_icon.clone()));
+            }
+            arr.push(summary);
         }
 
         let mut out = JsonValue::new_object();
@@ -170,8 +188,14 @@ impl VaultService {
         }
         let undo = existing.map(|pos| (pos, self.items[pos].clone(), self.item_revisions(&out_id)));
         if let Some(pos) = existing {
-            let prev = self.items[pos].clone();
-            self.record_revision(&out_id, prev);
+            let mut prev = self.items[pos].clone();
+            // The history holds no logos: twenty copies of each would bloat the vault.
+            // A change of the logo alone therefore has nothing to record.
+            let logo_changed = prev.custom_icon != item.custom_icon;
+            prev.custom_icon.clear();
+            if !(logo_changed && same_but_logo(&prev, &item)) {
+                self.record_revision(&out_id, prev);
+            }
             self.items[pos] = item;
         } else {
             self.items.insert(0, item);
@@ -418,6 +442,7 @@ impl VaultService {
         match field_id {
             "password" | "payload.password" => Ok(item.password.clone()),
             "totp" | "totpSecret" | "payload.totp" => Ok(item.totp_secret.clone()),
+            "sshPrivateKey" | "payload.ssh_private_key" => Ok(item.ssh_private_key.clone()),
             "cardNumber" | "payload.card_number" => Ok(item.card_number.clone()),
             "cardCvv" | "payload.cvv" => Ok(item.card_cvv.clone()),
             "cardPin" | "payload.pin" => Ok(item.card_details.pin.clone()),
@@ -462,7 +487,11 @@ impl VaultService {
             .and_then(|(_, list)| list.iter().find(|r| r.revision == revision))
             .map(|r| r.snapshot.clone());
 
-        if let Some(snap) = snapshot {
+        if let Some(mut snap) = snapshot {
+            // Revisions hold no logo, so the item keeps the one it has.
+            if let Some(item) = self.items.iter().find(|it| it.id == item_id) {
+                snap.custom_icon = item.custom_icon.clone();
+            }
             self.upsert_item(snap)?;
             Ok(())
         } else {

@@ -10,7 +10,7 @@ use svm_crypto::{
     generate_password as crypto_generate_password, generate_uuid_v4, HybridPublicKey,
 };
 use svm_domain::{Category, JsonValue, VaultItem, VaultProfile};
-use svm_ssh_agent::{generate_ssh_keypair, SshAgentServer};
+use svm_ssh_agent::{complete_ssh_item, SshAgentServer};
 use svm_storage::VaultStorage;
 use svm_totp::generate_totp as totp_generate;
 use svm_transfer::{
@@ -392,7 +392,19 @@ impl FfiContext {
             return ffi_str_err("Runtime mutex poisoned");
         };
 
-        match rt.vault_service.upsert_item_json(item_json) {
+        // SSH keys get their public key and fingerprint from the private key.
+        let ssh_item = JsonValue::parse(item_json)
+            .ok()
+            .and_then(|json| VaultItem::from_json(&json))
+            .filter(|item| item.category == Category::SshKey);
+        let saved = match ssh_item {
+            Some(mut item) => {
+                complete_ssh_item(&mut item);
+                rt.vault_service.upsert_item(item)
+            }
+            None => rt.vault_service.upsert_item_json(item_json),
+        };
+        match saved {
             Ok(item_id) => {
                 rt.sync_ssh_keys();
                 drop(rt);
@@ -653,6 +665,7 @@ impl FfiContext {
                 // đưa các mục mồ côi về vault mặc định để không bị ẩn khỏi giao diện.
                 item.vault_id = default_vid.clone();
             }
+            complete_ssh_item(&mut item);
             match rt.vault_service.upsert_item(item) {
                 Ok(_) => imported += 1,
                 Err(_) => failed += 1,
@@ -809,46 +822,7 @@ impl FfiContext {
             return ffi_str_err("Runtime mutex poisoned");
         };
 
-        ffi_str_ok(rt.ssh_agent.status_json(rt.vault_service.items()))
-    }
-
-    pub fn generate_ssh_key(
-        &mut self,
-        vault_id: &str,
-        title: &str,
-        comment: &str,
-    ) -> ffi::FfiStringResult {
-        let kp = generate_ssh_keypair(comment);
-        let mut item = VaultItem {
-            id: format!("ssh-{}", generate_uuid_v4()),
-            vault_id: vault_id.to_string(),
-            title: title.to_string(),
-            category: Category::SshKey,
-            username: comment.to_string(),
-            ssh_public_key: kp.public_key_openssh,
-            ssh_fingerprint: kp.fingerprint_sha256,
-            notes: kp.private_key_pem,
-            is_ssh_loaded: true,
-            ..Default::default()
-        };
-
-        let Ok(mut rt) = self.inner.runtime.lock() else {
-            return ffi_str_err("Runtime mutex poisoned");
-        };
-
-        if item.vault_id.is_empty() {
-            item.vault_id = rt.vault_service.default_vault_id();
-        }
-        match rt.vault_service.upsert_item(item.clone()) {
-            Ok(saved_id) => {
-                rt.sync_ssh_keys();
-                drop(rt);
-                self.inner
-                    .emit_event(EVENT_ITEMS_CHANGED, "{\"action\":\"ssh_generate\"}");
-                ffi_str_ok(saved_id)
-            }
-            Err(e) => ffi_str_err(e.message()),
-        }
+        ffi_str_ok(rt.ssh_agent.status_json())
     }
 
     // Bridge
@@ -926,75 +900,37 @@ impl FfiContext {
         ffi_bool_ok(true)
     }
 
+    /// Tải favicon của `domain`. Chặn cho tới khi tải xong: nơi gọi có khóa bao quanh
+    /// `FfiContext` phải dùng [`FfiContext::favicon_request`] rồi tải sau khi nhả khóa.
     pub fn fetch_favicon(&self, domain: &str) -> ffi::FfiFaviconResult {
-        let (enabled, base_path) = {
-            let Ok(rt) = self.inner.runtime.lock() else {
-                return ffi_fav_err("Runtime mutex poisoned");
-            };
-            (
-                rt.vault_service.favicon_fetch_enabled(),
-                rt.vault_service.storage().base_path.clone(),
-            )
-        };
-
-        if !enabled {
-            return ffi_fav_err("Favicon fetching disabled");
-        }
-
-        let Some(host) = crate::browser_requests::normalize_favicon_domain(domain) else {
-            return ffi_fav_err("Invalid domain");
-        };
-
-        const MAX_FAVICON_BYTES: usize = 256 * 1024;
-        let cache_dir = std::path::Path::new(&base_path).join("favicons");
-        let cache_path = cache_dir.join(format!("{host}.bin"));
-
-        if let Ok(cached) = std::fs::read(&cache_path) {
-            if cached.len() <= MAX_FAVICON_BYTES
-                && crate::browser_requests::is_supported_image_bytes(&cached)
-            {
-                return ffi::FfiFaviconResult {
+        match self.favicon_request(domain) {
+            Ok(request) => match request.fetch() {
+                Some(data) => ffi::FfiFaviconResult {
                     success: true,
-                    data: cached,
+                    data,
                     error_message: String::new(),
-                };
-            }
+                },
+                None => ffi_fav_err("Favicon not found"),
+            },
+            Err(message) => ffi_fav_err(message),
         }
+    }
 
-        let agent: ureq::Agent = ureq::Agent::config_builder()
-            .timeout_global(Some(std::time::Duration::from_secs(5)))
-            .max_redirects(3)
-            .build()
-            .into();
-
-        for path in ["favicon.ico", "favicon.png", "apple-touch-icon.png"] {
-            let url = format!("https://{host}/{path}");
-            if let Ok(mut resp) = agent.get(&url).call() {
-                if resp.status().is_success() {
-                    let mut buf = Vec::new();
-                    use std::io::Read;
-                    if resp
-                        .body_mut()
-                        .as_reader()
-                        .take(MAX_FAVICON_BYTES as u64 + 1)
-                        .read_to_end(&mut buf)
-                        .is_ok()
-                        && buf.len() <= MAX_FAVICON_BYTES
-                        && crate::browser_requests::is_supported_image_bytes(&buf)
-                    {
-                        let _ = std::fs::create_dir_all(&cache_dir);
-                        let _ = std::fs::write(&cache_path, &buf);
-                        return ffi::FfiFaviconResult {
-                            success: true,
-                            data: buf,
-                            error_message: String::new(),
-                        };
-                    }
-                }
-            }
+    /// Kiểm tra cài đặt và tên miền, chưa đọc đĩa hay truy cập mạng.
+    pub fn favicon_request(&self, domain: &str) -> Result<crate::FaviconRequest, &'static str> {
+        let Ok(rt) = self.inner.runtime.lock() else {
+            return Err("Runtime mutex poisoned");
+        };
+        if !rt.vault_service.favicon_fetch_enabled() {
+            return Err("Favicon fetching disabled");
         }
-
-        ffi_fav_err("Favicon not found")
+        let host =
+            crate::browser_requests::normalize_favicon_domain(domain).ok_or("Invalid domain")?;
+        let base_path = &rt.vault_service.storage().base_path;
+        Ok(crate::FaviconRequest::new(
+            host,
+            std::path::Path::new(base_path).join("favicons"),
+        ))
     }
 
     pub fn prompt_respond(&mut self, request_id: &str, approved: bool) -> ffi::FfiBoolResult {

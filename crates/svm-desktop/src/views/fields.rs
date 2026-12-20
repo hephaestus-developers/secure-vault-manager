@@ -1,7 +1,9 @@
 //! Declarative description of the fields each item category shows, shared by
 //! the read-only inspector and the editor.
 
-use svm_domain::{Category, VaultItem, GROUP_ADDITIONAL, GROUP_INTERNET};
+use svm_domain::{
+    database_type_id, database_type_name, Category, VaultItem, GROUP_ADDITIONAL, GROUP_INTERNET,
+};
 
 /// Item types the user can pick. Passkeys are part of logins, not a type.
 pub const ALL_CATEGORIES: [Category; 8] = Category::CREATABLE;
@@ -51,6 +53,7 @@ pub enum Field {
     DbName,
     WifiSsid,
     WifiSecurity,
+    SshPrivateKey,
     SshPublicKey,
     SshFingerprint,
 }
@@ -164,6 +167,11 @@ pub fn section_title(category: Category) -> &'static str {
     }
 }
 
+/// Whether items of `category` keep several websites, each with its autofill rule.
+pub fn has_website_rules(category: Category) -> bool {
+    matches!(category, Category::Login | Category::Database)
+}
+
 const CONTACT: &str = "Contact Information";
 const ADDITIONAL: &str = "Additional Details";
 const WORK: &str = "Work";
@@ -249,21 +257,27 @@ pub fn fields(category: Category) -> Vec<FieldSpec> {
         ],
         Category::SecureNote => vec![],
         Category::SshKey => vec![
+            secret(
+                SshPrivateKey,
+                "Private Key",
+                "-----BEGIN OPENSSH PRIVATE KEY-----",
+            ),
+            secret(Password, "Key Passphrase", "Optional passphrase"),
+            mono(SshPublicKey, "Public Key", "ssh-ed25519 AAAAC3..."),
             mono(
                 SshFingerprint,
                 "Key Fingerprint (SHA256)",
                 "SHA256:abc123...",
             ),
-            secret(Password, "Key Passphrase", "Optional passphrase"),
-            mono(SshPublicKey, "Public Key", "ssh-ed25519 AAAAC3..."),
         ],
         Category::Database => vec![
-            spec(DbType, "DATABASE ENGINE", "postgresql"),
+            spec(DbType, "Database Type", "PostgreSQL, MySQL, Oracle..."),
             mono(DbHost, "Database Host", "localhost"),
             mono(DbPort, "Database Port", "5432"),
             mono(DbName, "Database Name", "app"),
-            spec(Username, "Username / Email", "user@example.com"),
+            spec(Username, "Username", "Database user"),
             secret(Password, "Password", "Account password"),
+            spec(Website, "Management URL", "https://console.example.com").within(ADDITIONAL),
         ],
         Category::Server => vec![
             mono(
@@ -326,7 +340,7 @@ pub fn get(item: &VaultItem, field: Field) -> String {
         PhoneBusiness => item.identity_details.phone_business.clone(),
         Email => item.identity_details.email.clone(),
         InternetUsername => item.identity_details.internet_username.clone(),
-        DbType => item.db_type.clone(),
+        DbType => database_type_name(&item.db_type),
         DbHost => item.db_host.clone(),
         DbPort => {
             if item.db_port > 0 {
@@ -338,6 +352,7 @@ pub fn get(item: &VaultItem, field: Field) -> String {
         DbName => item.db_name.clone(),
         WifiSsid => item.wifi_ssid.clone(),
         WifiSecurity => item.wifi_security.clone(),
+        SshPrivateKey => item.ssh_private_key.clone(),
         SshPublicKey => item.ssh_public_key.clone(),
         SshFingerprint => item.ssh_fingerprint.clone(),
     }
@@ -387,12 +402,13 @@ pub fn set(item: &mut VaultItem, field: Field, value: String) {
         PhoneBusiness => item.identity_details.phone_business = value,
         Email => item.identity_details.email = value,
         InternetUsername => item.identity_details.internet_username = value,
-        DbType => item.db_type = value,
+        DbType => item.db_type = database_type_id(&value),
         DbHost => item.db_host = value,
         DbPort => item.db_port = value.trim().parse().unwrap_or(0),
         DbName => item.db_name = value,
         WifiSsid => item.wifi_ssid = value,
         WifiSecurity => item.wifi_security = value,
+        SshPrivateKey => item.ssh_private_key = value,
         SshPublicKey => item.ssh_public_key = value,
         SshFingerprint => item.ssh_fingerprint = value,
     }
@@ -433,9 +449,11 @@ pub fn subtitle(item: &VaultItem) -> String {
         Category::SshKey => item.ssh_fingerprint.clone(),
         Category::Database => {
             if item.db_host.is_empty() {
-                item.db_type.clone()
+                database_type_name(&item.db_type)
+            } else if item.db_type.is_empty() {
+                item.db_host.clone()
             } else {
-                format!("{}@{}", item.db_type, item.db_host)
+                format!("{} · {}", database_type_name(&item.db_type), item.db_host)
             }
         }
         _ => {
@@ -512,6 +530,8 @@ mod tests {
             for spec in fields(Category::Card)
                 .into_iter()
                 .chain(fields(Category::Identity))
+                .chain(fields(Category::SshKey))
+                .chain(fields(Category::Database))
             {
                 for key in [Some(spec.label), Some(spec.placeholder), spec.group]
                     .into_iter()
@@ -561,6 +581,24 @@ mod tests {
         assert_eq!(subtitle(&item), "An Nguyen");
         item.username = "Nguyễn Văn An".into();
         assert_eq!(subtitle(&item), "Nguyễn Văn An");
+    }
+
+    #[test]
+    fn database_types_show_their_name_and_keep_unknown_ones() {
+        let mut item = VaultItem {
+            category: Category::Database,
+            db_type: "postgresql".into(),
+            ..Default::default()
+        };
+        assert_eq!(subtitle(&item), "PostgreSQL");
+        item.db_host = "db.lan".into();
+        assert_eq!(subtitle(&item), "PostgreSQL · db.lan");
+        set(&mut item, Field::DbType, "SQL Server".into());
+        assert_eq!(item.db_type, "sqlserver");
+        set(&mut item, Field::DbType, "Firebird".into());
+        assert_eq!(get(&item, Field::DbType), "Firebird");
+        item.db_type.clear();
+        assert_eq!(subtitle(&item), "db.lan");
     }
 
     #[test]

@@ -31,6 +31,7 @@ pub fn zeroize_vault_item(item: &mut VaultItem) {
         zeroize_string(&mut passkey.user_display_name);
     }
     item.passkeys.clear();
+    zeroize_string(&mut item.ssh_private_key);
     zeroize_string(&mut item.ssh_public_key);
     zeroize_string(&mut item.ssh_fingerprint);
     zeroize_string(&mut item.card_number);
@@ -55,6 +56,7 @@ pub fn zeroize_vault_item(item: &mut VaultItem) {
         zeroize_string(&mut cf.value);
     }
     item.custom_fields.clear();
+    zeroize_string(&mut item.custom_icon);
 }
 
 /// Dịch vụ quản lý phiên mở khóa và nghiệp vụ kho dữ liệu.
