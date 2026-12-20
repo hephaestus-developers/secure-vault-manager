@@ -32,7 +32,7 @@ if (-not (Test-Path $DistDir)) {
 }
 
 $AppName = "secure-vault-manager"
-$Version = "2026.12.0"
+$Version = "2026.12.1"
 
 $CargoToml = Join-Path $ProjectRoot "Cargo.toml"
 if (Test-Path $CargoToml) {

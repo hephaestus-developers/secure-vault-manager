@@ -7,6 +7,8 @@ Versions use calendar numbering: `YEAR.MONTH.PATCH`.
 
 ## [Unreleased]
 
+## [2026.12.1] - 2026-12-20
+
 ### Before you upgrade
 
 - **Back up your vault.** The first unlock upgrades it to a new format (v5, Argon2id).

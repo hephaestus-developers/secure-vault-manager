@@ -1,15 +1,15 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!--
   WiX Toolset v4/v5 source for the Secure Vault Manager MSI.
-  Build: wix build -arch x64 svm.wxs -d SourceDir=<bundle dir> -d ProductVersion=26.12.0 -o out.msi
-  ProductVersion phải theo dạng MSI (major <= 255): 2026.12.0 -> 26.12.0.
+  Build: wix build -arch x64 svm.wxs -d SourceDir=<bundle dir> -d ProductVersion=26.12.1 -o out.msi
+  ProductVersion phải theo dạng MSI (major <= 255): 2026.12.1 -> 26.12.1.
 -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
   <?ifndef SourceDir?>
-    <?define SourceDir = "..\..\dist\secure-vault-manager-2026.12.0-windows-x64"?>
+    <?define SourceDir = "..\..\dist\secure-vault-manager-2026.12.1-windows-x64"?>
   <?endif?>
   <?ifndef ProductVersion?>
-    <?define ProductVersion = "26.12.0"?>
+    <?define ProductVersion = "26.12.1"?>
   <?endif?>
 
   <Package Name="Secure Vault Manager"

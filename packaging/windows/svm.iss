@@ -1,7 +1,7 @@
 ; Inno Setup Script for Secure Vault Manager
 #define MyAppName "Secure Vault Manager"
 #ifndef MyAppVersion
-  #define MyAppVersion "2026.12.0"
+  #define MyAppVersion "2026.12.1"
 #endif
 #define MyAppPublisher "Hephaestus Developers"
 #define MyAppURL "https://github.com/hephaestus-developers/secure-vault-manager"
