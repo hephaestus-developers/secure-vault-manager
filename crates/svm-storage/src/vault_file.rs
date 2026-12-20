@@ -852,6 +852,9 @@ impl VaultStorage {
         def.insert("browser_bridge_enabled", JsonValue::Bool(true));
         def.insert("ssh_agent_enabled", JsonValue::Bool(false));
         def.insert("ssh_prompt_approval", JsonValue::Bool(true));
+        def.insert("cli_access_enabled", JsonValue::Bool(false));
+        def.insert("approval_minutes", JsonValue::Number(10.0));
+        def.insert("mcp_enabled", JsonValue::Bool(false));
         def.insert("auto_empty_trash", JsonValue::Bool(true));
         def.insert("favicon_fetch_enabled", JsonValue::Bool(false));
 

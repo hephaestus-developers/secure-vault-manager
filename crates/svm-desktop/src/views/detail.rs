@@ -21,9 +21,10 @@ use gpui_kit::{
     SharedString, Subscription, Task, Window,
 };
 use svm_domain::{
-    detect_card_type, field_suggestions, parse_field_list, AutofillMode, Category, CustomField,
-    DatabaseEngine, FieldKind, ListEntry, VaultItem, Website, BANK_ACCOUNT_TYPES, CARD_TYPES,
-    DATABASE_ENGINES, GROUP_ADDITIONAL, WALLET_NETWORKS, WALLET_TYPES, WIFI_SECURITY_TYPES,
+    detect_card_type, env_field_kind, field_suggestions, item_field, parse_dotenv,
+    parse_field_list, AutofillMode, Category, CustomField, DatabaseEngine, FieldKind, ListEntry,
+    SecretRef, SshAgentMode, VaultItem, Website, BANK_ACCOUNT_TYPES, CARD_TYPES, DATABASE_ENGINES,
+    GROUP_ADDITIONAL, WALLET_NETWORKS, WALLET_TYPES, WIFI_SECURITY_TYPES,
 };
 use svm_ssh_agent::{
     generate_ssh_keypair, inspect_private_key, GeneratedSshKey, SshKeyAlgorithm, SshKeyError,
@@ -58,6 +59,16 @@ struct CustomFieldEditor {
     kind: FieldKind,
     label: Entity<InputState>,
     value: CustomValue,
+    /// A value with line breaks, which the input shows on one line.
+    multiline: Option<String>,
+}
+
+/// The text as entered: the original `multiline` one if it was not changed.
+fn untouched(multiline: Option<&String>, value: String) -> String {
+    match multiline {
+        Some(original) if single_line(original) == value => original.clone(),
+        _ => value,
+    }
 }
 
 /// The value control of a custom field, matching its kind.
@@ -212,6 +223,14 @@ fn selected_values(entries: &[(ListEntry, bool)]) -> (Vec<String>, Vec<(String, 
     (values, labelled)
 }
 
+/// Title of the card holding the fields the user named.
+fn custom_title(category: Category) -> &'static str {
+    match category {
+        Category::Environment => "Variables",
+        _ => "Custom Fields",
+    }
+}
+
 fn new_custom_field_id() -> String {
     let mut raw = [0u8; 8];
     svm_crypto::random_bytes(&mut raw);
@@ -288,6 +307,10 @@ struct Editor {
     open_groups: HashSet<&'static str>,
     /// The SSH key pair being generated.
     generating_ssh: Option<Task<()>>,
+    /// How the SSH agent treats the key.
+    ssh_agent_mode: SshAgentMode,
+    /// Whether AI assistants may run commands with the environment.
+    ai_access: bool,
     /// The database engine last recognised in the type input.
     engine: Option<&'static DatabaseEngine>,
     _engine_watch: Option<Subscription>,
@@ -1116,9 +1139,12 @@ impl ItemDetail {
                 label: text_input(f.label.clone(), "Label", false, window, cx),
                 value: if f.is_list {
                     CustomValue::list(f.kind, f.values(), window, cx)
+                } else if f.value.contains('\n') {
+                    CustomValue::new(f.kind, &single_line(&f.value), window, cx)
                 } else {
                     CustomValue::new(f.kind, &f.value, window, cx)
                 },
+                multiline: (!f.is_list && f.value.contains('\n')).then(|| f.value.clone()),
             })
             .collect();
         Editor {
@@ -1141,6 +1167,8 @@ impl ItemDetail {
             list_import: None,
             open_groups,
             generating_ssh: None,
+            ssh_agent_mode: item.ssh_agent_mode,
+            ai_access: item.ai_access,
             engine: DatabaseEngine::find(&item.db_type),
             _engine_watch: None,
             custom_icon: item.custom_icon.clone(),
@@ -1290,6 +1318,8 @@ impl ItemDetail {
             item.website_autofill = AutofillMode::Anywhere;
             item.additional_websites.clear();
         }
+        item.ssh_agent_mode = editor.ssh_agent_mode;
+        item.ai_access = editor.ai_access;
         item.custom_icon = editor.custom_icon.clone();
         item.notes = editor.notes.read(cx).value().to_string();
         item.custom_fields = editor
@@ -1298,7 +1328,7 @@ impl ItemDetail {
             .map(|f| CustomField {
                 id: f.id.clone(),
                 label: f.label.read(cx).value().trim().to_string(),
-                value: f.value.value(cx),
+                value: untouched(f.multiline.as_ref(), f.value.value(cx)),
                 kind: f.kind,
                 is_list: matches!(f.value, CustomValue::List(_)),
                 group: f.group.clone(),
@@ -1390,8 +1420,233 @@ impl ItemDetail {
             kind,
             label,
             value,
+            multiline: None,
         });
         cx.notify();
+    }
+
+    /// Adds the variables of a `.env` file, replacing those with the same name.
+    fn add_dotenv(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let vars = match parse_dotenv(text) {
+            Ok(vars) if !vars.is_empty() => vars,
+            Ok(_) => {
+                window.push_notification(tr("There are no variables in it."), cx);
+                return;
+            }
+            Err(err) => {
+                window.push_notification(tr_args("Not a valid .env file: %1", &[&err]), cx);
+                return;
+            }
+        };
+        let Some(editor) = &mut self.editor else {
+            return;
+        };
+        for var in vars {
+            let same = |f: &CustomFieldEditor| f.label.read(cx).value().trim() == var.name;
+            let existing = editor.custom.iter().position(same);
+            let kind = match existing {
+                Some(ix) => editor.custom[ix].kind,
+                None => env_field_kind(&var.name, &var.value),
+            };
+            let value = CustomValue::new(kind, &single_line(&var.value), window, cx);
+            // Leading and trailing spaces count in a variable.
+            let exact = single_line(&var.value) != var.value;
+            let multiline = exact.then(|| var.value.clone());
+            if let Some(ix) = existing {
+                editor.custom[ix].value = value;
+                editor.custom[ix].multiline = multiline;
+                continue;
+            }
+            editor.custom.push(CustomFieldEditor {
+                id: new_custom_field_id(),
+                group: String::new(),
+                kind,
+                label: cx.new(|cx| {
+                    InputState::new(window, cx)
+                        .placeholder(tr("Name"))
+                        .default_value(var.name.clone())
+                }),
+                value,
+                multiline,
+            });
+        }
+        cx.notify();
+    }
+
+    fn paste_dotenv(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let clipboard = cx.read_from_clipboard().and_then(|item| item.text());
+        self.add_dotenv(&clipboard.unwrap_or_default(), window, cx);
+    }
+
+    fn import_dotenv(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let paths = cx.prompt_for_paths(gpui_kit::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some(tr("Import .env File")),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = paths.await else {
+                return;
+            };
+            let Some(path) = paths.into_iter().next() else {
+                return;
+            };
+            let text = cx
+                .background_spawn(async move { std::fs::read_to_string(path) })
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| match text {
+                Ok(text) => this.add_dotenv(&text, window, cx),
+                Err(err) => window.push_notification(
+                    tr_args("Not a valid .env file: %1", &[&err.to_string()]),
+                    cx,
+                ),
+            });
+        })
+        .detach();
+    }
+
+    /// The `svm://` reference to a field of the shown item: by name where the names are
+    /// unique, otherwise by ID. `None` when command line access is off.
+    fn reference(&self, field: &str, cx: &App) -> Option<String> {
+        let state = self.state.read(cx);
+        if !state.setting_bool("cli_access_enabled", false) {
+            return None;
+        }
+        let item = self.item.as_ref()?;
+        let vault = state.vaults.iter().find(|v| v.id == item.vault_id)?;
+        let same = |a: &str, b: &str| a.trim().to_lowercase() == b.trim().to_lowercase();
+        let vaults = state.vaults.iter().filter(|v| same(&v.name, &vault.name));
+        let titles = state.items.iter().filter(|it| {
+            !it.trashed && it.vault_id == item.vault_id && same(&it.title, &item.title)
+        });
+        let pick = |count: usize, name: &str, id: &str| {
+            if count == 1 && !name.trim().is_empty() {
+                name.trim().to_string()
+            } else {
+                id.to_string()
+            }
+        };
+        let reference = SecretRef {
+            vault: pick(vaults.count(), &vault.name, &vault.id),
+            item: pick(titles.count(), &item.title, &item.id),
+            field: field.to_string(),
+            totp: field == "totp",
+        };
+        Some(reference.to_string())
+    }
+
+    /// The button that copies the reference to `field`.
+    fn reference_button(
+        &self,
+        row: &str,
+        field: Option<&str>,
+        cx: &mut Context<Self>,
+    ) -> Option<Button> {
+        let reference = self.reference(field?, cx)?;
+        let id = SharedString::from(format!("ref-{row}"));
+        let copied = self.copied.as_ref().is_some_and(|(b, _)| *b == id);
+        let button = if copied {
+            widgets::copy_button(id.clone(), "", true, cx)
+        } else {
+            widgets::icon_button(id.clone(), "link", tr("Copy Secret Reference"))
+        };
+        Some(button.on_click(
+            cx.listener(move |this, _, _, cx| this.copy(id.clone(), reference.clone(), false, cx)),
+        ))
+    }
+
+    /// How to use the shown environment from a terminal, and by whom it may be used.
+    fn render_environment_use(&self, item: &VaultItem, cx: &mut Context<Self>) -> AnyElement {
+        let p = *Palette::get(cx);
+        let name = item.title.replace('\'', r"'\''");
+        let command = format!("svm-cli run --env '{name}' -- ");
+        let cli = self
+            .state
+            .read(cx)
+            .setting_bool("cli_access_enabled", false);
+        let access = if item.ai_access {
+            tr("AI assistants can run commands with this environment. You approve each one.")
+        } else {
+            tr("AI assistants cannot use this environment.")
+        };
+        Self::card(tr("Use in Terminal"), cx)
+            .child(widgets::value_row(
+                widgets::field_label(tr("Run a command with these variables"), cx),
+                self.copy_button("copy-run", tr("Copy"), command.clone(), false, cx),
+                div()
+                    .text_sm()
+                    .font_family(widgets::mono_font(cx))
+                    .child(format!("{command}…")),
+            ))
+            .when(!cli, |el| {
+                el.child(widgets::banner(
+                    Tone::Info,
+                    tr("Turn on command line access in Settings → Developer to run it without typing your master password."),
+                    cx,
+                ))
+            })
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(p.muted_foreground)
+                    .child(access),
+            )
+            .into_any_element()
+    }
+
+    /// Who may use the edited item besides the user.
+    fn render_access_editor(&self, editor: &Editor, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let row = match editor.category {
+            Category::SshKey => {
+                let detail = cx.entity().downgrade();
+                let options = [
+                    (SshAgentMode::Standard, tr("Use the Setting")),
+                    (SshAgentMode::AlwaysAsk, tr("Always Ask")),
+                    (SshAgentMode::Off, tr("Do Not Offer")),
+                ]
+                .into_iter()
+                .map(|(mode, label)| {
+                    let detail = detail.clone();
+                    widgets::ChoiceOption::new(
+                        label,
+                        mode == editor.ssh_agent_mode,
+                        move |_, cx| {
+                            let _ = detail.update(cx, |this, cx| {
+                                if let Some(editor) = &mut this.editor {
+                                    editor.ssh_agent_mode = mode;
+                                }
+                                cx.notify();
+                            });
+                        },
+                    )
+                })
+                .collect();
+                widgets::setting_row(
+                    tr("SSH Agent"),
+                    tr("Whether this key is offered to SSH and Git, and whether each use needs your approval."),
+                    widgets::choice("ssh-agent-mode", options),
+                    cx,
+                )
+                .into_any_element()
+            }
+            Category::Environment => widgets::setting_row(
+                tr("Allow AI Assistants"),
+                tr("An assistant can ask to run a command with these variables. You approve each command, but a command can do anything with the secrets it gets."),
+                Switch::new("ai-access")
+                    .checked(editor.ai_access)
+                    .on_click(cx.listener(|this, on: &bool, _, cx| {
+                        if let Some(editor) = &mut this.editor {
+                            editor.ai_access = *on;
+                        }
+                        cx.notify();
+                    })),
+                cx,
+            )
+            .into_any_element(),
+            _ => return None,
+        };
+        Some(Self::card(tr("Access"), cx).child(row).into_any_element())
     }
 
     fn add_website(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1490,6 +1745,14 @@ impl ItemDetail {
         cx: &mut Context<Self>,
     ) -> bool {
         if text.trim().lines().count() < 2 {
+            return false;
+        }
+        // A variable holds one value.
+        if self
+            .editor
+            .as_ref()
+            .is_some_and(|e| e.category == Category::Environment)
+        {
             return false;
         }
         let entries = parse_field_list(text);
@@ -1620,6 +1883,7 @@ impl ItemDetail {
             .into_iter()
             .map(|(id, label, value)| CustomFieldEditor {
                 id,
+                multiline: None,
                 group: group.clone(),
                 kind,
                 label: cx.new(|cx| {
@@ -1903,13 +2167,14 @@ impl ItemDetail {
             })
             .when(field != Field::WifiHidden, |el| {
                 let sensitive = spec.concealed;
-                el.child(self.copy_button(
-                    format!("copy-{row_id}"),
-                    tr("Copy"),
-                    value.clone(),
-                    sensitive,
-                    cx,
-                ))
+                el.children(self.reference_button(&row_id, fields::reference_name(field), cx))
+                    .child(self.copy_button(
+                        format!("copy-{row_id}"),
+                        tr("Copy"),
+                        value.clone(),
+                        sensitive,
+                        cx,
+                    ))
             });
         let label = h_flex()
             .gap(metrics::SPACE_SM)
@@ -2020,6 +2285,7 @@ impl ItemDetail {
                                     .text_color(bar_color)
                                     .child(format!("{remaining}s")),
                             )
+                            .children(self.reference_button("totp", Some("totp"), cx))
                             .child(self.copy_button(
                                 "copy-totp",
                                 tr("Copy 2FA Code"),
@@ -2242,6 +2508,12 @@ impl ItemDetail {
             })
             .collect();
 
+        let ssh_mode = match item.ssh_agent_mode {
+            _ if item.category != Category::SshKey => None,
+            SshAgentMode::Standard => None,
+            SshAgentMode::AlwaysAsk => Some(tr("Every use of this key needs your approval.")),
+            SshAgentMode::Off => Some(tr("This key is not offered to SSH and Git.")),
+        };
         let is_note = item.category == Category::SecureNote;
         let notes_title = if is_note {
             tr("Secure Note Content")
@@ -2269,9 +2541,16 @@ impl ItemDetail {
             })
             .when(!custom_rows.is_empty(), |el| {
                 el.child(
-                    Self::card(tr("Custom Fields"), cx)
+                    Self::card(tr(custom_title(item.category)), cx)
                         .children(interleave_dividers(custom_rows, p.border)),
                 )
+            })
+            .when(
+                item.category == Category::Environment && !item.trashed,
+                |el| el.child(self.render_environment_use(item, cx)),
+            )
+            .when_some(ssh_mode, |el, mode| {
+                el.child(Self::card(tr("SSH Agent"), cx).child(div().text_sm().child(mode)))
             })
             .when(show_notes, |el| {
                 el.child(
@@ -2596,6 +2875,14 @@ impl ItemDetail {
             _ => f.value.clone().into(),
         };
         let (id, value) = (f.id.clone(), f.value.clone());
+        // The label may also name a standard field or another custom one.
+        let by_label = self
+            .item
+            .as_ref()
+            .is_some_and(|it| item_field(it, &f.label).as_ref() == Ok(&f.value));
+        let field = if by_label { &f.label } else { &f.id };
+        let field = (!f.value.is_empty()).then_some(field.as_str());
+        let reference = self.reference_button(&format!("cf-{id}"), field, cx);
         let actions = h_flex()
             .flex_none()
             .gap_2()
@@ -2616,6 +2903,7 @@ impl ItemDetail {
                     })),
                 )
             })
+            .children(reference)
             .child(self.copy_button(
                 format!("copy-cf-{id}"),
                 if f.is_list {
@@ -3358,6 +3646,8 @@ impl ItemDetail {
             })
             .collect();
 
+        let access = self.render_access_editor(editor, cx);
+        let environment = editor.category == Category::Environment;
         let list_import = editor
             .list_import
             .as_ref()
@@ -3370,20 +3660,63 @@ impl ItemDetail {
                 el.child(widgets::banner(Tone::Danger, err, cx))
             })
             .children(field_cards)
+            .children(access)
             .child(
-                Self::card(tr("Custom Fields"), cx)
+                Self::card(tr(custom_title(editor.category)), cx)
                     .when(custom_inputs.is_empty(), |el| {
                         el.child(
                             div()
                                 .text_xs()
                                 .italic()
                                 .text_color(p.muted_foreground)
-                                .child(tr("No custom fields yet.")),
+                                .child(if environment {
+                                    tr("No variables yet. A value can be a reference such as svm://Personal/GitHub/password.")
+                                } else {
+                                    tr("No custom fields yet.")
+                                }),
                         )
                     })
                     .children(custom_inputs)
                     .children(list_import)
-                    .child(
+                    .child(if environment {
+                        h_flex()
+                            .flex_wrap()
+                            .gap_2()
+                            .child(
+                                widgets::toolbar_icon_button("add-variable", "plus", tr("Variable"))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.add_custom_field(FieldKind::Text, window, cx)
+                                    })),
+                            )
+                            .child(
+                                widgets::toolbar_icon_button(
+                                    "add-secret-variable",
+                                    "plus",
+                                    tr("Secret Variable"),
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, window, cx| {
+                                        this.add_custom_field(FieldKind::Concealed, window, cx)
+                                    },
+                                )),
+                            )
+                            .child(
+                                widgets::toolbar_icon_button("paste-env", "copy", tr("Paste .env"))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.paste_dotenv(window, cx)
+                                    })),
+                            )
+                            .child(
+                                widgets::toolbar_icon_button(
+                                    "import-env",
+                                    "folder_open",
+                                    tr("Import .env File"),
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, window, cx| this.import_dotenv(window, cx),
+                                )),
+                            )
+                    } else {
                         h_flex()
                             .flex_wrap()
                             .gap_2()
@@ -3447,8 +3780,8 @@ impl ItemDetail {
                                 .on_click(
                                     cx.listener(|this, _, window, cx| this.paste_list(window, cx)),
                                 ),
-                            ),
-                    ),
+                            )
+                    }),
             )
             .child(
                 Self::card(
@@ -3766,6 +4099,51 @@ mod tests {
                 assert!(item.title.contains("Ed25519"));
                 assert!(this.ssh_problem.is_none());
             });
+        });
+    }
+
+    #[gpui_kit::test]
+    fn environments_take_dotenv_files_and_keep_exact_values(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::test::TestWindowExt as _;
+
+        with_detail(cx, |detail, window, cx| {
+            let key = "-----BEGIN-----\nab cd\n-----END-----";
+            detail.update(cx, |this, cx| {
+                this.create(Category::Environment, window, cx);
+                this.add_dotenv("PORT=80\nTOKEN=a", window, cx);
+                let text = format!("export TOKEN=b\nKEY=\"{key}\"\nPAD=' x '");
+                this.add_dotenv(&text, window, cx);
+                this.add_dotenv("not a file", window, cx);
+                this.editor.as_mut().expect("editor").ai_access = true;
+            });
+            window.render_frame(cx);
+            detail.update(cx, |this, cx| this.save(window, cx));
+            window.render_frame(cx);
+            let item = detail.read(cx).item.clone().expect("saved");
+            assert!(item.ai_access);
+            let shown = |item: &VaultItem| -> Vec<(String, String, FieldKind)> {
+                let fields = item.custom_fields.iter();
+                fields
+                    .map(|f| (f.label.clone(), f.value.clone(), f.kind))
+                    .collect()
+            };
+            let expected = [
+                ("PORT", "80", FieldKind::Text),
+                ("TOKEN", "b", FieldKind::Concealed),
+                ("KEY", key, FieldKind::Concealed),
+                ("PAD", " x ", FieldKind::Concealed),
+            ]
+            .map(|(name, value, kind)| (name.to_string(), value.to_string(), kind));
+            assert_eq!(shown(&item), expected);
+            // Editing something else keeps the line breaks.
+            detail.update(cx, |this, cx| {
+                this.edit(window, cx);
+                this.save(window, cx);
+            });
+            assert_eq!(
+                shown(detail.read(cx).item.as_ref().expect("saved")),
+                expected
+            );
         });
     }
 

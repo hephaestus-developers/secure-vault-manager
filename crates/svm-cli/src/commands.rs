@@ -1,7 +1,5 @@
 //! Bộ thực thi các lệnh nghiệp vụ của `svm-cli` (`execute_cli`).
 
-use std::env;
-
 use svm_crypto::{
     evaluate_password_strength, generate_password, generate_recovery_key, HybridPublicKey,
 };
@@ -13,7 +11,6 @@ use svm_domain::{
 use svm_ssh_agent::{
     complete_ssh_item, generate_ssh_keypair, inspect_private_key, SshKeyAlgorithm,
 };
-use svm_storage::VaultStorage;
 use svm_totp::{generate_totp, parse_otpauth_uri};
 use svm_transfer::{
     export_items_sealed_to_file, export_items_to_file, is_sealed_backup,
@@ -22,54 +19,22 @@ use svm_transfer::{
 use svm_vault::{zeroize_vault_item, VaultService};
 
 use crate::args::{
-    command_index, extract_positionals, find_flag_value, find_flag_values, has_flag,
-    parse_format_str, print_help, BANK_FLAGS, CARD_FLAGS, DATABASE_FLAGS, IDENTITY_FLAGS,
-    SERVER_FLAGS, WALLET_FLAGS, WIFI_FLAGS,
+    command_index, describe_command, extract_positionals, find_flag_value, find_flag_values,
+    has_flag, parse_format_str, print_help, split_command, BANK_FLAGS, CARD_FLAGS, DATABASE_FLAGS,
+    IDENTITY_FLAGS, SERVER_FLAGS, WALLET_FLAGS, WIFI_FLAGS,
 };
 
-/// Arguments in which `--password` means the master password: all of them,
-/// except that after `item add`/`item edit` it is the item's own password
-/// (so only the part before the command word counts there).
-fn master_scope(args: &[String]) -> &[String] {
-    let positionals = extract_positionals(args);
-    let item_write = positionals.first().map(String::as_str) == Some("item")
-        && matches!(positionals.get(1).map(String::as_str), Some("add" | "edit"));
-    match command_index(args) {
-        Some(cmd) if item_write => &args[..cmd],
-        _ => args,
-    }
-}
+use crate::backend::{ask_hidden, given_password, open_local, storage, AppClient, Backend};
+use crate::{completions, environments, mcp, secrets, ssh_tools};
 
 /// Arguments that belong to the command (after the command word).
 fn command_scope(args: &[String]) -> &[String] {
     command_index(args).map_or(args, |cmd| &args[cmd..])
 }
 
-fn open_vault_service(args: &[String]) -> Result<VaultService, String> {
-    let data_dir = find_flag_value(args, "--data-dir")
-        .or_else(|| env::var("SVM_DATA_DIR").ok())
-        .unwrap_or_default();
-    let password = find_flag_value(args, "--master-password")
-        .or_else(|| find_flag_value(master_scope(args), "--password"))
-        .or_else(|| env::var("SVM_MASTER_PASSWORD").ok())
-        .unwrap_or_default();
-
-    let mut svc = VaultService::with_storage(VaultStorage::new(data_dir));
-    if svc.is_configured() {
-        if !password.is_empty() {
-            svc.unlock_with_credentials("personal", &password)
-                .map_err(|e| e.message().to_string())?;
-        } else {
-            let _ = svc.unlock_biometric();
-        }
-    } else {
-        let _ = svc.unlock_biometric();
-    }
-    Ok(svc)
-}
-
 /// Thực thi lệnh CLI từ danh sách đối số và trả về chuỗi kết quả JSON.
 pub fn execute_cli(args: &[String]) -> Result<String, String> {
+    let (args, command) = split_command(args);
     let positionals = extract_positionals(args);
 
     if has_flag(args, "--version") || has_flag(args, "-v") {
@@ -88,35 +53,50 @@ pub fn execute_cli(args: &[String]) -> Result<String, String> {
             Ok(String::new())
         }
         "status" => {
-            let svc = open_vault_service(args)?;
+            let password = given_password(args)?;
+            let mut svc = VaultService::with_storage(storage(args)).allow_read_only();
+            let data_dir = svc.storage().base_path.clone();
+            let app = AppClient::connect(&data_dir, "cli", describe_command(args))?;
+            if let (Some(password), true) = (&password, svc.is_configured()) {
+                svc.unlock_with_credentials("personal", password)
+                    .map_err(|e| e.message().to_string())?;
+            } else if app.is_none() {
+                let _ = svc.unlock_biometric();
+            }
+            let unlocked = svc.is_unlocked() || app.as_ref().is_some_and(|app| app.unlocked);
             let mut obj = JsonValue::new_object();
             obj.insert("configured", JsonValue::Bool(svc.is_configured()));
-            obj.insert("unlocked", JsonValue::Bool(svc.is_unlocked()));
-            obj.insert(
-                "dataDir",
-                JsonValue::String(svc.storage().base_path.clone()),
-            );
-            obj.insert("itemCount", JsonValue::Number(svc.items().len() as f64));
+            obj.insert("unlocked", JsonValue::Bool(unlocked));
+            obj.insert("app", JsonValue::Bool(app.is_some()));
+            obj.insert("dataDir", JsonValue::String(data_dir));
+            // Known only when the vault was opened here.
+            if svc.is_unlocked() || app.is_none() {
+                obj.insert("itemCount", JsonValue::Number(svc.items().len() as f64));
+            }
             if let Some(v) = svc.storage().vault_format_version() {
                 obj.insert("vaultFormatVersion", JsonValue::Number(v as f64));
             }
             Ok(obj.to_json_string())
         }
         "init" => {
-            let password = find_flag_value(args, "--password")
-                .or_else(|| env::var("SVM_MASTER_PASSWORD").ok())
-                .filter(|p| !p.trim().is_empty())
-                .ok_or_else(|| {
-                    "Missing master password. Pass --password <PASS> or set SVM_MASTER_PASSWORD."
-                        .to_string()
-                })?;
+            let password = match given_password(args)? {
+                Some(password) => password,
+                None => {
+                    let typed = ask_hidden("New master password: ").ok_or(
+                        "Missing master password. Use --password-stdin or SVM_MASTER_PASSWORD.",
+                    )?;
+                    if ask_hidden("Type it again: ").as_ref() != Some(&typed) {
+                        return Err("The passwords do not match".to_string());
+                    }
+                    typed
+                }
+            };
+            if password.trim().is_empty() {
+                return Err("The master password cannot be empty".to_string());
+            }
             let vault_name =
                 find_flag_value(args, "--name").unwrap_or_else(|| "Personal Vault".to_string());
-            let data_dir = find_flag_value(args, "--data-dir")
-                .or_else(|| env::var("SVM_DATA_DIR").ok())
-                .unwrap_or_default();
-
-            let mut svc = VaultService::with_storage(VaultStorage::new(data_dir));
+            let mut svc = VaultService::with_storage(storage(args));
             let recovery_key = generate_recovery_key();
             let mut meta = JsonValue::new_object();
             meta.insert("initialSetup", JsonValue::Bool(true));
@@ -136,18 +116,16 @@ pub fn execute_cli(args: &[String]) -> Result<String, String> {
         }
         "vault" => {
             let sub = positionals.get(1).map(|s| s.as_str()).unwrap_or("list");
-            let mut svc = open_vault_service(args)?;
+            let mut vault = Backend::open(args)?;
             match sub {
-                "list" => Ok(svc.list_vaults_json()),
+                "list" => Ok(vault.list_vaults()?.to_json_string()),
                 "create" => {
                     let name = positionals
                         .get(2)
                         .cloned()
                         .or_else(|| find_flag_value(args, "--name"))
                         .ok_or_else(|| "Missing vault name".to_string())?;
-                    let id = svc
-                        .create_vault(&name, "")
-                        .map_err(|e| e.message().to_string())?;
+                    let id = vault.create_vault(&name)?;
                     let mut out = JsonValue::new_object();
                     out.insert("id", JsonValue::String(id));
                     out.insert("name", JsonValue::String(name));
@@ -157,16 +135,14 @@ pub fn execute_cli(args: &[String]) -> Result<String, String> {
                     let id = positionals
                         .get(2)
                         .ok_or_else(|| "Missing vault ID".to_string())?;
-                    svc.delete_vault(id, "")
-                        .map_err(|e| e.message().to_string())?;
+                    vault.act("delete_vault", id)?;
                     Ok(format!(r#"{{"deleted":true,"vaultId":"{id}"}}"#))
                 }
                 "default" => {
                     let id = positionals
                         .get(2)
                         .ok_or_else(|| "Missing vault ID".to_string())?;
-                    svc.set_default_vault(id)
-                        .map_err(|e| e.message().to_string())?;
+                    vault.act("set_default_vault", id)?;
                     Ok(format!(r#"{{"defaultVaultId":"{id}"}}"#))
                 }
                 other => Err(format!("Unknown vault subcommand: {other}")),
@@ -174,7 +150,7 @@ pub fn execute_cli(args: &[String]) -> Result<String, String> {
         }
         "item" => {
             let sub = positionals.get(1).map(|s| s.as_str()).unwrap_or("list");
-            let mut svc = open_vault_service(args)?;
+            let mut vault = Backend::open(args)?;
             match sub {
                 "list" => {
                     let mut filter = JsonValue::new_object();
@@ -197,22 +173,14 @@ pub fn execute_cli(args: &[String]) -> Result<String, String> {
                         "includeTrashed",
                         JsonValue::Bool(has_flag(args, "--trashed")),
                     );
-                    svc.list_items_json(Some(&filter.to_json_string()))
-                        .map_err(|e| e.message().to_string())
+                    Ok(vault.list_items(filter)?.to_json_string())
                 }
                 "get" => {
                     let id = positionals
                         .get(2)
                         .ok_or_else(|| "Missing item ID".to_string())?;
-                    if has_flag(args, "--reveal") {
-                        return svc.get_item_json(id).map_err(|e| e.message().to_string());
-                    }
-                    let mut item = find_item(&svc, id)?;
-                    mask_secrets(&mut item);
-                    // Passkey private keys never leave the vault, masked or not.
-                    let out = item.to_client_json().to_json_string();
-                    zeroize_vault_item(&mut item);
-                    Ok(out)
+                    let item = vault.item_json(id, has_flag(args, "--reveal"))?;
+                    Ok(item.to_json_string())
                 }
                 "add" => {
                     let title = find_flag_value(args, "--title")
@@ -229,10 +197,7 @@ pub fn execute_cli(args: &[String]) -> Result<String, String> {
                     let cat_str =
                         find_flag_value(args, "--category").unwrap_or_else(|| "login".to_string());
 
-                    let vault_id = match find_flag_value(args, "--vault") {
-                        Some(v) => resolve_vault_id(&svc, &v)?,
-                        None => svc.default_vault_id(),
-                    };
+                    let vault_id = vault.vault_id(find_flag_value(args, "--vault").as_deref())?;
 
                     let category = item_category(&cat_str)?;
                     let mut item = VaultItem {
@@ -253,14 +218,14 @@ pub fn execute_cli(args: &[String]) -> Result<String, String> {
                         ..Default::default()
                     };
                     set_detail_fields(&mut item, args)?;
-                    let id = svc.upsert_item(item).map_err(|e| e.message().to_string())?;
+                    let id = vault.save_item(item)?;
                     Ok(format!(r#"{{"saved":true,"id":"{id}"}}"#))
                 }
                 "edit" => {
                     let id = positionals
                         .get(2)
                         .ok_or_else(|| "Missing item ID".to_string())?;
-                    let mut item = find_item(&svc, id)?;
+                    let mut item = vault.load_item(id)?;
                     if item.trashed {
                         zeroize_vault_item(&mut item);
                         return Err("Item is in the trash; restore it first".to_string());
@@ -307,7 +272,7 @@ pub fn execute_cli(args: &[String]) -> Result<String, String> {
                         return Err("Nothing to change: pass at least one field flag".to_string());
                     }
                     item.has_totp = !item.totp_secret.is_empty();
-                    let id = svc.upsert_item(item).map_err(|e| e.message().to_string())?;
+                    let id = vault.save_item(item)?;
                     Ok(format!(r#"{{"saved":true,"id":"{id}"}}"#))
                 }
                 "move" => {
@@ -319,8 +284,8 @@ pub fn execute_cli(args: &[String]) -> Result<String, String> {
                         .cloned()
                         .or_else(|| find_flag_value(args, "--vault"))
                         .ok_or_else(|| "Missing target vault (ID or name)".to_string())?;
-                    let vault_id = resolve_vault_id(&svc, &target)?;
-                    let mut item = find_item(&svc, id)?;
+                    let vault_id = vault.vault_id(Some(&target))?;
+                    let mut item = vault.load_item(id)?;
                     if item.vault_id == vault_id {
                         zeroize_vault_item(&mut item);
                         return Ok(format!(
@@ -328,7 +293,7 @@ pub fn execute_cli(args: &[String]) -> Result<String, String> {
                         ));
                     }
                     item.vault_id = vault_id.clone();
-                    svc.upsert_item(item).map_err(|e| e.message().to_string())?;
+                    vault.save_item(item)?;
                     Ok(format!(
                         r#"{{"moved":true,"id":"{id}","vaultId":"{vault_id}"}}"#
                     ))
@@ -337,25 +302,33 @@ pub fn execute_cli(args: &[String]) -> Result<String, String> {
                     let id = positionals
                         .get(2)
                         .ok_or_else(|| "Missing item ID".to_string())?;
-                    svc.trash_item(id).map_err(|e| e.message().to_string())?;
+                    vault.act("trash_item", id)?;
                     Ok(format!(r#"{{"trashed":true,"id":"{id}"}}"#))
                 }
                 "restore" => {
                     let id = positionals
                         .get(2)
                         .ok_or_else(|| "Missing item ID".to_string())?;
-                    svc.restore_item(id).map_err(|e| e.message().to_string())?;
+                    vault.act("restore_item", id)?;
                     Ok(format!(r#"{{"restored":true,"id":"{id}"}}"#))
                 }
                 "purge" => {
                     let id = positionals
                         .get(2)
                         .ok_or_else(|| "Missing item ID".to_string())?;
-                    svc.purge_item(id).map_err(|e| e.message().to_string())?;
+                    vault.act("purge_item", id)?;
                     Ok(format!(r#"{{"purged":true,"id":"{id}"}}"#))
                 }
                 other => Err(format!("Unknown item subcommand: {other}")),
             }
+        }
+        "read" => secrets::read(args),
+        "run" => secrets::run(args, command),
+        "inject" => secrets::inject(args),
+        "env" => environments::execute(args),
+        "mcp" => mcp::execute(args),
+        "completions" => {
+            completions::script(positionals.get(1).map(String::as_str).unwrap_or_default())
         }
         "totp" => {
             let secret_or_uri = positionals
@@ -409,6 +382,11 @@ pub fn execute_cli(args: &[String]) -> Result<String, String> {
         }
         "ssh" => {
             let sub = positionals.get(1).map(|s| s.as_str()).unwrap_or("keygen");
+            match sub {
+                "git-setup" => return ssh_tools::git_setup(args),
+                "doctor" => return ssh_tools::doctor(),
+                _ => {}
+            }
             if sub != "keygen" {
                 return Err(format!("Unknown ssh subcommand: {sub}"));
             }
@@ -432,7 +410,7 @@ pub fn execute_cli(args: &[String]) -> Result<String, String> {
             Ok(out.to_json_string())
         }
         "identity" => {
-            let mut svc = open_vault_service(args)?;
+            let mut svc = open_local(args)?;
             let pk = svc.pq_public_key().map_err(|e| e.message().to_string())?;
             let mut out = JsonValue::new_object();
             out.insert("publicKey", JsonValue::String(pk.to_text()));
@@ -456,7 +434,7 @@ pub fn execute_cli(args: &[String]) -> Result<String, String> {
                     None => recipient,
                 };
                 let pk = HybridPublicKey::from_text(&text).map_err(|e| e.message().to_string())?;
-                let svc = open_vault_service(args)?;
+                let svc = open_local(args)?;
                 export_items_sealed_to_file(svc.items(), &pk, &output_path)
                     .map_err(|e| e.message().to_string())?;
                 let mut out = JsonValue::new_object();
@@ -470,7 +448,7 @@ pub fn execute_cli(args: &[String]) -> Result<String, String> {
                 out.insert("count", JsonValue::Number(svc.items().len() as f64));
                 return Ok(out.to_json_string());
             }
-            let svc = open_vault_service(args)?;
+            let svc = open_local(args)?;
             let fmt = parse_format_str(&fmt_str)?;
             export_items_to_file(fmt, svc.items(), &output_path, &key)
                 .map_err(|e| e.message().to_string())?;
@@ -486,7 +464,7 @@ pub fn execute_cli(args: &[String]) -> Result<String, String> {
             let input_path = find_flag_value(args, "--input")
                 .ok_or_else(|| "Missing --input <FILE>".to_string())?;
             let key = find_flag_value(args, "--key").unwrap_or_default();
-            let mut svc = open_vault_service(args)?;
+            let mut svc = open_local(args)?;
             let fmt = parse_format_str(&fmt_str)?;
             let sealed = std::fs::read(&input_path)
                 .map(|b| is_sealed_backup(&b))
@@ -514,7 +492,6 @@ pub fn execute_cli(args: &[String]) -> Result<String, String> {
     }
 }
 
-/// A copy of the item with `id` (the caller zeroizes it).
 /// The type `--category` names. Passkeys are not a type: browsers save them
 /// into logins.
 fn item_category(name: &str) -> Result<Category, String> {
@@ -524,31 +501,6 @@ fn item_category(name: &str) -> Result<Category, String> {
                 .to_string(),
         ),
         category => Ok(category),
-    }
-}
-
-fn find_item(svc: &VaultService, id: &str) -> Result<VaultItem, String> {
-    svc.items()
-        .iter()
-        .find(|it| it.id == id)
-        .cloned()
-        .ok_or_else(|| format!("Item {id} not found"))
-}
-
-/// Accepts a vault ID or (case-insensitively) its unique name.
-fn resolve_vault_id(svc: &VaultService, key: &str) -> Result<String, String> {
-    let vaults = svc.vaults();
-    if let Some(v) = vaults.iter().find(|v| v.id == key) {
-        return Ok(v.id.clone());
-    }
-    let by_name: Vec<_> = vaults
-        .iter()
-        .filter(|v| v.name.eq_ignore_ascii_case(key.trim()))
-        .collect();
-    match by_name.as_slice() {
-        [v] => Ok(v.id.clone()),
-        [] => Err(format!("Vault not found: {key}")),
-        _ => Err(format!("Vault name is ambiguous, use its ID: {key}")),
     }
 }
 
@@ -837,39 +789,4 @@ fn set_flagged<'a>(
         }
     }
     Ok(changed)
-}
-
-/// Replaces secret values with a placeholder so `item get` does not print
-/// them unless `--reveal` is given.
-fn mask_secrets(item: &mut VaultItem) {
-    const MASK: &str = "********";
-    let mask = |value: &mut String| {
-        if !value.is_empty() {
-            svm_crypto::zeroize_string(value);
-            value.push_str(MASK);
-        }
-    };
-    mask(&mut item.password);
-    mask(&mut item.totp_secret);
-    mask(&mut item.ssh_private_key);
-    mask(&mut item.card_number);
-    mask(&mut item.card_cvv);
-    mask(&mut item.card_details.pin);
-    mask(&mut item.bank_account_details.account_number);
-    mask(&mut item.bank_account_details.iban);
-    mask(&mut item.bank_account_details.pin);
-    mask(&mut item.crypto_wallet_details.recovery_phrase);
-    mask(&mut item.crypto_wallet_details.passphrase);
-    mask(&mut item.crypto_wallet_details.pin);
-    mask(&mut item.crypto_wallet_details.private_key);
-    mask(&mut item.server_details.console_password);
-    mask(&mut item.wifi_details.base_station_password);
-    mask(&mut item.wifi_details.attached_storage_password);
-    // Not a secret, but up to 87,000 characters of no use in a terminal.
-    mask(&mut item.custom_icon);
-    for field in &mut item.custom_fields {
-        if field.kind == FieldKind::Concealed {
-            mask(&mut field.value);
-        }
-    }
 }

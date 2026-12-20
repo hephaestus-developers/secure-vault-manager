@@ -22,14 +22,16 @@ pub enum CoreEvent {
     VaultLocked,
     VaultUnlocked,
     ItemsChanged,
-    /// An SSH client asks to sign with a vault key; answer with
-    /// [`Core::prompt_respond`] within 30 s or the core denies it.
+    /// Another program asks to use the vault; answer with
+    /// [`Core::prompt_respond`] in time or the core denies it.
     Prompt(PromptRequest),
     /// The core gave up waiting on a prompt (timeout).
     PromptCancelled(String),
     /// Browser bridge / SSH agent state or connected clients changed.
     ServicesChanged,
     SettingsChanged,
+    /// A command line tool needs the vault, which is locked.
+    UnlockRequested,
     /// The browser extension's popup asked to copy a value (see
     /// [`ClipboardRequest`]).
     ClipboardCopy(ClipboardRequest),
@@ -57,8 +59,57 @@ impl std::fmt::Debug for ClipboardRequest {
 #[derive(Clone, Debug)]
 pub struct PromptRequest {
     pub request_id: String,
-    pub key: String,
-    pub fingerprint: String,
+    /// `ssh_sign`, `cli_access`, `purge_item`, `delete_vault`, `mcp_access`, `mcp_run`
+    /// or `mcp_save`.
+    pub kind: String,
+    /// What the core knows about the request; see `svm-core`'s `approvals.rs`.
+    details: JsonValue,
+}
+
+impl PromptRequest {
+    pub fn detail(&self, key: &str) -> &str {
+        self.details.get_str_or(key, "")
+    }
+
+    #[cfg(test)]
+    pub fn for_test(payload: &str) -> Self {
+        match CoreEvent::from_raw(4, payload) {
+            CoreEvent::Prompt(request) => request,
+            other => panic!("not a prompt: {other:?}"),
+        }
+    }
+
+    /// For how many minutes the answer can be remembered; 0 when it cannot.
+    pub fn remember_minutes(&self) -> i64 {
+        self.details.get_i64_or("remember_minutes", 0)
+    }
+}
+
+/// A permission another program has right now.
+#[derive(Clone, Debug)]
+pub struct AccessGrant {
+    pub id: String,
+    pub label: String,
+    /// 0 when it lasts until the vault is locked.
+    pub minutes_left: i64,
+}
+
+/// One use of the vault by another program.
+#[derive(Clone, Debug)]
+pub struct AccessRecord {
+    pub at_ms: i64,
+    pub who: String,
+    pub what: String,
+    pub allowed: bool,
+}
+
+/// State of the channel for command line tools, and who used the vault.
+#[derive(Clone, Debug, Default)]
+pub struct AccessStatus {
+    pub running: bool,
+    pub error: String,
+    pub grants: Vec<AccessGrant>,
+    pub activity: Vec<AccessRecord>,
 }
 
 impl CoreEvent {
@@ -77,12 +128,12 @@ impl CoreEvent {
                 }
                 Self::Prompt(PromptRequest {
                     request_id,
-                    key: json.get_str_or("key", "").to_string(),
-                    fingerprint: json.get_str_or("fingerprint", "").to_string(),
+                    kind: json.get_str_or("kind", "").to_string(),
+                    details: json,
                 })
             }
             5 => Self::PromptCancelled(json().get_str_or("request_id", "").to_string()),
-            7 | 8 | 10 => Self::ServicesChanged,
+            7 | 8 | 10 | 14 => Self::ServicesChanged,
             11 => Self::SettingsChanged,
             12 => {
                 let json = json();
@@ -95,6 +146,7 @@ impl CoreEvent {
                     sensitive: json.get_bool_or("sensitive", true),
                 })
             }
+            13 => Self::UnlockRequested,
             _ => Self::Other,
         }
     }
@@ -596,11 +648,58 @@ impl Core {
                 .map(|list| list.iter().map(SshKeyProblem::from_json).collect())
                 .unwrap_or_default(),
             socket_path: json.get_str_or("socket_path", "").to_string(),
+            error: json.get_str_or("error", "").to_string(),
         }
     }
 
-    pub fn prompt_respond(&self, request_id: &str, approved: bool) {
-        let _ = self.lock().prompt_respond(request_id, approved);
+    pub fn prompt_respond(&self, request_id: &str, approved: bool, remember: bool) {
+        let _ = self.lock().prompt_respond(request_id, approved, remember);
+    }
+
+    pub fn start_cli_channel(&self) -> CoreResult<()> {
+        bool_result(self.lock().start_cli_channel())
+    }
+
+    pub fn stop_cli_channel(&self) -> CoreResult<()> {
+        bool_result(self.lock().stop_cli_channel())
+    }
+
+    pub fn access_status(&self) -> AccessStatus {
+        let Ok(json) = json_result(self.lock().access_status()) else {
+            return AccessStatus::default();
+        };
+        let list = |key: &str| {
+            json.get(key)
+                .and_then(JsonValue::as_array)
+                .unwrap_or_default()
+        };
+        let text = |entry: &JsonValue, key: &str| entry.get_str_or(key, "").to_string();
+        AccessStatus {
+            running: json.get_bool_or("running", false),
+            error: text(&json, "error"),
+            grants: list("grants")
+                .iter()
+                .map(|g| AccessGrant {
+                    id: text(g, "id"),
+                    label: text(g, "label"),
+                    minutes_left: g.get_i64_or("minutesLeft", 0),
+                })
+                .collect(),
+            activity: list("activity")
+                .iter()
+                .map(|a| AccessRecord {
+                    at_ms: a.get_i64_or("at", 0),
+                    who: text(a, "who"),
+                    what: text(a, "what"),
+                    allowed: a.get_bool_or("allowed", false),
+                })
+                .collect(),
+        }
+    }
+
+    /// Withdraws one permission, or all of them when `grant_id` is empty.
+    pub fn revoke_access(&self, grant_id: &str) {
+        self.lock().revoke_access(grant_id);
     }
 }
 
@@ -652,6 +751,8 @@ pub struct SshAgentStatus {
     /// Items whose private key the agent cannot use.
     pub problems: Vec<SshKeyProblem>,
     pub socket_path: String,
+    /// Why the agent could not start.
+    pub error: String,
 }
 
 fn string_result(res: svm_core::ffi::FfiStringResult) -> CoreResult<String> {

@@ -8,10 +8,10 @@ use svm_domain::{
     BANK_ACCOUNT_TYPES, GROUP_ADDITIONAL, GROUP_INTERNET, WALLET_TYPES, WIFI_NO_SECURITY,
 };
 
-use crate::i18n::tr;
+use crate::i18n::{tr, tr_args};
 
 /// Item types the user can pick. Passkeys are part of logins, not a type.
-pub const ALL_CATEGORIES: [Category; 10] = Category::CREATABLE;
+pub const ALL_CATEGORIES: [Category; 11] = Category::CREATABLE;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Field {
@@ -163,6 +163,7 @@ pub fn category_label(category: Category) -> &'static str {
         Category::Wifi => "Wi-Fi Networks",
         Category::BankAccount => "Bank Accounts",
         Category::CryptoWallet => "Crypto Wallets",
+        Category::Environment => "Environments",
     }
 }
 
@@ -179,6 +180,7 @@ pub fn category_icon(category: Category) -> &'static str {
         Category::Wifi => "category_wifi",
         Category::BankAccount => "category_bank",
         Category::CryptoWallet => "category_wallet",
+        Category::Environment => "category_environment",
     }
 }
 
@@ -188,7 +190,7 @@ pub fn category_tone(category: Category) -> usize {
         Category::Login | Category::Server => 0,
         Category::Passkey | Category::Wifi => 1,
         Category::Card | Category::BankAccount => 2,
-        Category::Identity => 3,
+        Category::Identity | Category::Environment => 3,
         Category::SecureNote | Category::Database => 4,
         Category::SshKey | Category::CryptoWallet => 5,
     }
@@ -208,6 +210,7 @@ pub fn section_title(category: Category) -> &'static str {
         Category::Wifi => "Wi-Fi Network Credentials",
         Category::BankAccount => "Bank Account Details",
         Category::CryptoWallet => "Crypto Wallet Details",
+        Category::Environment => "Variables",
     }
 }
 
@@ -424,6 +427,8 @@ pub fn fields(category: Category) -> Vec<FieldSpec> {
             spec(BankBranchPhone, "Branch Phone", "024 1234 5678").within(BRANCH),
             spec(BankBranchAddress, "Branch Address", "12 Example Street").within(BRANCH),
         ],
+        // The variables are custom fields.
+        Category::Environment => Vec::new(),
         Category::CryptoWallet => vec![
             spec(WalletApp, "Wallet App / Device", "MetaMask, Ledger..."),
             spec(
@@ -740,6 +745,10 @@ pub fn subtitle(item: &VaultItem) -> String {
             " · ",
         ),
         Category::SshKey => item.ssh_fingerprint.clone(),
+        Category::Environment => {
+            let count = item.custom_fields.len().to_string();
+            tr_args("%1 variables", &[&count]).to_string()
+        }
         Category::Database => {
             if item.db_host.is_empty() {
                 database_type_name(&item.db_type)
@@ -757,6 +766,44 @@ pub fn subtitle(item: &VaultItem) -> String {
             }
         }
     }
+}
+
+/// The name of `field` in an `svm://` reference; see `svm_domain::item_field`.
+pub fn reference_name(field: Field) -> Option<&'static str> {
+    use Field::*;
+    Some(match field {
+        Username => "username",
+        Password => "password",
+        Website => "url",
+        TotpSecret => "totp",
+        CardNumber => "card-number",
+        CardExpiry => "card-expiry",
+        CardCvv => "card-cvv",
+        CardPin => "card-pin",
+        BankAccountNumber => "account-number",
+        BankIban => "iban",
+        BankSwift => "swift",
+        BankPin => "account-pin",
+        WalletRecoveryPhrase => "recovery-phrase",
+        WalletPassphrase => "wallet-passphrase",
+        WalletPin => "wallet-pin",
+        WalletAddress => "wallet-address",
+        WalletPrivateKey => "wallet-private-key",
+        DbType => "type",
+        DbHost => "host",
+        DbPort => "port",
+        DbName => "database",
+        ServerConsoleUrl => "console-url",
+        ServerConsoleUsername => "console-username",
+        ServerConsolePassword => "console-password",
+        WifiSsid => "ssid",
+        WifiBaseStationPassword => "base-station-password",
+        WifiStoragePassword => "storage-password",
+        SshPrivateKey => "private-key",
+        SshPublicKey => "public-key",
+        SshFingerprint => "fingerprint",
+        _ => return None,
+    })
 }
 
 /// Human-readable COSE algorithm.
@@ -800,6 +847,25 @@ mod tests {
                     "{category:?}/{:?}",
                     spec.field
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn references_name_the_field_shown() {
+        for category in ALL_CATEGORIES {
+            for spec in fields(category) {
+                let Some(name) = reference_name(spec.field) else {
+                    assert!(!spec.concealed, "{:?}", spec.field);
+                    continue;
+                };
+                let mut item = VaultItem::default();
+                set(&mut item, spec.field, "6543".to_string());
+                let value = svm_domain::item_field(&item, name);
+                // The type of a database is stored as an ID.
+                if spec.field != Field::DbType {
+                    assert_eq!(value.as_deref(), Ok("6543"), "{name}");
+                }
             }
         }
     }

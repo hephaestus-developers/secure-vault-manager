@@ -47,11 +47,36 @@ Versions use calendar numbering: `YEAR.MONTH.PATCH`.
 - A login saved for an IPv6 address, such as `http://[::1]`, is filled only on that address.
   Before, it matched every website opened by an IPv6 address.
 - The extension no longer asks for the `tabs` permission.
+- The app and the command line can no longer overwrite each other's changes: only one of them
+  can change the vault at a time, and the other opens it read-only.
+- Turning off approval of SSH signing is now stored inside the encrypted vault, so another
+  program cannot turn it off by editing the settings file.
+- The browser bridge only accepts connections from `svm-native-host`.
+- `svm-cli` asks for the master password without showing it, reads it with `--password-stdin`,
+  and warns when it is given on the command line.
 - The QR scanner no longer copies the 2FA code to the clipboard on its own. Press **Copy**
   to copy it.
 
 ### Added
 
+- **Command line access without the master password**: turn on **Settings → Developer → Allow
+  Command Line Access**, and `svm-cli` uses the vault that is open in the app. The app shows which
+  command asks, and can remember your answer for that terminal for some minutes. Deleting
+  for good is asked about every time.
+- New item type **Environment**: a set of environment variables. Paste or import a `.env` file;
+  values can be references to other items. Older app versions read these items as logins.
+- `svm-cli run` starts a command with an environment or the references in a `.env` file;
+  `svm-cli read` prints one value; `svm-cli inject` fills in a template; `svm-cli env` manages
+  environments. References look like `svm://Vault/Item/field`; the link button next to a field
+  copies one.
+- **MCP server for AI assistants** (`svm-cli mcp`): assistants can find items and ask to run a
+  command with an environment you shared with them. They never get secret values from the vault, values in
+  the output are replaced, and you approve each command. Off by default.
+- SSH agent: ECDSA keys, and Windows. The approval dialog shows the program, what is signed
+  (sign-in, Git, or other data), and the server, and can remember the answer. Each key can
+  always ask, or not be offered at all.
+- `svm-cli ssh git-setup` makes Git sign with a key in the vault, and `svm-cli ssh doctor` checks
+  the setup. `svm-cli completions` prints completions for bash, zsh, and fish.
 - Post-quantum sealed backups: export items for another vault's public key
   (X25519 + ML-KEM-768). Only that vault can open the file, and no shared password is
   needed. In the app: **Settings → Data → Export for Recipient** and **Copy Public Key**.

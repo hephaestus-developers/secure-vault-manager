@@ -33,8 +33,8 @@ pub struct AppRoot {
     lock: Option<Entity<LockScreen>>,
     /// The vault door opening over the workspace.
     opening: Option<Entity<LockScreen>>,
-    /// The SSH prompt currently on screen, if any.
-    shown_prompt: Option<String>,
+    /// The prompt currently on screen, if any.
+    shown_prompt: Option<(String, dialogs::AccessDialog)>,
 }
 
 impl AppRoot {
@@ -59,26 +59,29 @@ impl AppRoot {
         this
     }
 
-    /// Asks the user about the oldest pending SSH signing request.
+    /// Asks the user about the oldest request of another program.
     fn show_next_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let pending = self.state.read(cx).pending_prompts.first().cloned();
         let Some(request) = pending else {
-            self.shown_prompt = None;
+            if let Some((_, dialog)) = self.shown_prompt.take() {
+                dialog.dismiss(window, cx);
+            }
             return;
         };
-        if self.shown_prompt.as_deref() == Some(request.request_id.as_str()) {
-            return;
+        if let Some((id, dialog)) = self.shown_prompt.take() {
+            if id == request.request_id {
+                self.shown_prompt = Some((id, dialog));
+                return;
+            }
+            dialog.dismiss(window, cx);
         }
-        self.shown_prompt = Some(request.request_id.clone());
         window.activate_window();
         let state = self.state.clone();
         let id = request.request_id.clone();
-        dialogs::ask(window, cx, dialogs::Question { title: tr("SSH Signing Request"), message: tr_args(
-                "An SSH client is requesting a cryptographic signature using your vault key:\n\nKey: %1\nFingerprint: %2\n\nAllow this request?",
-                &[&request.key, &request.fingerprint],
-            ), ok: tr("Approve"), cancel: tr("Deny"), danger: false }, move |approved, _, cx| {
-                state.update(cx, |s, cx| s.respond_prompt(&id, approved, cx));
-            });
+        let dialog = dialogs::ask_access(window, cx, &request, move |approved, remember, cx| {
+            state.update(cx, |s, cx| s.respond_prompt(&id, approved, remember, cx));
+        });
+        self.shown_prompt = Some((request.request_id.clone(), dialog));
     }
 
     fn open_settings(&self, tab: SettingsTab, window: &mut Window, cx: &mut App) {
@@ -176,6 +179,14 @@ impl AppRoot {
                     .item(
                         tab_item(&state, "SSH Agent Configuration...", SettingsTab::Ssh)
                             .icon(widgets::button_icon("category_ssh")),
+                    )
+                    .item(
+                        tab_item(
+                            &state,
+                            "Command Line & AI Access...",
+                            SettingsTab::Developer,
+                        )
+                        .icon(widgets::button_icon("category_developer")),
                     )
             })
         };

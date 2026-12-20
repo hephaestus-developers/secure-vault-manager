@@ -2,19 +2,12 @@
 //! lắng nghe kết nối IPC socket cục bộ và cài đặt Native Messaging Host manifest.
 
 use std::fs;
-use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
-use std::thread::JoinHandle;
-use std::time::Duration;
-
-#[cfg(unix)]
-use std::os::unix::net::{UnixListener, UnixStream};
+use std::sync::Arc;
 
 use svm_crypto::generate_uuid_v4;
 use svm_domain::{DomainError, JsonValue};
-use svm_ipc::IpcEndpoint;
+use svm_ipc::{read_frame, write_frame, LocalServer, StoppingConnections};
 
 use crate::client::PairedClient;
 
@@ -28,6 +21,33 @@ pub fn resolve_windows_pipe_name() -> String {
         .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
         .collect();
     format!(r"\\.\pipe\hephaestus-svm-bridge-{sanitized}")
+}
+
+/// Các địa chỉ bridge thử lần lượt; native host tìm theo cùng thứ tự.
+fn bridge_addresses() -> Vec<String> {
+    #[cfg(windows)]
+    {
+        vec![resolve_windows_pipe_name()]
+    }
+    #[cfg(not(windows))]
+    {
+        let env = |name: &str| std::env::var(name).ok().filter(|v| !v.is_empty());
+        let mut addresses = Vec::new();
+        addresses.extend(env("XDG_RUNTIME_DIR").map(|dir| format!("{dir}/svm/bridge.sock")));
+        addresses.extend(env("HOME").map(|dir| format!("{dir}/.svm/bridge.sock")));
+        // Dùng thư mục theo USER trong tmp để tránh xung đột quyền giữa các user
+        let user = env("USER")
+            .or_else(|| env("LOGNAME"))
+            .unwrap_or_else(|| "user".to_string());
+        addresses.push(format!("/tmp/hephaestus-svm-data-{user}/bridge.sock"));
+        addresses
+    }
+}
+
+/// Chỉ native host được nói chuyện với bridge. Đây là lớp chặn thêm: chương trình khác
+/// vẫn có thể tự chạy native host, nên so đường dẫn cũng không an toàn hơn so tên.
+fn is_native_host(program: &str) -> bool {
+    program.trim_end_matches(".exe") == "svm-native-host"
 }
 
 /// Dò tìm đường dẫn binary thực thi của `svm-native-host`.
@@ -97,57 +117,11 @@ pub fn detect_native_host_binary() -> PathBuf {
     }
 }
 
-/// Một kết nối client đang được phục vụ.
-struct ActiveConn {
-    handle: JoinHandle<()>,
-    #[cfg(unix)]
-    stream: Option<UnixStream>,
-}
-
-type ConnList = Arc<Mutex<Vec<ActiveConn>>>;
-
-fn track_conn(conns: &ConnList, conn: ActiveConn) {
-    let mut list = conns.lock().unwrap_or_else(|e| e.into_inner());
-    list.retain(|c| !c.handle.is_finished());
-    list.push(conn);
-}
-
-/// Các luồng kết nối đã được yêu cầu đóng. Gọi `wait` khi KHÔNG giữ khóa runtime,
-/// vì luồng kết nối có thể đang cần khóa đó để hoàn tất yêu cầu.
-#[must_use]
-pub struct StoppingConnections(Vec<ActiveConn>);
-
-impl StoppingConnections {
-    /// Chờ mọi luồng kết nối kết thúc hẳn.
-    pub fn wait(self) {
-        for conn in self.0 {
-            #[cfg(windows)]
-            {
-                use std::os::windows::io::AsRawHandle;
-                // Hủy thao tác đọc Named Pipe đang chặn cho tới khi luồng thoát.
-                while !conn.handle.is_finished() {
-                    unsafe {
-                        windows_sys::Win32::System::IO::CancelSynchronousIo(
-                            conn.handle.as_raw_handle() as _,
-                        );
-                    }
-                    std::thread::sleep(Duration::from_millis(10));
-                }
-            }
-            let _ = conn.handle.join();
-        }
-    }
-}
-
 /// Máy chủ cầu nối tiếp nhận và điều phối các yêu cầu từ Browser Extension.
 pub struct BridgeServer {
-    listening: bool,
+    server: LocalServer,
     data_dir: String,
     clients: Vec<PairedClient>,
-    bound_socket_path: Option<PathBuf>,
-    shutdown_signal: Arc<AtomicBool>,
-    listener_thread: Option<JoinHandle<()>>,
-    conns: ConnList,
 }
 
 impl BridgeServer {
@@ -155,13 +129,9 @@ impl BridgeServer {
     pub fn new(data_dir: impl Into<String>) -> Self {
         let dir = data_dir.into();
         let mut s = Self {
-            listening: false,
+            server: LocalServer::default(),
             data_dir: dir,
             clients: Vec::new(),
-            bound_socket_path: None,
-            shutdown_signal: Arc::new(AtomicBool::new(false)),
-            listener_thread: None,
-            conns: ConnList::default(),
         };
         s.load_clients();
         s
@@ -177,159 +147,25 @@ impl BridgeServer {
     where
         F: Fn(&str) -> String + Send + Sync + 'static,
     {
-        if self.listening {
+        if self.server.is_running() {
             return;
         }
-        self.listening = true;
-        self.shutdown_signal = Arc::new(AtomicBool::new(false));
-
-        let shutdown = Arc::clone(&self.shutdown_signal);
-        let handler: Arc<dyn Fn(&str) -> String + Send + Sync> = Arc::new(handler);
-        let conns = Arc::clone(&self.conns);
-
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-
-            let candidates = {
-                let mut c = Vec::new();
-                if let Ok(runtime_dir) = std::env::var("XDG_RUNTIME_DIR") {
-                    let dir = PathBuf::from(runtime_dir).join("svm");
-                    if fs::create_dir_all(&dir).is_ok() {
-                        let _ = fs::set_permissions(&dir, fs::Permissions::from_mode(0o700));
-                        c.push(dir.join("bridge.sock"));
-                    }
+        let handler = Arc::new(handler);
+        for address in bridge_addresses() {
+            let handler = Arc::clone(&handler);
+            let started = self.server.start(&address, move |stream, peer| {
+                if !is_native_host(&peer.name) {
+                    return;
                 }
-                if let Ok(home) = std::env::var("HOME") {
-                    let dir = PathBuf::from(home).join(".svm");
-                    if fs::create_dir_all(&dir).is_ok() {
-                        let _ = fs::set_permissions(&dir, fs::Permissions::from_mode(0o700));
-                        c.push(dir.join("bridge.sock"));
+                while let Ok(request) = read_frame(stream) {
+                    if write_frame(stream, &handler(&request)).is_err() {
+                        break;
                     }
-                }
-                // Dùng thư mục theo USER trong tmp để tránh xung đột quyền giữa các user
-                let user_suffix = std::env::var("USER")
-                    .or_else(|_| std::env::var("LOGNAME"))
-                    .unwrap_or_else(|_| "user".to_string());
-                let dir = PathBuf::from(format!("/tmp/hephaestus-svm-data-{user_suffix}"));
-                if fs::create_dir_all(&dir).is_ok() {
-                    let _ = fs::set_permissions(&dir, fs::Permissions::from_mode(0o700));
-                    c.push(dir.join("bridge.sock"));
-                }
-                c
-            };
-
-            let mut bound_listener = None;
-            let mut bound_path = None;
-
-            for socket_path in candidates {
-                if socket_path.exists() {
-                    let _ = fs::remove_file(&socket_path);
-                }
-                if let Ok(listener) = UnixListener::bind(&socket_path) {
-                    let _ = fs::set_permissions(&socket_path, fs::Permissions::from_mode(0o600));
-                    let _ = listener.set_nonblocking(true);
-                    bound_listener = Some(listener);
-                    bound_path = Some(socket_path);
-                    break;
-                }
-            }
-
-            if let (Some(listener), Some(socket_path)) = (bound_listener, bound_path) {
-                self.bound_socket_path = Some(socket_path.clone());
-                let handle = std::thread::spawn(move || {
-                    while !shutdown.load(Ordering::SeqCst) {
-                        match listener.accept() {
-                            Ok((mut stream, _)) => {
-                                let _ = stream.set_nonblocking(false);
-                                let h = Arc::clone(&handler);
-                                // Không có bản sao để đóng thì không phục vụ: luồng sẽ không thể dừng.
-                                let Ok(closer) = stream.try_clone() else {
-                                    continue;
-                                };
-                                let sd = Arc::clone(&shutdown);
-                                let handle = std::thread::spawn(move || {
-                                    handle_client_stream(&mut stream, &h, &sd);
-                                    let _ = stream.shutdown(std::net::Shutdown::Both);
-                                });
-                                track_conn(
-                                    &conns,
-                                    ActiveConn {
-                                        handle,
-                                        stream: Some(closer),
-                                    },
-                                );
-                            }
-                            Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                                std::thread::sleep(Duration::from_millis(30));
-                            }
-                            Err(_) => {
-                                break;
-                            }
-                        }
-                    }
-                    let _ = fs::remove_file(&socket_path);
-                });
-                self.listener_thread = Some(handle);
-            } else {
-                self.listening = false;
-            }
-        }
-
-        #[cfg(windows)]
-        {
-            use std::os::windows::io::FromRawHandle;
-            use windows_sys::Win32::Foundation::{
-                CloseHandle, GetLastError, ERROR_PIPE_CONNECTED, INVALID_HANDLE_VALUE,
-            };
-            use windows_sys::Win32::Storage::FileSystem::PIPE_ACCESS_DUPLEX;
-            use windows_sys::Win32::System::Pipes::{
-                ConnectNamedPipe, CreateNamedPipeW, PIPE_TYPE_BYTE, PIPE_WAIT,
-            };
-
-            let pipe_name = resolve_windows_pipe_name();
-            self.bound_socket_path = Some(PathBuf::from(&pipe_name));
-            let wide_name: Vec<u16> = pipe_name.encode_utf16().chain(std::iter::once(0)).collect();
-
-            let handle = std::thread::spawn(move || {
-                while !shutdown.load(Ordering::SeqCst) {
-                    let h_pipe = unsafe {
-                        CreateNamedPipeW(
-                            wide_name.as_ptr(),
-                            PIPE_ACCESS_DUPLEX,
-                            PIPE_TYPE_BYTE | PIPE_WAIT,
-                            64,
-                            65536,
-                            65536,
-                            0,
-                            core::ptr::null(),
-                        )
-                    };
-                    if h_pipe == INVALID_HANDLE_VALUE {
-                        std::thread::sleep(Duration::from_millis(50));
-                        continue;
-                    }
-                    let ok = unsafe { ConnectNamedPipe(h_pipe, core::ptr::null_mut()) };
-                    let connected = ok != 0 || unsafe { GetLastError() } == ERROR_PIPE_CONNECTED;
-                    if shutdown.load(Ordering::SeqCst) || !connected {
-                        unsafe {
-                            CloseHandle(h_pipe);
-                        }
-                        if shutdown.load(Ordering::SeqCst) {
-                            break;
-                        }
-                        continue;
-                    }
-                    let mut file = unsafe { fs::File::from_raw_handle(h_pipe as _) };
-                    let h_cb = Arc::clone(&handler);
-                    let sd = Arc::clone(&shutdown);
-                    let handle = std::thread::spawn(move || {
-                        handle_client_stream(&mut file, &h_cb, &sd);
-                    });
-                    track_conn(&conns, ActiveConn { handle });
                 }
             });
-            self.listener_thread = Some(handle);
+            if started.is_ok() {
+                break;
+            }
         }
     }
 
@@ -340,44 +176,7 @@ impl BridgeServer {
 
     /// Ngừng nhận kết nối mới và yêu cầu đóng các kết nối hiện có mà không chờ chúng.
     pub fn begin_stop(&mut self) -> StoppingConnections {
-        if !self.listening {
-            return StoppingConnections(Vec::new());
-        }
-        self.listening = false;
-        self.shutdown_signal.store(true, Ordering::SeqCst);
-        #[cfg(windows)]
-        {
-            if let Some(ref pipe_path) = self.bound_socket_path {
-                // Đánh thức ConnectNamedPipe đang chờ bằng một kết nối rỗng
-                let _ = fs::OpenOptions::new()
-                    .read(true)
-                    .write(true)
-                    .open(pipe_path);
-            }
-        }
-        if let Some(handle) = self.listener_thread.take() {
-            let _ = handle.join();
-        }
-        #[cfg(unix)]
-        {
-            if let Some(socket_path) = self.bound_socket_path.take() {
-                if socket_path.exists() {
-                    let _ = fs::remove_file(&socket_path);
-                }
-            }
-        }
-        #[cfg(windows)]
-        {
-            self.bound_socket_path = None;
-        }
-        let active = std::mem::take(&mut *self.conns.lock().unwrap_or_else(|e| e.into_inner()));
-        #[cfg(unix)]
-        for conn in &active {
-            if let Some(stream) = &conn.stream {
-                let _ = stream.shutdown(std::net::Shutdown::Both);
-            }
-        }
-        StoppingConnections(active)
+        self.server.begin_stop()
     }
 
     /// Ghi nhận hoặc cập nhật phiên trình duyệt đang hoạt động (Active Session).
@@ -766,43 +565,6 @@ fn register_windows_native_host(chrome_manifest_path: &str, firefox_manifest_pat
     }
 }
 
-#[cfg(any(unix, windows))]
-fn handle_client_stream<S: Read + Write>(
-    stream: &mut S,
-    handler: &Arc<dyn Fn(&str) -> String + Send + Sync>,
-    shutdown: &AtomicBool,
-) {
-    while !shutdown.load(Ordering::SeqCst) {
-        let mut len_buf = [0u8; 4];
-        if stream.read_exact(&mut len_buf).is_err() {
-            break;
-        }
-        let req_len = u32::from_le_bytes(len_buf) as usize;
-        if req_len == 0 || req_len > 10 * 1024 * 1024 {
-            break;
-        }
-        let mut payload = vec![0u8; req_len];
-        if stream.read_exact(&mut payload).is_err() {
-            break;
-        }
-        let req_str = match String::from_utf8(payload) {
-            Ok(s) => s,
-            Err(_) => break,
-        };
-        if shutdown.load(Ordering::SeqCst) {
-            break;
-        }
-        let resp_str = handler(&req_str);
-        if let Ok(frame) = IpcEndpoint::encode_frame(resp_str.as_bytes()) {
-            if stream.write_all(&frame).is_err() || stream.flush().is_err() {
-                break;
-            }
-        } else {
-            break;
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -827,34 +589,5 @@ mod tests {
             );
         }
         let _ = fs::remove_dir_all(&root);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn test_stop_ends_idle_connections() {
-        let (done_tx, done_rx) = std::sync::mpsc::channel();
-        let conns = ConnList::default();
-        let (mut srv, cli) = UnixStream::pair().unwrap();
-        let closer = srv.try_clone().unwrap();
-        let handler: Arc<dyn Fn(&str) -> String + Send + Sync> = Arc::new(|_| String::new());
-        let handle = std::thread::spawn(move || {
-            handle_client_stream(&mut srv, &handler, &AtomicBool::new(false));
-            done_tx.send(()).unwrap();
-        });
-        track_conn(
-            &conns,
-            ActiveConn {
-                handle,
-                stream: Some(closer),
-            },
-        );
-        let mut server = BridgeServer::new(std::env::temp_dir().to_string_lossy().to_string());
-        server.listening = true;
-        server.conns = conns;
-        server.stop();
-        done_rx
-            .try_recv()
-            .expect("connection thread must have ended");
-        drop(cli);
     }
 }

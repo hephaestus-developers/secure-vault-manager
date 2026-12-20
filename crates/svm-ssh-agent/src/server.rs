@@ -1,38 +1,40 @@
 //! Trình phục vụ daemon thực tương thích giao thức OpenSSH Agent (`draft-miller-ssh-agent`).
 
-use std::io::{Read, Write};
-use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::thread::{self, JoinHandle};
-use std::time::Duration;
-
-#[cfg(unix)]
-use std::os::unix::net::{UnixListener, UnixStream};
 
 use svm_crypto::{sha256, zeroize_slice};
-use svm_domain::{Category, JsonValue, VaultItem};
+use svm_domain::{Category, JsonValue, SshAgentMode, VaultItem};
+use svm_ipc::{LocalServer, LocalStream, StoppingConnections};
 
 use crate::key::{fingerprint, push_ssh_string, read_ssh_string, SshKeyError, SshPrivateKey};
+use crate::request::{AgentClient, SignRequest};
 
 const SSH_AGENT_FAILURE: u8 = 5;
+const SSH_AGENT_SUCCESS: u8 = 6;
 const SSH_AGENTC_REQUEST_IDENTITIES: u8 = 11;
 const SSH_AGENT_IDENTITIES_ANSWER: u8 = 12;
 const SSH_AGENTC_SIGN_REQUEST: u8 = 13;
 const SSH_AGENT_SIGN_RESPONSE: u8 = 14;
+const SSH_AGENTC_EXTENSION: u8 = 27;
+
+/// Pipe mà OpenSSH trên Windows dùng khi không đặt `SSH_AUTH_SOCK`.
+#[cfg(windows)]
+const WINDOWS_PIPE: &str = r"\\.\pipe\openssh-ssh-agent";
 
 /// Một mục khóa SSH của kho: khóa đã giải mã, hoặc lý do không nạp được.
 #[derive(Clone)]
 pub struct AgentKey {
     item_id: String,
     comment: String,
+    always_ask: bool,
     /// Băm của PEM và passphrase: không đổi thì không giải mã lại (bcrypt rất chậm).
     source: [u8; 32],
     key: Result<Arc<SshPrivateKey>, SshKeyError>,
 }
 
 /// Callback xác nhận người dùng khi SSH Agent ký yêu cầu từ client.
-pub type SshApprovalCallback = Arc<dyn Fn(&str, &str) -> bool + Send + Sync>;
+pub type SshApprovalCallback = Arc<dyn Fn(&SignRequest) -> bool + Send + Sync>;
 
 /// Trạng thái chia sẻ giữa tiến trình chính và luồng lắng nghe socket SSH Agent.
 pub struct SshAgentSharedState {
@@ -43,7 +45,11 @@ pub struct SshAgentSharedState {
 }
 
 /// Xử lý một bản tin OpenSSH Agent đơn lẻ và trả về gói phản hồi wire format `[type][payload]`.
-pub fn handle_agent_message(msg: &[u8], shared: &SshAgentSharedState) -> Vec<u8> {
+pub fn handle_agent_message(
+    msg: &[u8],
+    shared: &SshAgentSharedState,
+    client: &mut AgentClient,
+) -> Vec<u8> {
     let Some(&msg_type) = msg.first() else {
         return vec![SSH_AGENT_FAILURE];
     };
@@ -92,21 +98,31 @@ pub fn handle_agent_message(msg: &[u8], shared: &SshAgentSharedState) -> Vec<u8>
                 let guard = shared.keys.lock().unwrap_or_else(|e| e.into_inner());
                 guard.iter().find_map(|k| {
                     let key = k.key.as_ref().ok()?;
-                    (key.public_wire() == key_blob).then(|| (Arc::clone(key), k.comment.clone()))
+                    (key.public_wire() == key_blob)
+                        .then(|| (Arc::clone(key), k.comment.clone(), k.always_ask))
                 })
             };
-            let Some((key, comment)) = find() else {
+            let Some((key, comment, always_ask)) = find() else {
                 return vec![SSH_AGENT_FAILURE];
             };
 
-            if shared.prompt_approval.load(Ordering::SeqCst) {
+            if always_ask || shared.prompt_approval.load(Ordering::SeqCst) {
                 let cb_opt = shared
                     .approval_cb
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .clone();
                 // Bắt buộc phê duyệt mà không có nơi để hỏi thì từ chối.
-                let approved = cb_opt.is_some_and(|cb| cb(&comment, &fingerprint(key_blob)));
+                let (purpose, host) = client.describe(data_to_sign);
+                let request = SignRequest {
+                    key_title: comment,
+                    fingerprint: fingerprint(key_blob),
+                    purpose,
+                    host,
+                    peer: client.peer.clone(),
+                    always_ask,
+                };
+                let approved = cb_opt.is_some_and(|cb| cb(&request));
                 if !approved {
                     return vec![SSH_AGENT_FAILURE];
                 }
@@ -126,11 +142,22 @@ pub fn handle_agent_message(msg: &[u8], shared: &SshAgentSharedState) -> Vec<u8>
                 Err(_) => vec![SSH_AGENT_FAILURE],
             }
         }
+        SSH_AGENTC_EXTENSION => {
+            let mut cursor = 0;
+            let bound = read_ssh_string(body, &mut cursor)
+                .filter(|name| *name == b"session-bind@openssh.com")
+                .and_then(|_| client.bind_session(&body[cursor..]));
+            vec![bound.map_or(SSH_AGENT_FAILURE, |()| SSH_AGENT_SUCCESS)]
+        }
         _ => vec![SSH_AGENT_FAILURE],
     }
 }
 
-fn serve_stream<S: Read + Write>(mut stream: S, shared: &SshAgentSharedState) {
+fn serve_stream(
+    stream: &mut dyn LocalStream,
+    shared: &SshAgentSharedState,
+    mut client: AgentClient,
+) {
     loop {
         let mut len_buf = [0u8; 4];
         if stream.read_exact(&mut len_buf).is_err() {
@@ -144,7 +171,7 @@ fn serve_stream<S: Read + Write>(mut stream: S, shared: &SshAgentSharedState) {
         if stream.read_exact(&mut msg).is_err() {
             break;
         }
-        let resp = handle_agent_message(&msg, shared);
+        let resp = handle_agent_message(&msg, shared, &mut client);
         let resp_len = (resp.len() as u32).to_be_bytes();
         if stream.write_all(&resp_len).is_err()
             || stream.write_all(&resp).is_err()
@@ -155,53 +182,29 @@ fn serve_stream<S: Read + Write>(mut stream: S, shared: &SshAgentSharedState) {
     }
 }
 
-/// Một kết nối client SSH đang được phục vụ.
-struct ActiveConn {
-    handle: JoinHandle<()>,
-    #[cfg(unix)]
-    stream: UnixStream,
-}
-
-type ConnList = Arc<Mutex<Vec<ActiveConn>>>;
-
-/// Các luồng kết nối đã được yêu cầu đóng. Gọi `wait` khi KHÔNG giữ khóa runtime.
-#[must_use]
-pub struct StoppingConnections(Vec<ActiveConn>);
-
-impl StoppingConnections {
-    /// Chờ mọi luồng kết nối kết thúc hẳn.
-    pub fn wait(self) {
-        for conn in self.0 {
-            let _ = conn.handle.join();
-        }
-    }
-}
-
 /// Trình phục vụ daemon tương thích chuẩn OpenSSH Agent.
 pub struct SshAgentServer {
-    running: Arc<AtomicBool>,
+    server: LocalServer,
     socket_path: String,
     shared: Arc<SshAgentSharedState>,
-    listener_handle: Option<JoinHandle<()>>,
-    conns: ConnList,
+    /// Vì sao lần khởi động gần nhất thất bại.
+    start_error: Option<String>,
 }
 
 impl SshAgentServer {
     /// Khởi tạo một thực thể SSH Agent Server mới với đường dẫn socket mặc định.
     pub fn new() -> Self {
-        let sock = if let Ok(runtime_dir) = std::env::var("XDG_RUNTIME_DIR") {
-            format!("{runtime_dir}/svm/ssh-agent.sock")
-        } else {
-            let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
-            format!("{home}/.svm/ssh-agent.sock")
-        };
+        #[cfg(windows)]
+        let sock = WINDOWS_PIPE.to_string();
+        #[cfg(not(windows))]
+        let sock = svm_ipc::channel_address("ssh-agent");
         Self::with_socket_path(sock)
     }
 
     /// Khởi tạo `SshAgentServer` với đường dẫn socket tùy chỉnh (phục vụ kiểm thử hoặc cấu hình riêng).
     pub fn with_socket_path(socket_path: impl Into<String>) -> Self {
         Self {
-            running: Arc::new(AtomicBool::new(false)),
+            server: LocalServer::default(),
             socket_path: socket_path.into(),
             shared: Arc::new(SshAgentSharedState {
                 unlocked: AtomicBool::new(false),
@@ -209,15 +212,14 @@ impl SshAgentServer {
                 keys: Mutex::new(Vec::new()),
                 approval_cb: Mutex::new(None),
             }),
-            listener_handle: None,
-            conns: ConnList::default(),
+            start_error: None,
         }
     }
 
     /// Đăng ký callback yêu cầu người dùng phê duyệt trước khi ký yêu cầu SSH.
     pub fn set_approval_callback<F>(&self, cb: F)
     where
-        F: Fn(&str, &str) -> bool + Send + Sync + 'static,
+        F: Fn(&SignRequest) -> bool + Send + Sync + 'static,
     {
         let mut guard = self
             .shared
@@ -241,7 +243,10 @@ impl SshAgentServer {
         }
         let mut keys = Vec::new();
         for it in items {
-            if it.trashed || it.category != Category::SshKey || it.ssh_private_key.trim().is_empty()
+            if it.trashed
+                || it.category != Category::SshKey
+                || it.ssh_agent_mode == SshAgentMode::Off
+                || it.ssh_private_key.trim().is_empty()
             {
                 continue;
             }
@@ -256,6 +261,7 @@ impl SshAgentServer {
                 } else {
                     it.title.clone()
                 },
+                always_ask: it.ssh_agent_mode == SshAgentMode::AlwaysAsk,
                 source,
                 key: known.map_or_else(
                     || SshPrivateKey::parse(&it.ssh_private_key, &it.password).map(Arc::new),
@@ -268,7 +274,7 @@ impl SshAgentServer {
 
     /// Kiểm tra xem SSH Agent daemon có đang lắng nghe kết nối hay không.
     pub fn is_running(&self) -> bool {
-        self.running.load(Ordering::SeqCst)
+        self.server.is_running()
     }
 
     /// Đường dẫn Unix Domain Socket của SSH Agent.
@@ -276,71 +282,22 @@ impl SshAgentServer {
         &self.socket_path
     }
 
-    /// Khởi động luồng lắng nghe kết nối Unix Domain Socket của SSH Agent.
-    pub fn start(&mut self) {
-        if self.running.load(Ordering::SeqCst) {
-            return;
-        }
-        self.running.store(true, Ordering::SeqCst);
-
-        #[cfg(unix)]
-        {
-            let sock_path = self.socket_path.clone();
-            if let Some(parent) = Path::new(&sock_path).parent() {
-                let _ = std::fs::create_dir_all(parent);
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::PermissionsExt;
-                    let _ =
-                        std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
-                }
+    /// Khởi động luồng lắng nghe. Trả về `false` nếu không lắng nghe được; lý do nằm
+    /// trong [`Self::status_json`].
+    pub fn start(&mut self) -> bool {
+        let shared = Arc::clone(&self.shared);
+        let started = self.server.start(&self.socket_path, move |stream, peer| {
+            serve_stream(stream, &shared, AgentClient::new(peer.clone()));
+        });
+        self.start_error = started.as_ref().err().map(|e| {
+            if cfg!(windows) {
+                // Dịch vụ `ssh-agent` có sẵn của Windows giữ cùng tên pipe.
+                "Another SSH agent is running. Stop the Windows \"OpenSSH Authentication Agent\" service, then try again.".to_string()
+            } else {
+                e.to_string()
             }
-            let _ = std::fs::remove_file(&sock_path);
-
-            let Ok(listener) = UnixListener::bind(&sock_path) else {
-                self.running.store(false, Ordering::SeqCst);
-                return;
-            };
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let _ =
-                    std::fs::set_permissions(&sock_path, std::fs::Permissions::from_mode(0o600));
-            }
-            let _ = listener.set_nonblocking(true);
-
-            let running = Arc::clone(&self.running);
-            let shared = Arc::clone(&self.shared);
-            let conns = Arc::clone(&self.conns);
-            self.listener_handle = Some(thread::spawn(move || {
-                while running.load(Ordering::SeqCst) {
-                    match listener.accept() {
-                        Ok((stream, _)) => {
-                            let _ = stream.set_nonblocking(false);
-                            let shared_conn = Arc::clone(&shared);
-                            // Không có bản sao để đóng thì không phục vụ: luồng sẽ không thể dừng.
-                            let Ok(closer) = stream.try_clone() else {
-                                continue;
-                            };
-                            let handle = thread::spawn(move || {
-                                serve_stream(&stream, &shared_conn);
-                                let _ = stream.shutdown(std::net::Shutdown::Both);
-                            });
-                            let mut list = conns.lock().unwrap_or_else(|e| e.into_inner());
-                            list.retain(|c| !c.handle.is_finished());
-                            list.push(ActiveConn {
-                                handle,
-                                stream: closer,
-                            });
-                        }
-                        Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                            thread::sleep(Duration::from_millis(50));
-                        }
-                        Err(_) => break,
-                    }
-                }
-            }));
-        }
+        });
+        started.is_ok()
     }
 
     /// Dừng luồng lắng nghe socket và thu hồi khóa đang giữ trong Agent.
@@ -350,23 +307,13 @@ impl SshAgentServer {
 
     /// Ngừng nhận kết nối, xóa khóa và yêu cầu đóng các kết nối hiện có mà không chờ chúng.
     pub fn begin_stop(&mut self) -> StoppingConnections {
-        self.running.store(false, Ordering::SeqCst);
         self.shared.unlocked.store(false, Ordering::SeqCst);
         self.shared
             .keys
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clear();
-        if let Some(handle) = self.listener_handle.take() {
-            let _ = handle.join();
-            let _ = std::fs::remove_file(&self.socket_path);
-        }
-        let active = std::mem::take(&mut *self.conns.lock().unwrap_or_else(|e| e.into_inner()));
-        #[cfg(unix)]
-        for conn in &active {
-            let _ = conn.stream.shutdown(std::net::Shutdown::Both);
-        }
-        StoppingConnections(active)
+        self.server.begin_stop()
     }
 
     /// Trạng thái SSH Agent dưới dạng JSON: số khóa nạp được, và các mục có khóa
@@ -387,6 +334,10 @@ impl SshAgentServer {
         obj.insert("running", JsonValue::Bool(self.is_running()));
         obj.insert("loaded_keys", JsonValue::Number(loaded_keys as f64));
         obj.insert("problems", problems);
+        obj.insert(
+            "error",
+            JsonValue::String(self.start_error.clone().unwrap_or_default()),
+        );
         obj.insert("socket_path", JsonValue::String(self.socket_path.clone()));
         obj.to_json_string()
     }

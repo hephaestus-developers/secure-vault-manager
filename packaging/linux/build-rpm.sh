@@ -121,6 +121,13 @@ ln -sf /opt/secure-vault-manager/bin/svm \$RPM_BUILD_ROOT/usr/bin/svm
 ln -sf /opt/secure-vault-manager/bin/svm-cli \$RPM_BUILD_ROOT/usr/bin/svm-cli
 ln -sf /opt/secure-vault-manager/bin/svm-native-host \$RPM_BUILD_ROOT/usr/bin/svm-native-host
 
+mkdir -p \$RPM_BUILD_ROOT/usr/share/bash-completion/completions
+mkdir -p \$RPM_BUILD_ROOT/usr/share/zsh/site-functions
+mkdir -p \$RPM_BUILD_ROOT/usr/share/fish/vendor_completions.d
+"${SVM_BIN_DIR}/svm-cli" completions bash > \$RPM_BUILD_ROOT/usr/share/bash-completion/completions/svm-cli
+"${SVM_BIN_DIR}/svm-cli" completions zsh > \$RPM_BUILD_ROOT/usr/share/zsh/site-functions/_svm-cli
+"${SVM_BIN_DIR}/svm-cli" completions fish > \$RPM_BUILD_ROOT/usr/share/fish/vendor_completions.d/svm-cli.fish
+
 install -m 644 "${ROOT_DIR}/packaging/linux/io.github.hephaestus.svm.desktop" \$RPM_BUILD_ROOT/usr/share/applications/
 install -m 644 "${ROOT_DIR}/packaging/linux/io.github.hephaestus.svm.metainfo.xml" \$RPM_BUILD_ROOT/usr/share/metainfo/
 if [ -d "${ROOT_DIR}/packaging/linux/icons/hicolor" ]; then
@@ -145,6 +152,9 @@ sed 's|@SVM_NATIVE_HOST_PATH@|/opt/secure-vault-manager/bin/svm-native-host|g' \
 /usr/share/applications/io.github.hephaestus.svm.desktop
 /usr/share/metainfo/io.github.hephaestus.svm.metainfo.xml
 /usr/share/icons/hicolor/*
+/usr/share/bash-completion/completions/svm-cli
+/usr/share/zsh/site-functions/_svm-cli
+/usr/share/fish/vendor_completions.d/svm-cli.fish
 /etc/chromium/native-messaging-hosts/io.hephaestus.secure_vault_manager.json
 /etc/opt/chrome/native-messaging-hosts/io.hephaestus.secure_vault_manager.json
 /usr/lib/mozilla/native-messaging-hosts/io.hephaestus.secure_vault_manager.json

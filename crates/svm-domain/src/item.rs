@@ -70,6 +70,39 @@ impl VaultProfile {
     }
 }
 
+/// Cách SSH Agent dùng một khóa trong kho.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SshAgentMode {
+    /// Theo cài đặt chung về phê duyệt.
+    #[default]
+    Standard,
+    /// Hỏi trước mọi lần ký, không nhớ phê duyệt.
+    AlwaysAsk,
+    /// Không đưa khóa vào Agent.
+    Off,
+}
+
+impl SshAgentMode {
+    pub const ALL: [Self; 3] = [Self::Standard, Self::AlwaysAsk, Self::Off];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Standard => "standard",
+            Self::AlwaysAsk => "always_ask",
+            Self::Off => "off",
+        }
+    }
+
+    /// Giá trị lạ (từ bản mới hơn) được hiểu là luôn hỏi, không phải cho phép.
+    pub fn parse_str(s: &str) -> Self {
+        match s {
+            "" | "standard" => Self::Standard,
+            "off" => Self::Off,
+            _ => Self::AlwaysAsk,
+        }
+    }
+}
+
 /// Kích thước tối đa của ảnh PNG trong [`VaultItem::custom_icon`].
 pub const MAX_CUSTOM_ICON_BYTES: usize = 64 * 1024;
 
@@ -117,6 +150,10 @@ pub struct VaultItem {
     pub passkeys: Vec<PasskeyCredential>,
     /// Cờ đánh dấu khóa SSH đang nạp vào Agent.
     pub is_ssh_loaded: bool,
+    /// Cách SSH Agent dùng khóa này.
+    pub ssh_agent_mode: SshAgentMode,
+    /// Trợ lý AI (qua MCP) được chạy lệnh với mục `Environment` này.
+    pub ai_access: bool,
     /// Khóa riêng SSH dạng PEM (bí mật); passphrase của nó nằm trong `password`.
     pub ssh_private_key: String,
     /// Khóa công khai OpenSSH.
@@ -188,6 +225,8 @@ impl Default for VaultItem {
             has_totp: false,
             passkeys: Vec::new(),
             is_ssh_loaded: false,
+            ssh_agent_mode: SshAgentMode::default(),
+            ai_access: false,
             ssh_private_key: String::new(),
             ssh_public_key: String::new(),
             ssh_fingerprint: String::new(),
@@ -260,6 +299,10 @@ impl VaultItem {
         }
         if self.category != Category::SshKey {
             self.ssh_private_key.clear();
+            self.ssh_agent_mode = SshAgentMode::default();
+        }
+        if self.category != Category::Environment {
+            self.ai_access = false;
         }
         self.move_legacy_contact();
         self.tidy_ssh_private_key();
@@ -353,8 +396,20 @@ impl VaultItem {
         self.json(false)
     }
 
+    /// Ghi các tùy chọn cho công cụ developer, chỉ khi khác mặc định.
+    fn insert_access_options(&self, obj: &mut JsonValue) {
+        if self.ssh_agent_mode != SshAgentMode::default() {
+            let mode = self.ssh_agent_mode.as_str().to_string();
+            obj.insert("sshAgentMode", JsonValue::String(mode));
+        }
+        if self.ai_access {
+            obj.insert("aiAccess", JsonValue::Bool(true));
+        }
+    }
+
     fn json(&self, passkey_keys: bool) -> JsonValue {
         let mut obj = JsonValue::new_object();
+        self.insert_access_options(&mut obj);
         if !self.ssh_private_key.is_empty() {
             obj.insert(
                 "sshPrivateKey",
@@ -441,10 +496,11 @@ impl VaultItem {
 
     /// Chuyển đổi `VaultItem` sang JSON tóm tắt dùng cho danh sách (`list_items`),
     /// ẩn toàn bộ trường nhạy cảm (`password`, `totpSecret`, `cardNumber`, `cardCvv`, `notes`, `customFields`)
-    /// và chỉ giữ phần `summary()` của `cardDetails`, `identityDetails`, `serverDetails`, `wifiDetails`,
+    /// (mục `Environment` giữ tên biến, không có giá trị), và chỉ giữ phần `summary()` của `cardDetails`, `identityDetails`, `serverDetails`, `wifiDetails`,
     /// `bankAccountDetails` và `cryptoWalletDetails`.
     pub fn to_summary_json(&self) -> JsonValue {
         let mut obj = JsonValue::new_object();
+        self.insert_access_options(&mut obj);
         obj.insert("id", JsonValue::String(self.id.clone()));
         obj.insert("vaultId", JsonValue::String(self.vault_id.clone()));
         obj.insert("title", JsonValue::String(self.title.clone()));
@@ -512,6 +568,18 @@ impl VaultItem {
             "cryptoWalletDetails",
             self.crypto_wallet_details.summary().to_json(),
         );
+        // Tên biến không phải bí mật, và là thứ người dùng tìm theo.
+        if self.category == Category::Environment {
+            let mut names = JsonValue::new_array();
+            for field in &self.custom_fields {
+                let name = CustomField {
+                    value: String::new(),
+                    ..field.clone()
+                };
+                names.push(name.to_json());
+            }
+            obj.insert("customFields", names);
+        }
         obj.insert("createdAt", JsonValue::Number(self.created_at as f64));
         obj.insert("updatedAt", JsonValue::Number(self.updated_at as f64));
         obj.insert(
@@ -603,6 +671,8 @@ impl VaultItem {
             additional_websites,
             notes: val.get_string("notes").unwrap_or_default(),
             totp_secret,
+            ssh_agent_mode: SshAgentMode::parse_str(val.get_str_or("sshAgentMode", "")),
+            ai_access: val.get_bool_or("aiAccess", false),
             favorite: val.get_bool_or("isFavorite", val.get_bool_or("favorite", false)),
             archived: val.get_bool_or("isArchived", val.get_bool_or("archived", false)),
             trashed: val.get_bool_or("isDeleted", val.get_bool_or("trashed", false)),

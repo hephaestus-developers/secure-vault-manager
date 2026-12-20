@@ -15,6 +15,7 @@ pub mod category;
 pub mod crypto_wallet;
 pub mod custom_field;
 pub mod database;
+pub mod environment;
 pub mod error;
 pub mod field_list;
 pub mod identity;
@@ -22,6 +23,7 @@ pub mod item;
 pub mod json;
 pub mod passkey;
 pub mod private_key;
+pub mod secret_ref;
 pub mod server;
 pub mod suggestion;
 pub mod trash;
@@ -40,13 +42,17 @@ pub use crypto_wallet::{
 };
 pub use custom_field::{CustomField, FieldKind};
 pub use database::{database_type_id, database_type_name, DatabaseEngine, DATABASE_ENGINES};
+pub use environment::{env_field_kind, format_dotenv, is_env_name, parse_dotenv, EnvVar};
 pub use error::DomainError;
 pub use field_list::{parse_field_list, ListEntry};
 pub use identity::IdentityDetails;
-pub use item::{is_custom_icon, ItemRevision, VaultItem, VaultProfile, MAX_CUSTOM_ICON_BYTES};
+pub use item::{
+    is_custom_icon, ItemRevision, SshAgentMode, VaultItem, VaultProfile, MAX_CUSTOM_ICON_BYTES,
+};
 pub use json::JsonValue;
 pub use passkey::{generated_passkey_note, PasskeyCredential};
 pub use private_key::PrivateKeyPem;
+pub use secret_ref::{item_field, item_field_names, SecretRef, SECRET_REF_SCHEME};
 pub use server::ServerDetails;
 pub use suggestion::{
     field_suggestions, FieldSuggestion, FIELD_SUGGESTIONS, GROUP_ADDITIONAL, GROUP_INTERNET,

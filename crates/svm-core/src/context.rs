@@ -2,15 +2,15 @@
 
 use std::ffi::{c_char, CString};
 use std::sync::atomic::AtomicBool;
-use std::sync::{Arc, Condvar, Mutex};
-use std::time::{Duration, Instant};
+use std::sync::Mutex;
 
 use svm_bridge::BridgeServer;
-use svm_crypto::generate_uuid_v4;
-use svm_domain::JsonValue;
+use svm_ipc::{LocalServer, StoppingConnections};
 use svm_ssh_agent::SshAgentServer;
 use svm_transfer::ImportBundle;
 use svm_vault::{zeroize_vault_item, VaultService};
+
+use crate::approvals::{Answer, Approvals, PromptWaiter};
 
 pub(crate) const EVENT_VAULT_LOCKED: i32 = 1;
 pub(crate) const EVENT_VAULT_UNLOCKED: i32 = 2;
@@ -26,9 +26,10 @@ pub(crate) const EVENT_SETTINGS_CHANGED: i32 = 11;
 /// sensitive, wipes it after the user's clipboard timeout.
 pub(crate) const EVENT_CLIPBOARD_COPY: i32 = 12;
 
-pub(crate) struct PendingPromptEntry {
-    pub(crate) waiter: Arc<(Mutex<Option<bool>>, Condvar)>,
-}
+/// Một công cụ dòng lệnh cần kho, nhưng kho đang khóa: hiện màn hình mở khóa.
+pub(crate) const EVENT_UNLOCK_REQUEST: i32 = 13;
+/// Danh sách quyền đã cấp, nhật ký truy cập hoặc trạng thái kênh CLI thay đổi.
+pub(crate) const EVENT_ACCESS_CHANGED: i32 = 14;
 
 /// Con trỏ hàm callback nhận sự kiện từ Rust Core gửi lên giao diện người dùng.
 pub type SvmEventCallback = Option<
@@ -40,7 +41,12 @@ pub(crate) struct CoreRuntime {
     pub(crate) ssh_agent: SshAgentServer,
     pub(crate) bridge: BridgeServer,
     pub(crate) import_previews: Vec<(String, ImportBundle)>,
-    pub(crate) pending_prompts: Vec<(String, PendingPromptEntry)>,
+    pub(crate) pending_prompts: Vec<(String, PromptWaiter)>,
+    pub(crate) approvals: Approvals,
+    pub(crate) cli_server: LocalServer,
+    pub(crate) cli_error: String,
+    /// Đang dừng kênh CLI: không hỏi thêm câu nào.
+    pub(crate) stopping: bool,
 }
 
 impl CoreRuntime {
@@ -66,17 +72,34 @@ impl CoreRuntime {
     /// Dọn mọi thứ còn giữ bí mật sau khi kho đã khóa.
     pub(crate) fn after_lock(&mut self) {
         self.clear_import_previews();
+        self.approvals.clear();
         self.ssh_agent.sync_keys(false, &[], false);
     }
 
-    /// Dừng SSH Agent và từ chối các yêu cầu phê duyệt đang chờ.
-    pub(crate) fn begin_stop_ssh(&mut self) -> svm_ssh_agent::StoppingConnections {
-        let stopping = self.ssh_agent.begin_stop();
-        for (_, entry) in &self.pending_prompts {
-            let (lock, cvar) = &*entry.waiter;
-            *lock.lock().unwrap_or_else(|e| e.into_inner()) = Some(false);
-            cvar.notify_all();
+    /// Từ chối mọi câu hỏi đang chờ.
+    fn deny_pending_prompts(&self) {
+        for (_, waiter) in &self.pending_prompts {
+            let (lock, answered) = &**waiter;
+            *lock.lock().unwrap_or_else(|e| e.into_inner()) = Some(Answer {
+                approved: false,
+                remember: false,
+            });
+            answered.notify_all();
         }
+    }
+
+    /// Dừng kênh CLI và từ chối các yêu cầu phê duyệt đang chờ.
+    pub(crate) fn begin_stop_cli(&mut self) -> StoppingConnections {
+        self.stopping = true;
+        let connections = self.cli_server.begin_stop();
+        self.deny_pending_prompts();
+        connections
+    }
+
+    /// Dừng SSH Agent và từ chối các yêu cầu phê duyệt đang chờ.
+    pub(crate) fn begin_stop_ssh(&mut self) -> StoppingConnections {
+        let stopping = self.ssh_agent.begin_stop();
+        self.deny_pending_prompts();
         stopping
     }
 }
@@ -88,85 +111,10 @@ pub(crate) unsafe fn sync_ssh_agent(ctx: *mut SvmContext) {
     if let Ok(mut rt) = (*ctx).runtime.lock() {
         if !rt.vault_service.is_unlocked() {
             rt.clear_import_previews();
+            rt.approvals.clear();
         }
         rt.sync_ssh_keys();
     }
-}
-
-pub(crate) fn request_ssh_approval(ctx_raw: usize, key_comment: &str, fingerprint: &str) -> bool {
-    let ctx = ctx_raw as *const SvmContext;
-    if ctx.is_null() {
-        return false;
-    }
-    let has_cb = unsafe { (*ctx).event_callback.is_some() };
-    if !has_cb {
-        return false;
-    }
-
-    let req_id = format!("prm-{}", generate_uuid_v4());
-    let mut info = JsonValue::new_object();
-    info.insert("request_id", JsonValue::String(req_id.clone()));
-    info.insert("kind", JsonValue::String("ssh_sign".to_string()));
-    info.insert(
-        "title",
-        JsonValue::String("SSH Signing Request".to_string()),
-    );
-    info.insert("key", JsonValue::String(key_comment.to_string()));
-    info.insert("fingerprint", JsonValue::String(fingerprint.to_string()));
-    let info_json = info.to_json_string();
-
-    let waiter = Arc::new((Mutex::new(None), Condvar::new()));
-    if let Ok(mut rt) = unsafe { (*ctx).runtime.lock() } {
-        if !rt.ssh_agent.is_running() {
-            return false;
-        }
-        rt.pending_prompts.push((
-            req_id.clone(),
-            PendingPromptEntry {
-                waiter: Arc::clone(&waiter),
-            },
-        ));
-    } else {
-        return false;
-    }
-
-    unsafe {
-        (*ctx).emit_event(EVENT_PROMPT, &info_json);
-    }
-
-    let (lock, cvar) = &*waiter;
-    let deadline = Instant::now() + Duration::from_secs(30);
-    let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
-    while guard.is_none() {
-        let now = Instant::now();
-        if now >= deadline {
-            break;
-        }
-        let res = cvar
-            .wait_timeout(guard, deadline - now)
-            .unwrap_or_else(|e| e.into_inner());
-        guard = res.0;
-        if res.1.timed_out() {
-            break;
-        }
-    }
-
-    let approved = guard.unwrap_or(false);
-    drop(guard);
-
-    if let Ok(mut rt) = unsafe { (*ctx).runtime.lock() } {
-        let had = rt.pending_prompts.iter().any(|(id, _)| id == &req_id);
-        rt.pending_prompts.retain(|(id, _)| id != &req_id);
-        if had {
-            let mut cancel_obj = JsonValue::new_object();
-            cancel_obj.insert("request_id", JsonValue::String(req_id));
-            unsafe {
-                (*ctx).emit_event(EVENT_PROMPT_CANCELLED, &cancel_obj.to_json_string());
-            }
-        }
-    }
-
-    approved
 }
 
 /// Ngữ cảnh hoàn chỉnh của ứng dụng đại diện cho một phiên làm việc runtime.
@@ -188,14 +136,19 @@ unsafe impl Sync for SvmContext {}
 impl Drop for SvmContext {
     /// Luồng kết nối giữ con trỏ tới ngữ cảnh này: phải kết thúc hết trước khi giải phóng bộ nhớ.
     fn drop(&mut self) {
-        let (bridge, ssh) = {
+        let (bridge, ssh, cli) = {
             let mut rt = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
-            let pair = (rt.bridge.begin_stop(), rt.begin_stop_ssh());
+            let stopping = (
+                rt.bridge.begin_stop(),
+                rt.begin_stop_ssh(),
+                rt.begin_stop_cli(),
+            );
             rt.clear_import_previews();
-            pair
+            stopping
         };
         bridge.wait();
         ssh.wait();
+        cli.wait();
     }
 }
 

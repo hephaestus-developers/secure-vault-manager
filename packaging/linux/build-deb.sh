@@ -112,6 +112,14 @@ ln -sf "/opt/secure-vault-manager/bin/svm" "${STAGING_DIR}/usr/bin/svm"
 ln -sf "/opt/secure-vault-manager/bin/svm-cli" "${STAGING_DIR}/usr/bin/svm-cli"
 ln -sf "/opt/secure-vault-manager/bin/svm-native-host" "${STAGING_DIR}/usr/bin/svm-native-host"
 
+# Tự hoàn thành lệnh svm-cli cho bash, zsh và fish
+install -d "${STAGING_DIR}/usr/share/bash-completion/completions" \
+    "${STAGING_DIR}/usr/share/zsh/vendor-completions" \
+    "${STAGING_DIR}/usr/share/fish/vendor_completions.d"
+"${SVM_BIN_DIR}/svm-cli" completions bash > "${STAGING_DIR}/usr/share/bash-completion/completions/svm-cli"
+"${SVM_BIN_DIR}/svm-cli" completions zsh > "${STAGING_DIR}/usr/share/zsh/vendor-completions/_svm-cli"
+"${SVM_BIN_DIR}/svm-cli" completions fish > "${STAGING_DIR}/usr/share/fish/vendor_completions.d/svm-cli.fish"
+
 # 5. Cài đặt Desktop Entry & AppStream Metadata
 install -m 644 "${ROOT_DIR}/packaging/linux/io.github.hephaestus.svm.desktop" "${STAGING_DIR}/usr/share/applications/io.github.hephaestus.svm.desktop"
 install -m 644 "${ROOT_DIR}/packaging/linux/io.github.hephaestus.svm.metainfo.xml" "${STAGING_DIR}/usr/share/metainfo/io.github.hephaestus.svm.metainfo.xml"

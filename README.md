@@ -24,13 +24,16 @@ Không cần tài khoản. Không đồng bộ đám mây. Không theo dõi.
 | **Tự động điền** | Điền và lưu mật khẩu trên Chrome, Edge, Brave và Firefox |
 | **Passkey** | Đăng nhập trang web mà không cần mật khẩu |
 | **Mã 2FA** | Tạo mã dùng một lần, quét mã QR ngay trên trang web |
-| **SSH Agent** | Dùng khóa Ed25519 và RSA, kể cả khóa có passphrase, và duyệt từng lần ký (Linux, macOS) |
+| **SSH Agent** | Dùng khóa Ed25519, ECDSA và RSA để đăng nhập SSH và ký Git, duyệt từng lần ký |
+| **Environments** | Giữ biến môi trường trong kho, đưa vào lệnh khi chạy thay cho tệp `.env` |
+| **Dòng lệnh** | `svm-cli` dùng kho đang mở trong ứng dụng, bạn duyệt thay vì nhập mật khẩu |
+| **Trợ lý AI (MCP)** | Trợ lý xin chạy lệnh với bí mật bạn chia sẻ mà không nhìn thấy giá trị trong kho |
 | **Mở khóa nhanh** | Dùng vân tay, Touch ID, Windows Hello hoặc mật khẩu hệ điều hành |
 | **Nhập dữ liệu** | Từ bản sao lưu `.svm` hoặc tệp `.json` do chính ứng dụng xuất |
 | **Chia sẻ bản sao lưu** | Gửi bản sao lưu cho kho của người khác mà không cần chia sẻ mật khẩu |
 | **Giao diện** | Tiếng Việt và tiếng Anh, nền sáng và tối. Tiện ích trình duyệt dùng theo ứng dụng |
 
-**Chín loại mục:** đăng nhập, passkey, thẻ, giấy tờ cá nhân, ghi chú, khóa SSH, cơ sở dữ liệu, máy chủ và Wi-Fi. Bạn có thể thêm trường riêng cho từng mục: văn bản, văn bản ẩn, Có/Không hoặc ngày.
+**Mười một loại mục:** đăng nhập, thẻ, giấy tờ cá nhân, ghi chú, khóa SSH, cơ sở dữ liệu, máy chủ, Wi-Fi, tài khoản ngân hàng, ví tiền mã hóa và môi trường. Bạn có thể thêm trường riêng cho từng mục: văn bản, văn bản ẩn, Có/Không hoặc ngày.
 
 ## Cài đặt
 
@@ -155,7 +158,30 @@ svm-cli password generate --length 24            # Tạo mật khẩu
 svm-cli export --format svm --output backup.svm  # Sao lưu có mã hóa
 ```
 
-Lệnh nào cần mở kho thì cần Master Password: đặt `--password` trước tên lệnh, hoặc dùng biến môi trường `SVM_MASTER_PASSWORD`. Chạy `svm-cli help` để xem tất cả lệnh.
+Bật **Cài đặt › Nhà phát triển › Cho phép truy cập từ dòng lệnh** để dùng kho đang mở trong ứng dụng: ứng dụng hỏi bạn duyệt, không cần Master Password. Khi không có ứng dụng, lệnh hỏi Master Password; trong script, dùng `--password-stdin` hoặc biến môi trường `SVM_MASTER_PASSWORD`. `export`, `import` và `identity` luôn cần Master Password. Chạy `svm-cli help` để xem tất cả lệnh.
+
+### Dành cho developer
+
+```bash
+# Đọc một giá trị. Trong ứng dụng, bấm nút liên kết cạnh một trường để lấy tham chiếu
+svm-cli read "svm://Work/Postgres/password"
+
+# Nhập tệp .env vào kho, rồi chạy lệnh với các biến đó
+svm-cli env create Staging --from .env
+svm-cli run --env Staging -- npm start
+
+# Điền bí mật vào tệp mẫu có {{ svm://Work/Postgres/password }}
+svm-cli inject --in config.tpl.yml --out config.yml
+
+# Ký commit của repository này bằng khóa SSH trong kho, rồi kiểm tra thiết lập
+svm-cli ssh git-setup --key "GitHub"
+svm-cli ssh doctor
+
+# Kết nối trợ lý AI: in lệnh hoặc cấu hình cần thêm
+svm-cli mcp config --client claude-code
+```
+
+Trợ lý AI chỉ dùng được những môi trường bạn bật **Cho phép trợ lý AI**, và bạn duyệt từng lệnh. Hãy đọc kỹ trước khi duyệt: lệnh đã chạy có thể làm bất cứ điều gì với bí mật nhận được.
 
 ## Bảo mật và quyền riêng tư
 
@@ -170,7 +196,7 @@ Lệnh nào cần mở kho thì cần Master Password: đặt `--password` trư�
 **Giới hạn cần biết**
 
 - Ứng dụng không bảo vệ được máy đã nhiễm mã độc hoặc bị người khác chiếm quyền quản trị.
-- Khi kho đang mở, chương trình khác chạy bằng tài khoản của bạn có thể kết nối tới ứng dụng và lấy mật khẩu.
+- Khi kho đang mở, chương trình độc hại chạy bằng tài khoản của bạn vẫn có thể lấy được mật khẩu.
 - Dự án chưa được kiểm tra bảo mật độc lập.
 
 Đọc thêm: [Chính sách quyền riêng tư](PRIVACY_POLICY.md) · [Mô hình đe dọa](docs/09.%20Threat%20Model.md) · [Định dạng kho](docs/05.%20Vault%20File%20Format.md)

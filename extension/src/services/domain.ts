@@ -15,6 +15,7 @@ export type Category =
   | "software_license"
   | "bank_account"
   | "crypto_wallet"
+  | "environment"
   /** Only from apps before vault v4; passkeys are now part of logins. */
   | "passkey";
 

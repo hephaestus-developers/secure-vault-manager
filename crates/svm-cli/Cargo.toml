@@ -17,3 +17,11 @@ svm-vault = { path = "../svm-vault" }
 svm-totp = { path = "../svm-totp" }
 svm-transfer = { path = "../svm-transfer" }
 svm-ssh-agent = { path = "../svm-ssh-agent" }
+svm-ipc = { path = "../svm-ipc" }
+rpassword = "7.5.5"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2.191"
+
+[dev-dependencies]
+svm-core = { path = "../svm-core" }

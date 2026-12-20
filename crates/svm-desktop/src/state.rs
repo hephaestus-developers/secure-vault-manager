@@ -213,6 +213,9 @@ impl AppState {
         if self.setting_bool("ssh_agent_enabled", false) {
             let _ = self.core.start_ssh_agent();
         }
+        if self.setting_bool("cli_access_enabled", false) {
+            let _ = self.core.start_cli_channel();
+        }
     }
 
     fn enable_bridge(&self) {
@@ -227,10 +230,11 @@ impl AppState {
     /// Stops the background services; call before the process exits.
     pub fn shutdown(&mut self) {
         for request in self.pending_prompts.drain(..) {
-            self.core.prompt_respond(&request.request_id, false);
+            self.core.prompt_respond(&request.request_id, false, false);
         }
         let _ = self.core.stop_bridge();
         let _ = self.core.stop_ssh_agent();
+        let _ = self.core.stop_cli_channel();
     }
 
     pub fn set_bridge_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
@@ -256,9 +260,28 @@ impl AppState {
         cx.notify();
     }
 
-    pub fn respond_prompt(&mut self, request_id: &str, approved: bool, cx: &mut Context<Self>) {
+    pub fn set_cli_access_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.set_setting("cli_access_enabled", JsonValue::Bool(enabled));
+        let result = if enabled {
+            self.core.start_cli_channel()
+        } else {
+            self.core.stop_cli_channel()
+        };
+        if let Err(err) = result {
+            eprintln!("[state] command line access toggle failed: {err}");
+        }
+        cx.notify();
+    }
+
+    pub fn respond_prompt(
+        &mut self,
+        request_id: &str,
+        approved: bool,
+        remember: bool,
+        cx: &mut Context<Self>,
+    ) {
         self.pending_prompts.retain(|p| p.request_id != request_id);
-        self.core.prompt_respond(request_id, approved);
+        self.core.prompt_respond(request_id, approved, remember);
         cx.notify();
     }
 
@@ -350,6 +373,11 @@ impl AppState {
                 self.pending_prompts.retain(|p| p.request_id != id);
                 cx.notify();
             }
+            CoreEvent::UnlockRequested => {
+                if !self.unlocked {
+                    cx.emit(AppEvent::NeedWindow);
+                }
+            }
             CoreEvent::ServicesChanged => cx.notify(),
             CoreEvent::SettingsChanged => self.settings = self.core.settings(),
             CoreEvent::ClipboardCopy(request) => {
@@ -372,6 +400,8 @@ impl AppState {
             .core
             .take_passkey_migration()
             .map(|(merged, converted)| migration_notice(merged, converted));
+        // Some settings are kept inside the vault.
+        self.settings = self.core.settings();
         self.refresh_vaults();
         self.unlocked = true;
         self.last_activity = Instant::now();

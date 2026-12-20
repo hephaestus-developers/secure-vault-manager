@@ -10,6 +10,7 @@ use svm_crypto::{
     generate_password as crypto_generate_password, generate_uuid_v4, HybridPublicKey,
 };
 use svm_domain::{Category, JsonValue, VaultItem, VaultProfile};
+use svm_ipc::{channel_address, LocalServer, CLI_CHANNEL};
 use svm_ssh_agent::{complete_ssh_item, SshAgentServer};
 use svm_storage::VaultStorage;
 use svm_totp::generate_totp as totp_generate;
@@ -19,8 +20,9 @@ use svm_transfer::{
 };
 use svm_vault::VaultService;
 
+use crate::approvals::{ask_ssh_sign, Answer, Approvals};
 use crate::context::{
-    request_ssh_approval, CoreRuntime, SvmContext, SvmEventCallback, EVENT_BRIDGE_STATUS,
+    CoreRuntime, SvmContext, SvmEventCallback, EVENT_ACCESS_CHANGED, EVENT_BRIDGE_STATUS,
     EVENT_ITEMS_CHANGED, EVENT_SETTINGS_CHANGED, EVENT_SSH_STATUS, EVENT_VAULT_LOCKED,
     EVENT_VAULT_UNLOCKED,
 };
@@ -84,6 +86,10 @@ pub fn create_context(data_dir: &str) -> Box<FfiContext> {
         bridge: BridgeServer::new(effective_dir),
         import_previews: Vec::new(),
         pending_prompts: Vec::new(),
+        approvals: Approvals::default(),
+        cli_server: LocalServer::default(),
+        cli_error: String::new(),
+        stopping: false,
     };
 
     Box::new(FfiContext {
@@ -792,16 +798,20 @@ impl FfiContext {
 
         let ctx_raw = &self.inner as *const SvmContext as usize;
         rt.ssh_agent
-            .set_approval_callback(move |comment, fp| request_ssh_approval(ctx_raw, comment, fp));
+            .set_approval_callback(move |request| ask_ssh_sign(ctx_raw, request));
         rt.ssh_agent.sync_keys(
             rt.vault_service.is_unlocked(),
             rt.vault_service.items(),
             rt.vault_service.ssh_prompt_approval(),
         );
-        rt.ssh_agent.start();
+        let started = rt.ssh_agent.start();
         self.inner
-            .emit_event(EVENT_SSH_STATUS, "{\"running\":true}");
-        ffi_bool_ok(true)
+            .emit_event(EVENT_SSH_STATUS, &format!("{{\"running\":{started}}}"));
+        if started {
+            ffi_bool_ok(true)
+        } else {
+            ffi_bool_err("The SSH agent could not start")
+        }
     }
 
     pub fn stop_ssh_agent(&mut self) -> ffi::FfiBoolResult {
@@ -815,6 +825,70 @@ impl FfiContext {
         self.inner
             .emit_event(EVENT_SSH_STATUS, "{\"running\":false}");
         ffi_bool_ok(true)
+    }
+
+    /// Mở kênh cho `svm-cli` và MCP.
+    pub fn start_cli_channel(&mut self) -> ffi::FfiBoolResult {
+        self.start_cli_channel_at(&channel_address(CLI_CHANNEL))
+    }
+
+    pub(crate) fn start_cli_channel_at(&mut self, address: &str) -> ffi::FfiBoolResult {
+        let ctx_raw = &self.inner as *const SvmContext as usize;
+        let Ok(mut rt) = self.inner.runtime.lock() else {
+            return ffi_bool_err("Runtime mutex poisoned");
+        };
+        rt.stopping = false;
+        let started = rt.cli_server.start(address, move |stream, peer| {
+            crate::cli_requests::serve(ctx_raw, stream, peer);
+        });
+        rt.cli_error = started
+            .as_ref()
+            .err()
+            .map(ToString::to_string)
+            .unwrap_or_default();
+        drop(rt);
+        self.inner.emit_event(EVENT_ACCESS_CHANGED, "{}");
+        match started {
+            Ok(()) => ffi_bool_ok(true),
+            Err(e) => ffi_bool_err(e),
+        }
+    }
+
+    /// Đóng kênh cho `svm-cli`; các yêu cầu đang chờ bị từ chối.
+    pub fn stop_cli_channel(&mut self) -> ffi::FfiBoolResult {
+        let stopping = {
+            let Ok(mut rt) = self.inner.runtime.lock() else {
+                return ffi_bool_err("Runtime mutex poisoned");
+            };
+            rt.approvals.revoke("");
+            rt.begin_stop_cli()
+        };
+        stopping.wait();
+        if let Ok(mut rt) = self.inner.runtime.lock() {
+            rt.stopping = false;
+        }
+        self.inner.emit_event(EVENT_ACCESS_CHANGED, "{}");
+        ffi_bool_ok(true)
+    }
+
+    /// Trạng thái kênh CLI, các quyền đang cấp và nhật ký truy cập.
+    pub fn access_status(&self) -> ffi::FfiStringResult {
+        let Ok(mut rt) = self.inner.runtime.lock() else {
+            return ffi_str_err("Runtime mutex poisoned");
+        };
+        let mut out = JsonValue::new_object();
+        out.insert("running", JsonValue::Bool(rt.cli_server.is_running()));
+        out.insert("error", JsonValue::String(rt.cli_error.clone()));
+        rt.approvals.write_json(&mut out);
+        ffi_str_ok(out.to_json_string())
+    }
+
+    /// Thu hồi một quyền đã cấp, hoặc tất cả khi `grant_id` rỗng.
+    pub fn revoke_access(&mut self, grant_id: &str) {
+        if let Ok(mut rt) = self.inner.runtime.lock() {
+            rt.approvals.revoke(grant_id);
+        }
+        self.inner.emit_event(EVENT_ACCESS_CHANGED, "{}");
     }
 
     pub fn ssh_agent_status(&self) -> ffi::FfiStringResult {
@@ -879,7 +953,19 @@ impl FfiContext {
             return ffi_str_err("Runtime mutex poisoned");
         };
 
-        ffi_str_ok(rt.vault_service.storage().load_settings())
+        let text = rt.vault_service.storage().load_settings();
+        let Some(mut settings) = JsonValue::parse(&text)
+            .ok()
+            .filter(|_| rt.vault_service.is_unlocked())
+        else {
+            return ffi_str_ok(text);
+        };
+        // Giá trị thật nằm trong phần mã hóa của kho.
+        settings.insert(
+            "ssh_prompt_approval",
+            JsonValue::Bool(rt.vault_service.ssh_prompt_approval()),
+        );
+        ffi_str_ok(settings.to_json_string())
     }
 
     pub fn save_settings(&mut self, settings_json: &str) -> ffi::FfiBoolResult {
@@ -887,6 +973,16 @@ impl FfiContext {
             return ffi_bool_err("Runtime mutex poisoned");
         };
 
+        let ssh_prompt = JsonValue::parse(settings_json)
+            .ok()
+            .and_then(|s| s.get("ssh_prompt_approval")?.as_bool());
+        if let Some(ask) = ssh_prompt {
+            if rt.vault_service.is_unlocked() && ask != rt.vault_service.ssh_prompt_approval() {
+                if let Err(e) = rt.vault_service.set_ssh_prompt_approval(ask) {
+                    return ffi_bool_err(e.message());
+                }
+            }
+        }
         rt.vault_service.apply_settings_json(settings_json);
         let is_unlocked = rt.vault_service.is_unlocked();
         let items = rt.vault_service.items();
@@ -933,7 +1029,13 @@ impl FfiContext {
         ))
     }
 
-    pub fn prompt_respond(&mut self, request_id: &str, approved: bool) -> ffi::FfiBoolResult {
+    /// Trả lời một câu hỏi phê duyệt; `remember` nhớ câu đồng ý trong số phút đã cài đặt.
+    pub fn prompt_respond(
+        &mut self,
+        request_id: &str,
+        approved: bool,
+        remember: bool,
+    ) -> ffi::FfiBoolResult {
         let Ok(rt) = self.inner.runtime.lock() else {
             return ffi_bool_err("Runtime mutex poisoned");
         };
@@ -942,12 +1044,12 @@ impl FfiContext {
             .pending_prompts
             .iter()
             .find(|(id, _)| id == request_id)
-            .map(|(_, e)| std::sync::Arc::clone(&e.waiter));
+            .map(|(_, waiter)| std::sync::Arc::clone(waiter));
 
         if let Some(waiter) = found {
             let (lock, cvar) = &*waiter;
             let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
-            *guard = Some(approved);
+            *guard = Some(Answer { approved, remember });
             cvar.notify_all();
             ffi_bool_ok(true)
         } else {

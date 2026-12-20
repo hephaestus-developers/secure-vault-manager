@@ -1,16 +1,25 @@
 //! Quản lý vòng đời kho dữ liệu (`VaultService`), phiên mở khóa trong RAM, khóa DEK và hồ sơ Vault.
 
+use std::path::Path;
+use std::time::Duration;
+
 use svm_crypto::{
     generate_recovery_key, hex_decode, hex_encode, mem_lock, mem_unlock, random_bytes,
     zeroize_slice, zeroize_string, HybridPublicKey, HybridSecretKey,
 };
 use svm_domain::{DomainError, ItemRevision, JsonValue, TrashItem, VaultItem, VaultProfile};
 use svm_storage::header::VAULT_VERSION;
-use svm_storage::{VaultHeader, VaultStorage};
+use svm_storage::{VaultHeader, VaultLock, VaultStorage};
 
 use crate::attachment::AttachmentMeta;
 use crate::defaults::{build_default_vaults, current_timestamp_ms};
 use crate::migration::{migrate_legacy_passkeys, MigrationReport};
+
+/// Thời gian chờ tiến trình khác nhả quyền ghi kho (một lệnh `svm-cli` mất khoảng 1 giây).
+const LOCK_WAIT: Duration = Duration::from_secs(3);
+
+const BUSY_MESSAGE: &str = "Another Secure Vault Manager process has this vault open. \
+     Lock or close it, then try again.";
 
 /// Xóa trắng mọi trường của một mục trong bộ nhớ.
 pub fn zeroize_vault_item(item: &mut VaultItem) {
@@ -81,9 +90,20 @@ pub struct VaultService {
     pub(crate) auto_lock_minutes: u32,
     pub(crate) auto_empty_trash: bool,
     pub(crate) ssh_prompt_approval: bool,
+    /// Lựa chọn lưu trong phần mã hóa của kho. Nó thắng `settings.json`, vì chương
+    /// trình khác sửa được tệp đó để tắt hỏi duyệt.
+    ssh_prompt_in_vault: Option<bool>,
+    pub(crate) approval_minutes: u32,
+    pub(crate) mcp_enabled: bool,
     pub(crate) favicon_fetch_enabled: bool,
     /// Passkey cũ vừa được chuyển vào tài khoản lúc mở khóa; chờ báo cho người dùng.
     pub(crate) migration_report: Option<MigrationReport>,
+    /// Quyền ghi kho, giữ từ lúc mở khóa đến lúc khóa.
+    write_lock: Option<VaultLock>,
+    /// Khi tiến trình khác giữ quyền ghi: mở chỉ đọc thay vì báo lỗi.
+    read_only_if_busy: bool,
+    /// Phiên này không có quyền ghi: mọi thao tác ghi đều bị từ chối.
+    read_only: bool,
 }
 
 impl VaultService {
@@ -111,11 +131,69 @@ impl VaultService {
             auto_lock_minutes: 15,
             auto_empty_trash: false,
             ssh_prompt_approval: true,
+            ssh_prompt_in_vault: None,
+            approval_minutes: 10,
+            mcp_enabled: false,
             favicon_fetch_enabled: false,
             migration_report: None,
+            write_lock: None,
+            read_only_if_busy: false,
+            read_only: false,
         };
         svc.apply_settings_json(&initial_settings);
         svc
+    }
+
+    /// Cho phép mở kho chỉ đọc khi tiến trình khác đang mở kho để ghi.
+    pub fn allow_read_only(mut self) -> Self {
+        self.read_only_if_busy = true;
+        self
+    }
+
+    /// Phiên hiện tại chỉ được đọc vì tiến trình khác đang giữ quyền ghi.
+    pub fn is_read_only(&self) -> bool {
+        self.read_only
+    }
+
+    /// Lỗi trả về khi không được ghi kho.
+    pub(crate) fn ensure_writable(&self) -> Result<(), DomainError> {
+        if self.read_only {
+            return Err(DomainError::Conflict(BUSY_MESSAGE.to_string()));
+        }
+        Ok(())
+    }
+
+    /// Chạy `open` (đọc tệp kho vào RAM) trong khi giữ quyền ghi. Xin quyền **trước**
+    /// khi đọc, để bản trong RAM không cũ hơn tệp. Vẫn khóa sau đó thì trả lại quyền.
+    fn with_session<T>(
+        &mut self,
+        open: impl FnOnce(&mut Self) -> Result<T, DomainError>,
+    ) -> Result<T, DomainError> {
+        if self.write_lock.is_none() && !self.read_only {
+            let base = Path::new(&self.storage.base_path);
+            let wait = if self.read_only_if_busy {
+                Duration::ZERO
+            } else {
+                LOCK_WAIT
+            };
+            self.write_lock = VaultLock::acquire(base, wait)?;
+            if self.write_lock.is_none() {
+                if !self.read_only_if_busy {
+                    return Err(DomainError::Conflict(BUSY_MESSAGE.to_string()));
+                }
+                self.read_only = true;
+            }
+        }
+        let result = open(self);
+        if !self.unlocked {
+            self.end_session();
+        }
+        result
+    }
+
+    fn end_session(&mut self) {
+        self.write_lock = None;
+        self.read_only = false;
     }
 
     /// Tham chiếu tới đối tượng `VaultStorage`.
@@ -178,13 +256,18 @@ impl VaultService {
         zeroize_slice(&mut self.dek);
         self.idle_ms = 0;
         self.migration_report = None;
+        self.ssh_prompt_in_vault = None;
         self.unlocked = false;
+        self.end_session();
     }
 
     /// Xóa toàn bộ dữ liệu trong RAM, sao lưu an toàn kho cũ và đặt lại trạng thái chưa cấu hình.
     pub fn reset_vault(&mut self) -> Result<Option<std::path::PathBuf>, DomainError> {
         self.lock();
-        self.storage.backup_and_reset_vault()
+        self.with_session(|svc| {
+            svc.ensure_writable()?;
+            svc.storage.backup_and_reset_vault()
+        })
     }
 
     /// Lấy Emergency Recovery Key (chỉ khi kho đang mở khóa).
@@ -254,6 +337,12 @@ impl VaultService {
             if obj.get("ssh_prompt_approval").is_some() {
                 self.ssh_prompt_approval = obj.get_bool_or("ssh_prompt_approval", true);
             }
+            if let Some(minutes) = obj.get("approval_minutes").and_then(|v| v.as_i64()) {
+                self.approval_minutes = minutes.clamp(1, 480) as u32;
+            }
+            if obj.get("mcp_enabled").is_some() {
+                self.mcp_enabled = obj.get_bool_or("mcp_enabled", false);
+            }
             if obj.get("favicon_fetch_enabled").is_some() {
                 self.favicon_fetch_enabled = obj.get_bool_or("favicon_fetch_enabled", false);
             }
@@ -262,7 +351,28 @@ impl VaultService {
 
     /// Trạng thái chính sách yêu cầu xác nhận trước khi ký yêu cầu SSH.
     pub fn ssh_prompt_approval(&self) -> bool {
-        self.ssh_prompt_approval
+        self.ssh_prompt_in_vault.unwrap_or(self.ssh_prompt_approval)
+    }
+
+    /// Ghi lựa chọn của người dùng vào kho; cần kho đang mở.
+    pub fn set_ssh_prompt_approval(&mut self, ask: bool) -> Result<(), DomainError> {
+        if !self.unlocked {
+            return Err(DomainError::Locked);
+        }
+        let previous = self.ssh_prompt_in_vault.replace(ask);
+        self.persist().inspect_err(|_| {
+            self.ssh_prompt_in_vault = previous;
+        })
+    }
+
+    /// Số phút nhớ một lần phê duyệt truy cập.
+    pub fn approval_minutes(&self) -> u32 {
+        self.approval_minutes
+    }
+
+    /// Cho phép trợ lý AI kết nối qua MCP.
+    pub fn mcp_enabled(&self) -> bool {
+        self.mcp_enabled
     }
 
     /// Trạng thái cho phép tải Favicon website từ xa (opt-in, mặc định tắt để bảo vệ quyền riêng tư).
@@ -293,6 +403,11 @@ impl VaultService {
                 JsonValue::String(self.pq_identity_seed.clone()),
             );
         }
+
+        root.insert(
+            "sshPromptApproval",
+            JsonValue::Bool(self.ssh_prompt_approval()),
+        );
 
         let mut v_arr = JsonValue::new_array();
         for v in &self.vaults {
@@ -341,6 +456,7 @@ impl VaultService {
         let root = JsonValue::parse(json_str).map_err(DomainError::Parse)?;
         self.recovery_key = root.get_string("recoveryKey").unwrap_or_default();
         self.pq_identity_seed = root.get_string("pqIdentitySeed").unwrap_or_default();
+        self.ssh_prompt_in_vault = root.get("sshPromptApproval").and_then(|v| v.as_bool());
 
         if let Some(arr) = root.get("vaults").and_then(|v| v.as_array()) {
             let mut parsed = Vec::new();
@@ -434,6 +550,9 @@ impl VaultService {
     /// Ghi ngay sau khi mở khóa nếu tệp còn định dạng cũ hoặc dữ liệu vừa được
     /// chuyển đổi, để tệp trên đĩa không lệch với RAM.
     fn persist_upgrades(&mut self) {
+        if self.read_only {
+            return;
+        }
         let legacy_format =
             matches!(self.storage.vault_format_version(), Some(v) if v < VAULT_VERSION);
         if legacy_format || self.migration_report.is_some() {
@@ -442,6 +561,7 @@ impl VaultService {
     }
 
     pub(crate) fn persist(&self) -> Result<(), DomainError> {
+        self.ensure_writable()?;
         if let Some(ref header) = self.header {
             let mut payload = self.serialize_state();
             let res = self.storage.save_vault_payload(header, &self.dek, &payload);
@@ -471,6 +591,14 @@ impl VaultService {
 
     /// Tạo mới một Vault hoặc khởi tạo kho lần đầu từ Onboarding.
     pub fn create_vault(
+        &mut self,
+        name_or_json: &str,
+        password: &str,
+    ) -> Result<String, DomainError> {
+        self.with_session(|svc| svc.create_vault_inner(name_or_json, password))
+    }
+
+    fn create_vault_inner(
         &mut self,
         name_or_json: &str,
         password: &str,
@@ -566,6 +694,16 @@ impl VaultService {
         vault_id_or_mode: &str,
         password_or_payload: &str,
     ) -> Result<(), DomainError> {
+        self.with_session(|svc| {
+            svc.unlock_with_credentials_inner(vault_id_or_mode, password_or_payload)
+        })
+    }
+
+    fn unlock_with_credentials_inner(
+        &mut self,
+        vault_id_or_mode: &str,
+        password_or_payload: &str,
+    ) -> Result<(), DomainError> {
         if !self.storage.vault_exists() {
             return Err(DomainError::NotFound(
                 "Vault has not been initialized".to_string(),
@@ -619,7 +757,7 @@ impl VaultService {
         self.unlocked = true;
         self.upgrade_kdf_if_needed(Some(password_or_payload));
         self.persist_upgrades();
-        if self.auto_empty_trash {
+        if self.auto_empty_trash && !self.read_only {
             let _ = self.purge_expired_trash(30);
         }
         Ok(())
@@ -629,6 +767,9 @@ impl VaultService {
     /// Khe Master chỉ nâng được khi biết mật khẩu; khe Recovery dùng khóa khôi phục lưu trong
     /// payload. Nếu ghi đĩa thất bại, giữ header cũ và thử lại ở lần mở khóa sau.
     fn upgrade_kdf_if_needed(&mut self, master_password: Option<&str>) {
+        if self.read_only {
+            return;
+        }
         let Some(old) = self.header.clone() else {
             return;
         };
@@ -713,6 +854,10 @@ impl VaultService {
 
     /// Hoàn tất mở khóa sinh trắc học sau khi người dùng đã xác thực với hệ điều hành.
     pub fn unlock_biometric_verified(&mut self) -> Result<(), DomainError> {
+        self.with_session(|svc| svc.unlock_biometric_verified_inner())
+    }
+
+    fn unlock_biometric_verified_inner(&mut self) -> Result<(), DomainError> {
         if !self.storage.vault_exists() {
             return Err(DomainError::NotFound(
                 "Vault has not been initialized".to_string(),
@@ -734,7 +879,7 @@ impl VaultService {
         mem_lock(&self.dek);
         self.unlocked = true;
         self.persist_upgrades();
-        if self.auto_empty_trash {
+        if self.auto_empty_trash && !self.read_only {
             let _ = self.purge_expired_trash(30);
         }
         Ok(())
@@ -802,6 +947,7 @@ impl VaultService {
 
     /// Xóa một Vault (không cho xóa Vault mặc định).
     pub fn delete_vault(&mut self, vault_id: &str, password: &str) -> Result<(), DomainError> {
+        self.ensure_writable()?;
         if !password.is_empty() && self.storage.vault_exists() {
             let (_, mut dek, mut json_str) = self.storage.unlock_with_password(password)?;
             zeroize_string(&mut json_str);
@@ -850,6 +996,10 @@ impl VaultService {
 
     /// Đổi Master Password (tái mã hóa DEK bằng KEK mới).
     pub fn change_password(&mut self, old_pw: &str, new_pw: &str) -> Result<(), DomainError> {
+        self.with_session(|svc| svc.change_password_inner(old_pw, new_pw))
+    }
+
+    fn change_password_inner(&mut self, old_pw: &str, new_pw: &str) -> Result<(), DomainError> {
         if new_pw.is_empty() {
             return Err(DomainError::InvalidArg(
                 "New password cannot be empty".to_string(),
@@ -876,6 +1026,10 @@ impl VaultService {
 
     /// Tạo lại và xoay Recovery Key mới (tái mã hóa DEK với KEK của recovery key mới).
     pub fn rotate_recovery_key(&mut self, master_pw: &str) -> Result<String, DomainError> {
+        self.with_session(|svc| svc.rotate_recovery_key_inner(master_pw))
+    }
+
+    fn rotate_recovery_key_inner(&mut self, master_pw: &str) -> Result<String, DomainError> {
         if !self.storage.vault_exists() {
             return Err(DomainError::NotFound(
                 "Vault has not been initialized".to_string(),

@@ -47,3 +47,31 @@ impl IpcEndpoint {
         Ok(&frame[4..4 + len])
     }
 }
+
+/// Độ dài tối đa của một bản tin.
+pub const MAX_FRAME_LEN: usize = 10 * 1024 * 1024;
+
+/// Đọc một bản tin văn bản UTF-8.
+pub fn read_frame<S: std::io::Read + ?Sized>(stream: &mut S) -> std::io::Result<String> {
+    let invalid = |message: &str| std::io::Error::new(std::io::ErrorKind::InvalidData, message);
+    let mut len = [0u8; 4];
+    stream.read_exact(&mut len)?;
+    let len = u32::from_le_bytes(len) as usize;
+    if len == 0 || len > MAX_FRAME_LEN {
+        return Err(invalid("invalid frame length"));
+    }
+    let mut payload = vec![0u8; len];
+    stream.read_exact(&mut payload)?;
+    String::from_utf8(payload).map_err(|_| invalid("frame is not UTF-8"))
+}
+
+/// Ghi một bản tin văn bản.
+pub fn write_frame<S: std::io::Write + ?Sized>(
+    stream: &mut S,
+    payload: &str,
+) -> std::io::Result<()> {
+    let frame = IpcEndpoint::encode_frame(payload.as_bytes())
+        .map_err(|e| std::io::Error::other(e.message().to_string()))?;
+    stream.write_all(&frame)?;
+    stream.flush()
+}

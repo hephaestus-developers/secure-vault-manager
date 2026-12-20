@@ -8,10 +8,12 @@ pub mod attachment;
 pub mod defaults;
 pub mod items;
 pub mod migration;
+pub mod resolve;
 pub mod service;
 
 pub use attachment::AttachmentMeta;
 pub use migration::{convert_legacy_passkey_item, migrate_legacy_passkeys, MigrationReport};
+pub use resolve::{mask_item_secrets, ResolvedVar};
 pub use service::{zeroize_vault_item, VaultService};
 
 #[cfg(test)]
@@ -22,6 +24,50 @@ mod tests {
     use svm_storage::VaultStorage;
 
     use super::*;
+
+    #[test]
+    fn two_sessions_cannot_overwrite_each_other() {
+        let dir = std::env::temp_dir().join(format!("svm_lock_{}", generate_uuid_v4()));
+        let open = || VaultService::with_storage(VaultStorage::new(dir.to_str().unwrap()));
+        let add = |svc: &mut VaultService, title: &str| {
+            svc.upsert_item(VaultItem {
+                title: title.into(),
+                ..Default::default()
+            })
+        };
+        let mut app = open();
+        app.create_vault("Personal", "pw").unwrap();
+        add(&mut app, "First").unwrap();
+        let file = || fs::read(dir.join("vault.svm")).unwrap();
+        let saved = file();
+
+        // A reader still sees the vault, and changes nothing on disk.
+        let mut cli = open().allow_read_only();
+        cli.unlock_with_credentials("", "pw").unwrap();
+        assert!(cli.is_read_only());
+        assert_eq!(cli.items().len(), 1);
+        assert!(add(&mut cli, "Lost").is_err());
+        assert!(cli.create_vault("Work", "").is_err());
+        assert_eq!(cli.items().len(), 1);
+        assert_eq!(file(), saved);
+        // A writer is refused instead.
+        let mut writer = open();
+        assert!(writer.unlock_with_credentials("", "pw").is_err());
+        assert!(writer.reset_vault().is_err());
+        cli.lock();
+
+        // Locking hands the right to write over, and the app then reads the new item.
+        app.lock();
+        cli.unlock_with_credentials("", "pw").unwrap();
+        assert!(!cli.is_read_only());
+        add(&mut cli, "Second").unwrap();
+        drop(cli);
+        // A wrong password does not keep the lock.
+        assert!(writer.unlock_with_credentials("", "bad").is_err());
+        app.unlock_with_credentials("", "pw").unwrap();
+        assert_eq!(app.items().len(), 2);
+        let _ = fs::remove_dir_all(dir);
+    }
 
     #[test]
     fn card_and_identity_details_are_saved_revealed_and_dropped_with_the_type() {

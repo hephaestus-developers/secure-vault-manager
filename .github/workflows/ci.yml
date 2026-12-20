@@ -24,6 +24,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: cargo check --workspace --locked
+      - run: cargo test -p svm-ipc -p svm-storage -p svm-vault --locked
+  rust-macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo test -p svm-ipc -p svm-ssh-agent -p svm-core -p svm-cli --locked
   extension:
     runs-on: ubuntu-latest
     defaults:

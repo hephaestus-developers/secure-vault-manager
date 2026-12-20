@@ -238,6 +238,10 @@ impl Workspace {
                         .contains(&query)
                     || it.wifi_ssid.to_lowercase().contains(&query)
                     || it
+                        .custom_fields
+                        .iter()
+                        .any(|f| f.label.to_lowercase().contains(&query))
+                    || it
                         .wifi_details
                         .base_station_name
                         .to_lowercase()

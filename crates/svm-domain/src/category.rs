@@ -32,12 +32,14 @@ pub enum Category {
     BankAccount,
     /// Ví tiền mã hóa (cụm từ khôi phục, mật khẩu, địa chỉ ví, khóa riêng).
     CryptoWallet,
+    /// Bộ biến môi trường cho lệnh và ứng dụng; mỗi biến là một trường tùy biến.
+    Environment,
 }
 
 impl Category {
     /// Các loại mục người dùng tạo được, theo thứ tự hiển thị. Không có `Passkey`:
     /// passkey là một phần của mục `Login`.
-    pub const CREATABLE: [Category; 10] = [
+    pub const CREATABLE: [Category; 11] = [
         Category::Login,
         Category::Card,
         Category::BankAccount,
@@ -48,6 +50,7 @@ impl Category {
         Category::Database,
         Category::Server,
         Category::Wifi,
+        Category::Environment,
     ];
 
     /// Trả về chuỗi định danh chuẩn (snake_case) của danh mục dùng cho serialize JSON.
@@ -64,6 +67,7 @@ impl Category {
             Self::Wifi => "wifi",
             Self::BankAccount => "bank_account",
             Self::CryptoWallet => "crypto_wallet",
+            Self::Environment => "environment",
         }
     }
 
@@ -81,6 +85,7 @@ impl Category {
             "wifi" | "wi-fi" | "8" => Self::Wifi,
             "bank_account" | "bank_accounts" | "bank" | "9" => Self::BankAccount,
             "crypto_wallet" | "crypto_wallets" | "crypto" | "wallet" | "10" => Self::CryptoWallet,
+            "environment" | "environments" | "env" | "11" => Self::Environment,
             _ => Self::Login,
         }
     }

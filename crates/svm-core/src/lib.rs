@@ -4,8 +4,10 @@
 //! browser bridge và cài đặt thành một API Rust mà giao diện desktop (`svm-desktop`) gọi trực tiếp.
 //! `SvmContext` an toàn để chia sẻ giữa các luồng (`Send + Sync`).
 
+mod approvals;
 pub mod bridge;
 mod browser_requests;
+mod cli_requests;
 pub mod context;
 mod favicon;
 

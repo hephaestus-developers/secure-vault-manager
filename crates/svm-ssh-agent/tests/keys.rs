@@ -2,7 +2,8 @@
 //! the real OpenSSH tools.
 
 use aws_lc_rs::signature::{
-    RsaPublicKeyComponents, UnparsedPublicKey, ED25519, RSA_PKCS1_2048_8192_SHA256,
+    RsaPublicKeyComponents, UnparsedPublicKey, VerificationAlgorithm, ECDSA_P256_SHA256_FIXED,
+    ECDSA_P384_SHA384_FIXED, ECDSA_P521_SHA512_FIXED, ED25519, RSA_PKCS1_2048_8192_SHA256,
     RSA_PKCS1_2048_8192_SHA512,
 };
 use svm_crypto::{base64_decode, base64_encode};
@@ -62,6 +63,23 @@ fn check_signature(key: &SshPrivateKey, wire: &[u8], flags: u32) {
                 .verify(algorithm, data, signature)
                 .expect("rsa signature");
         }
+        [kind, _, point] if kind.starts_with(b"ecdsa-sha2-") => {
+            assert_eq!(name, kind);
+            let (algorithm, len): (&dyn VerificationAlgorithm, usize) = match kind {
+                b"ecdsa-sha2-nistp256" => (&ECDSA_P256_SHA256_FIXED, 32),
+                b"ecdsa-sha2-nistp384" => (&ECDSA_P384_SHA384_FIXED, 48),
+                _ => (&ECDSA_P521_SHA512_FIXED, 66),
+            };
+            let mut fixed = Vec::new();
+            for number in strings(signature) {
+                let number = number.strip_prefix(&[0]).unwrap_or(number);
+                fixed.resize(fixed.len() + len - number.len(), 0);
+                fixed.extend_from_slice(number);
+            }
+            UnparsedPublicKey::new(algorithm, point)
+                .verify(data, &fixed)
+                .expect("ecdsa signature");
+        }
         _ => panic!("unknown key type"),
     }
 }
@@ -85,6 +103,12 @@ fn every_format_is_read_and_signs() {
             fixture!("rsa_pkcs8_passphrase"),
             PASSPHRASE,
         ),
+        ("ecdsa", fixture!("ecdsa"), ""),
+        ("ecdsa_p384", fixture!("ecdsa_p384"), ""),
+        ("ecdsa_p521", fixture!("ecdsa_p521"), ""),
+        ("ecdsa_passphrase", fixture!("ecdsa_passphrase"), PASSPHRASE),
+        ("ecdsa_sec1", fixture!("ecdsa_sec1"), ""),
+        ("ecdsa_pkcs8", fixture!("ecdsa_pkcs8"), ""),
     ] {
         let wire = wire(public);
         // As a one-line input leaves it.
@@ -102,10 +126,12 @@ fn every_format_is_read_and_signs() {
         assert_eq!(info.encrypted, !passphrase.is_empty(), "{name}");
         if name != "rsa_pkcs8_passphrase" {
             assert_eq!(info.public_wire.as_deref(), Some(&wire[..]), "{name}");
-            let expected = if name.starts_with("rsa") {
-                "RSA 2048"
-            } else {
-                "Ed25519"
+            let expected = match name {
+                "ecdsa_p384" | "ecdsa_pkcs8" => "ECDSA P-384",
+                "ecdsa_p521" => "ECDSA P-521",
+                _ if name.starts_with("ecdsa") => "ECDSA P-256",
+                _ if name.starts_with("rsa") => "RSA 2048",
+                _ => "Ed25519",
             };
             assert_eq!(info.name().as_deref(), Some(expected), "{name}");
         }
@@ -132,8 +158,11 @@ fn unusable_keys_say_why() {
         Some(SshKeyError::RsaTooShort)
     );
     assert_eq!(
-        error(fixture!("ecdsa").0, ""),
-        Some(SshKeyError::UnsupportedType("ecdsa-sha2-nistp256".into()))
+        error(
+            "-----BEGIN DSA PRIVATE KEY-----\nAAAA\n-----END DSA PRIVATE KEY-----",
+            ""
+        ),
+        Some(SshKeyError::UnsupportedType("DSA".into()))
     );
     assert_eq!(
         error("PuTTY-User-Key-File-3: ssh-ed25519", ""),
@@ -255,6 +284,7 @@ fn openssh_tools_use_the_agent() {
     let keys = [
         ("ed", fixture!("ed25519_passphrase")),
         ("rsa", fixture!("rsa_passphrase")),
+        ("ecdsa", fixture!("ecdsa_passphrase")),
     ];
     let items = keys.map(|(name, (pem, _))| item(name, pem, PASSPHRASE));
     let mut agent = SshAgentServer::with_socket_path(socket.to_str().unwrap());

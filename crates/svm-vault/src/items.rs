@@ -120,7 +120,12 @@ impl VaultService {
                         .base_station_name
                         .to_lowercase()
                         .contains(q)
-                    || item.passkeys.iter().any(|p| p.rp_id.contains(q.as_str()));
+                    || item.passkeys.iter().any(|p| p.rp_id.contains(q.as_str()))
+                    || (item.category == Category::Environment
+                        && item
+                            .custom_fields
+                            .iter()
+                            .any(|f| f.label.to_lowercase().contains(q)));
                 if !matched {
                     continue;
                 }
@@ -172,12 +177,18 @@ impl VaultService {
 
     /// Thêm mới hoặc cập nhật thực thể `VaultItem` trực tiếp.
     pub fn upsert_item(&mut self, mut item: VaultItem) -> Result<String, DomainError> {
+        self.ensure_writable()?;
         if !self.unlocked {
             return Err(DomainError::Locked);
         }
         let now = current_timestamp_ms();
         convert_legacy_passkey_item(&mut item);
         item.normalize_details();
+        if item.category == Category::Environment {
+            if let Some(error) = item.env_error() {
+                return Err(DomainError::InvalidArg(error));
+            }
+        }
         if item.id.trim().is_empty() {
             item.id = generate_uuid_v4();
         }
@@ -336,6 +347,7 @@ impl VaultService {
 
     /// Đưa một mục vào Thùng rác (xóa mềm).
     pub fn trash_item(&mut self, item_id: &str) -> Result<(), DomainError> {
+        self.ensure_writable()?;
         if !self.unlocked {
             return Err(DomainError::Locked);
         }
@@ -357,6 +369,7 @@ impl VaultService {
 
     /// Khôi phục một mục từ Thùng rác.
     pub fn restore_item(&mut self, item_id: &str) -> Result<(), DomainError> {
+        self.ensure_writable()?;
         if !self.unlocked {
             return Err(DomainError::Locked);
         }
@@ -397,6 +410,7 @@ impl VaultService {
 
     /// Xóa vĩnh viễn một mục (hoặc toàn bộ thùng rác nếu truyền `"__all_trash__"`).
     pub fn purge_item(&mut self, item_id: &str) -> Result<(), DomainError> {
+        self.ensure_writable()?;
         if !self.unlocked {
             return Err(DomainError::Locked);
         }
@@ -425,6 +439,7 @@ impl VaultService {
 
     /// Tự động xóa vĩnh viễn các mục đã nằm trong thùng rác quá `max_age_days` ngày.
     pub fn purge_expired_trash(&mut self, max_age_days: u32) -> Result<usize, DomainError> {
+        self.ensure_writable()?;
         if !self.unlocked {
             return Err(DomainError::Locked);
         }
@@ -524,6 +539,7 @@ impl VaultService {
 
     /// Khôi phục một mục về bản sửa đổi lịch sử chỉ định.
     pub fn restore_history(&mut self, item_id: &str, revision: u32) -> Result<(), DomainError> {
+        self.ensure_writable()?;
         if !self.unlocked {
             return Err(DomainError::Locked);
         }
@@ -564,6 +580,7 @@ impl VaultService {
 
     /// Đính kèm và mã hóa streaming (chunk 64KB) một tệp vào mục chỉ định.
     pub fn add_attachment(&mut self, item_id: &str, src_path: &str) -> Result<String, DomainError> {
+        self.ensure_writable()?;
         if !self.unlocked {
             return Err(DomainError::Locked);
         }
@@ -609,6 +626,7 @@ impl VaultService {
 
     /// Xóa một tệp đính kèm.
     pub fn delete_attachment(&mut self, attachment_id: &str) -> Result<(), DomainError> {
+        self.ensure_writable()?;
         if !self.unlocked {
             return Err(DomainError::Locked);
         }

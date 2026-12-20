@@ -4,7 +4,14 @@
 //! kịch bản tự động hóa DevOps và tích hợp CI/CD của Secure Vault Manager.
 
 pub mod args;
+pub mod backend;
 pub mod commands;
+pub mod completions;
+pub mod environments;
+pub mod mask;
+pub mod mcp;
+pub mod secrets;
+pub mod ssh_tools;
 
 use std::env;
 use std::process::ExitCode;
@@ -529,8 +536,11 @@ mod tests {
         assert!(shown.contains("BEGIN ENCRYPTED PRIVATE KEY"));
 
         let ecdsa = fixture("ecdsa");
-        let err = run(&[&add[..], &["--ssh-key", &ecdsa]].concat()).unwrap_err();
-        assert!(err.contains("ecdsa-sha2-nistp256"), "{err}");
+        let added = run(&[&add[..], &["--ssh-key", &ecdsa]].concat()).expect("add ecdsa");
+        let added = svm_domain::JsonValue::parse(&added).expect("json");
+        let id = added.get_string("id").expect("id");
+        let shown = run(&["item", "get", &id]).expect("get");
+        assert!(shown.contains("ecdsa-sha2-nistp256 AAAA"));
         assert!(run(&["item", "add", "--title", "X", "--ssh-key", &key]).is_err());
         let rsa = run(&["ssh", "keygen", "--type", "rsa"]).expect("keygen");
         assert!(rsa.contains("ssh-rsa AAAA"));

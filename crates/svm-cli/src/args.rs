@@ -7,9 +7,12 @@ pub fn print_help() {
     println!("svm-cli 2026.12.0 - Secure Vault Manager Command Line Interface");
     println!();
     println!("USAGE:");
-    println!("  svm-cli [--data-dir <DIR>] [--password <PW>] <COMMAND> [ARGS...]");
-    println!("  The master password is --password before the command (or --master-password,");
-    println!("  or SVM_MASTER_PASSWORD). After `item add`/`item edit`, --password is the item's.");
+    println!("  svm-cli [--data-dir <DIR>] [--password-stdin] <COMMAND> [ARGS...]");
+    println!("  With Secure Vault Manager open and Settings > Developer > command line access on,");
+    println!("  no password is needed: the app asks you to approve. Otherwise the master password");
+    println!("  is typed when asked, or read with --password-stdin or from SVM_MASTER_PASSWORD.");
+    println!("  --password <PW> before the command also works, but other programs can see it.");
+    println!("  After `item add`/`item edit`, --password is the item's.");
     println!();
     println!("COMMANDS:");
     println!("  status                                  Show vault configuration & lock status");
@@ -95,6 +98,32 @@ pub fn print_help() {
     println!("  item trash <ITEM_ID>                    Move an item to trash");
     println!("  item restore <ITEM_ID>                  Restore an item from trash");
     println!("  item purge <ITEM_ID|__all_trash__>      Permanently delete item(s)");
+    println!("  read <svm://VAULT/ITEM/FIELD> [--no-newline] [--out <FILE> [--force]]");
+    println!(
+        "                                          Print one value; add ?attribute=totp for a code"
+    );
+    println!("  run [--env <NAME>]... [--env-file <FILE>]... [--mask] -- <COMMAND> [ARGS...]");
+    println!("                                          Run a command with secrets as variables;");
+    println!("                                          svm:// values are replaced. --mask hides");
+    println!("                                          the secrets in its output");
+    println!("  inject [--in <FILE>] [--out <FILE> [--force]]");
+    println!("                                          Fill in {{{{ svm://VAULT/ITEM/FIELD }}}}");
+    println!("  env list                                List environments");
+    println!("  env show <NAME> [--reveal]              Show its variables");
+    println!("  env create <NAME> [--vault <VAULT>] [--from <.env FILE|->]");
+    println!("  env set <NAME> <VAR=VALUE|VAR>... [--plain|--secret]");
+    println!("                                          VAR alone asks for the value");
+    println!("  env unset <NAME> <VAR>...");
+    println!("  env import <NAME> <.env FILE|-> [--replace]");
+    println!("  env export <NAME> [--references] [--out <FILE> [--force]]");
+    println!(
+        "                                          --references writes svm:// instead of values"
+    );
+    println!("  env delete <NAME>                       Move an environment to trash");
+    println!(
+        "  mcp serve                               Serve AI assistants over stdio (needs the app)"
+    );
+    println!("  mcp config [--client <claude-code|claude-desktop|cursor|vscode|codex>]");
     println!("  totp <SECRET_OR_OTPAUTH_URI> [--time <UNIX_SECS>]   Generate RFC 6238 TOTP code");
     println!("  password generate [--length <N>] [--no-symbols]     Generate a strong password");
     println!("  password strength <PASSWORD>            Evaluate password entropy & score");
@@ -102,6 +131,12 @@ pub fn print_help() {
     println!(
         "                                          Generate an SSH keypair (default: ed25519)"
     );
+    println!("  ssh git-setup --key <ITEM_ID|TITLE> [--global]");
+    println!("                                          Sign Git commits with a key in the vault");
+    println!(
+        "  ssh doctor                              Check that SSH and Git use the vault's keys"
+    );
+    println!("  completions <bash|zsh|fish>             Print a shell completion script");
     println!("  identity                                Show this vault's post-quantum public key");
     println!("  export --format <svm|json> --output <FILE> [--key <BACKUP_PW>]");
     println!("  export --recipient <svmpq1:KEY|@FILE> --output <FILE>");
@@ -257,6 +292,52 @@ pub fn command_index(args: &[String]) -> Option<usize> {
     positional_indices(args).first().copied()
 }
 
+/// Whether the next argument is the value of this flag.
+fn takes_value(flag: &str) -> bool {
+    matches!(
+        flag,
+        "--data-dir"
+            | "--password"
+            | "--master-password"
+            | "--vault"
+            | "--notes"
+            | "--ssh-key"
+            | "--type"
+            | "--bits"
+            | "--field"
+            | "--secret-field"
+            | "--name"
+            | "--category"
+            | "--search"
+            | "--title"
+            | "--username"
+            | "--user"
+            | "--pass"
+            | "--url"
+            | "--totp"
+            | "--time"
+            | "--length"
+            | "--comment"
+            | "--format"
+            | "--output"
+            | "--input"
+            | "--key"
+            | "--recipient"
+            | "--env"
+            | "--env-file"
+            | "--in"
+            | "--out"
+            | "--from"
+            | "--client"
+    ) || CARD_FLAGS.contains(&flag)
+        || IDENTITY_FLAGS.contains(&flag)
+        || DATABASE_FLAGS.contains(&flag)
+        || SERVER_FLAGS.contains(&flag)
+        || WIFI_FLAGS.contains(&flag)
+        || BANK_FLAGS.contains(&flag)
+        || WALLET_FLAGS.contains(&flag)
+}
+
 fn positional_indices(args: &[String]) -> Vec<usize> {
     let mut positionals = Vec::new();
     let mut skip_next = false;
@@ -268,47 +349,7 @@ fn positional_indices(args: &[String]) -> Vec<usize> {
             skip_next = false;
             continue;
         }
-        if matches!(
-            arg.as_str(),
-            "--data-dir"
-                | "--password"
-                | "--master-password"
-                | "--vault"
-                | "--notes"
-                | "--ssh-key"
-                | "--type"
-                | "--bits"
-                | "--field"
-                | "--secret-field"
-                | "--name"
-                | "--category"
-                | "--search"
-                | "--title"
-                | "--username"
-                | "--user"
-                | "--pass"
-                | "--url"
-                | "--totp"
-                | "--time"
-                | "--length"
-                | "--comment"
-                | "--format"
-                | "--output"
-                | "--input"
-                | "--key"
-                | "--recipient"
-        ) {
-            skip_next = true;
-            continue;
-        }
-        if CARD_FLAGS.contains(&arg.as_str())
-            || IDENTITY_FLAGS.contains(&arg.as_str())
-            || DATABASE_FLAGS.contains(&arg.as_str())
-            || SERVER_FLAGS.contains(&arg.as_str())
-            || WIFI_FLAGS.contains(&arg.as_str())
-            || BANK_FLAGS.contains(&arg.as_str())
-            || WALLET_FLAGS.contains(&arg.as_str())
-        {
+        if takes_value(arg) {
             skip_next = true;
             continue;
         }
@@ -318,4 +359,106 @@ fn positional_indices(args: &[String]) -> Vec<usize> {
         positionals.push(idx);
     }
     positionals
+}
+
+/// Arguments in which `--password` means the master password: all of them,
+/// except that after `item add`/`item edit` it is the item's own password
+/// (so only the part before the command word counts there).
+pub fn master_scope(args: &[String]) -> &[String] {
+    let positionals = extract_positionals(args);
+    let item_write = positionals.first().map(String::as_str) == Some("item")
+        && matches!(positionals.get(1).map(String::as_str), Some("add" | "edit"));
+    match command_index(args) {
+        Some(cmd) if item_write => &args[..cmd],
+        _ => args,
+    }
+}
+
+/// Splits off the command after `--` of `run`.
+pub fn split_command(args: &[String]) -> (&[String], &[String]) {
+    let Some(at) = args.iter().position(|a| a == "--") else {
+        return (args, &[]);
+    };
+    let before = &args[..at];
+    if command_index(before).is_some_and(|i| before[i] == "run") {
+        (before, &args[at + 1..])
+    } else {
+        (args, &[])
+    }
+}
+
+/// The command line for showing to the user, without values that may be secret: those
+/// of flags, and of `NAME=VALUE`.
+pub fn describe_command(args: &[String]) -> String {
+    let (args, command) = split_command(args);
+    let Some(start) = command_index(args) else {
+        return "svm-cli".to_string();
+    };
+    let positionals = positional_indices(args);
+    let mut words = vec!["svm-cli".to_string()];
+    for (i, arg) in args.iter().enumerate().skip(start) {
+        if positionals.contains(&i) {
+            words.push(match arg.split_once('=') {
+                Some((name, _)) if !arg.starts_with("svm://") => format!("{name}=…"),
+                _ => arg.clone(),
+            });
+        } else if let Some((flag, _)) = arg.split_once('=').filter(|_| arg.starts_with("--")) {
+            words.push(format!("{flag}=…"));
+        } else if !(i > start && takes_value(&args[i - 1]))
+            || matches!(args[i - 1].as_str(), "--env" | "--env-file" | "--in")
+        {
+            words.push(arg.clone());
+        } else {
+            words.push("…".to_string());
+        }
+    }
+    if !command.is_empty() {
+        words.push("--".to_string());
+        words.extend(command.iter().cloned());
+    }
+    words.join(" ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn words(line: &str) -> Vec<String> {
+        line.split(' ').map(str::to_string).collect()
+    }
+
+    #[test]
+    fn shown_commands_hold_no_values() {
+        let shown = |line: &str| describe_command(&words(line));
+        assert_eq!(
+            shown("x --data-dir /d item add --title T --pass s3cret --cvv=123"),
+            "svm-cli item add --title … --pass … --cvv=…"
+        );
+        assert_eq!(
+            shown("x item add --pass --s3cret"),
+            "svm-cli item add --pass …"
+        );
+        assert_eq!(
+            shown("x env set Dev A=s3cret B"),
+            "svm-cli env set Dev A=… B"
+        );
+        assert_eq!(
+            shown("x run --env Dev --mask -- npm run --x=1"),
+            "svm-cli run --env Dev --mask -- npm run --x=1"
+        );
+        assert_eq!(
+            shown("x read svm://V/I/f?attribute=totp"),
+            "svm-cli read svm://V/I/f?attribute=totp"
+        );
+    }
+
+    #[test]
+    fn only_run_takes_a_command_after_dashes() {
+        let args = words("x run --env run -- echo -- --help");
+        let (before, command) = split_command(&args);
+        assert_eq!(before.len(), 4);
+        assert_eq!(command, ["echo", "--", "--help"]);
+        let args = words("x item add --notes -- --title T");
+        assert_eq!(split_command(&args).1.len(), 0);
+    }
 }

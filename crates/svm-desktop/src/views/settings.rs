@@ -1,4 +1,4 @@
-//! Settings & Preferences: General, Security, Vaults, Browser, SSH and Data
+//! Settings & Preferences: General, Security, Vaults, Browser, SSH, Developer and Data
 //! pages, shown as a modal over the main window.
 
 use std::rc::Rc;
@@ -32,10 +32,11 @@ pub enum SettingsTab {
     Vaults,
     Browser,
     Ssh,
+    Developer,
     Data,
 }
 
-const TABS: [(SettingsTab, &str, &str); 6] = [
+const TABS: [(SettingsTab, &str, &str); 7] = [
     (SettingsTab::General, "General", "category_settings"),
     (SettingsTab::Security, "Security & Privacy", "shield_check"),
     (SettingsTab::Vaults, "Vaults Management", "folder_open"),
@@ -44,7 +45,8 @@ const TABS: [(SettingsTab, &str, &str); 6] = [
         "Browser Integration",
         "category_server",
     ),
-    (SettingsTab::Ssh, "SSH Agent & Dev", "category_ssh"),
+    (SettingsTab::Ssh, "SSH Agent", "category_ssh"),
+    (SettingsTab::Developer, "Developer", "category_developer"),
     (SettingsTab::Data, "Data & Backup", "trash"),
 ];
 
@@ -57,6 +59,14 @@ const AUTO_LOCK_CHOICES: [(i64, &str); 6] = [
     (0, "Never"),
 ];
 
+/// For how long an approval can be remembered, in minutes.
+const APPROVAL_CHOICES: [(i64, &str); 4] = [
+    (5, "5 minutes"),
+    (10, "10 minutes (Default)"),
+    (30, "30 minutes"),
+    (60, "1 hour"),
+];
+
 const CLIPBOARD_CHOICES: [(i64, &str); 5] = [
     (10, "10 seconds"),
     (30, "30 seconds (Default)"),
@@ -65,10 +75,29 @@ const CLIPBOARD_CHOICES: [(i64, &str); 5] = [
     (0, "Never"),
 ];
 
+/// What to add to an AI application so that it starts the MCP server.
+fn mcp_config() -> String {
+    let name = if cfg!(windows) {
+        "svm-cli.exe"
+    } else {
+        "svm-cli"
+    };
+    // Installed next to this program.
+    let program = std::env::current_exe()
+        .ok()
+        .map(|exe| exe.with_file_name(name))
+        .filter(|path| path.is_file())
+        .map_or_else(|| name.to_string(), |path| path.display().to_string());
+    let program = JsonValue::String(program).to_json_string();
+    format!(r#"{{"mcpServers":{{"svm":{{"command":{program},"args":["mcp","serve"]}}}}}}"#)
+}
+
 pub struct SettingsView {
     state: Entity<AppState>,
     tab: SettingsTab,
     socket_copied: bool,
+    /// The AI assistant setup was just copied.
+    mcp_copied: bool,
     /// The page column's scroll position: drives the bottom fade and is
     /// reset when another tab opens.
     page_scroll: ScrollHandle,
@@ -110,6 +139,7 @@ impl SettingsView {
             state,
             tab,
             socket_copied: false,
+            mcp_copied: false,
             page_scroll: ScrollHandle::new(),
             measured_tab: None,
             _subscriptions: subscriptions,
@@ -696,6 +726,10 @@ impl SettingsView {
         } else {
             tr("Stopped")
         };
+        let start_error = (!status.error.is_empty()).then(|| {
+            let text = tr_args("The SSH agent could not start: %1", &[&status.error]);
+            widgets::banner(Tone::Danger, text, cx)
+        });
         // Shown while the vault is unlocked, whether or not the agent runs.
         let problems: Vec<AnyElement> = status
             .problems
@@ -725,6 +759,7 @@ impl SettingsView {
                         div(),
                         cx,
                     ))
+                    .children(start_error)
                     .children(problems)
                     .child(setting_row(
                         tr("SSH Auth Socket"),
@@ -778,6 +813,182 @@ impl SettingsView {
                 policy,
                 cx,
             )))
+            .into_any_element()
+    }
+
+    // ── Developer ──────────────────────────────────────────────────────
+
+    fn render_developer(&self, cx: &mut Context<Self>) -> AnyElement {
+        let p = *Palette::get(cx);
+        let s = self.state.read(cx);
+        let cli = s.setting_bool("cli_access_enabled", false);
+        let mcp = s.setting_bool("mcp_enabled", false);
+        let minutes = s.setting_i64("approval_minutes", 10);
+        let status = self.core(cx).access_status();
+        let error = (cli && !status.running).then(|| {
+            let text = tr_args("Command line access could not start: %1", &[&status.error]);
+            widgets::banner(Tone::Danger, text, cx)
+        });
+        let remember = {
+            let options = APPROVAL_CHOICES
+                .into_iter()
+                .map(|(value, label)| {
+                    let state = self.state.clone();
+                    ChoiceOption::new(tr(label), value == minutes, move |_, cx| {
+                        state.update(cx, |s, cx| {
+                            let value = JsonValue::Number(value as f64);
+                            s.set_preference("approval_minutes", value, cx)
+                        })
+                    })
+                })
+                .collect();
+            choice("approval-minutes", options)
+        };
+        let config = mcp_config();
+        let copied_config = config.clone();
+
+        let grants: Vec<AnyElement> = status
+            .grants
+            .iter()
+            .enumerate()
+            .map(|(ix, grant)| {
+                let left = if grant.minutes_left > 0 {
+                    tr_args("%1 minutes left", &[&grant.minutes_left.to_string()])
+                } else {
+                    tr("Until the vault is locked or the program closes")
+                };
+                let (core, id) = (self.core(cx), grant.id.clone());
+                setting_row(
+                    grant.label.clone(),
+                    left,
+                    widgets::secondary_button(("revoke", ix), tr("Revoke"))
+                        .on_click(move |_, _, _| core.revoke_access(&id)),
+                    cx,
+                )
+                .into_any_element()
+            })
+            .collect();
+        let activity: Vec<AnyElement> =
+            status
+                .activity
+                .iter()
+                .take(20)
+                .map(|entry| {
+                    let (label, fg, bg) = if entry.allowed {
+                        (tr("Allowed"), p.success, p.success.opacity(0.14))
+                    } else {
+                        (tr("Denied"), p.danger, p.danger_bg)
+                    };
+                    h_flex()
+                        .gap_3()
+                        .items_start()
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .font_family(widgets::mono_font(cx))
+                                        .child(entry.what.clone()),
+                                )
+                                .child(div().text_xs().text_color(p.muted_foreground).child(
+                                    format!(
+                                        "{} · {}",
+                                        entry.who,
+                                        widgets::format_timestamp(entry.at_ms / 1000)
+                                    ),
+                                )),
+                        )
+                        .child(div().flex_none().child(widgets::tag(label, fg, bg)))
+                        .into_any_element()
+                })
+                .collect();
+        let nothing = |text: &str| {
+            div()
+                .text_xs()
+                .italic()
+                .text_color(p.muted_foreground)
+                .child(tr(text))
+        };
+
+        v_flex()
+            .gap_4()
+            .child(
+                widgets::section_card(tr("Command Line"), cx)
+                    .child(setting_row(
+                        tr("Allow Command Line Access"),
+                        tr("svm-cli uses the vault through this app, so you approve access here instead of typing your master password in a terminal."),
+                        self.switch("cli-access", cli, |s, on, cx| s.set_cli_access_enabled(on, cx)),
+                        cx,
+                    ))
+                    .children(error)
+                    .child(setting_row(
+                        tr("Remember Approvals For"),
+                        tr("When you choose not to be asked again, commands in the same terminal and SSH requests for the same server are allowed for this long."),
+                        remember,
+                        cx,
+                    )),
+            )
+            .child(
+                widgets::section_card(tr("AI Assistants (MCP)"), cx)
+                    .child(setting_row(
+                        tr("Allow AI Assistants"),
+                        tr("Assistants see names, never secrets. They can ask to run a command with an environment you shared with them; you approve each command."),
+                        Switch::new("mcp-enabled")
+                            .checked(cli && mcp)
+                            .disabled(!cli)
+                            .on_click({
+                                let state = self.state.clone();
+                                move |on, _, cx| {
+                                    state.update(cx, |s, cx| {
+                                        s.set_preference("mcp_enabled", JsonValue::Bool(*on), cx)
+                                    })
+                                }
+                            }),
+                        cx,
+                    ))
+                    .when(!cli, |el| el.child(nothing("Needs command line access.")))
+                    .when(cli && mcp, |el| {
+                        el.child(setting_row(
+                            tr("Setup"),
+                            tr("Add this to the MCP settings of your assistant. For other formats: svm-cli mcp config --client <name>"),
+                            widgets::input_action_button(
+                                "copy-mcp",
+                                if self.mcp_copied { tr("Copied!") } else { tr("Copy") },
+                            )
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(
+                                    copied_config.clone(),
+                                ));
+                                this.mcp_copied = true;
+                                cx.notify();
+                            })),
+                            cx,
+                        ))
+                        .child(
+                            div()
+                                .p_3()
+                                .rounded(px(6.))
+                                .bg(p.field)
+                                .text_sm()
+                                .font_family(widgets::mono_font(cx))
+                                .child(config),
+                        )
+                    }),
+            )
+            .child(
+                widgets::section_card(tr("Allowed Right Now"), cx)
+                    .when(grants.is_empty(), |el| el.child(nothing("No program has access.")))
+                    .children(grants),
+            )
+            .child(
+                widgets::section_card(tr("Recent Requests"), cx)
+                    .when(activity.is_empty(), |el| {
+                        el.child(nothing("Nothing yet. This list is cleared when the vault is locked."))
+                    })
+                    .children(activity),
+            )
             .into_any_element()
     }
 
@@ -905,6 +1116,7 @@ impl Render for SettingsView {
             SettingsTab::Vaults => self.render_vaults(cx),
             SettingsTab::Browser => self.render_browser(cx),
             SettingsTab::Ssh => self.render_ssh(cx),
+            SettingsTab::Developer => self.render_developer(cx),
             SettingsTab::Data => self.render_data(cx),
         };
         let p = *Palette::get(cx);

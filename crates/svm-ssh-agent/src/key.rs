@@ -1,12 +1,18 @@
 //! Khóa riêng SSH: đọc các định dạng PEM, ký, và sinh cặp khóa mới.
 //!
-//! Hỗ trợ Ed25519 (qua `ring`) và RSA từ 2048 bit (qua `aws-lc-rs`), ở các định dạng
-//! `openssh-key-v1`, PKCS#1 và PKCS#8, kể cả khóa có passphrase.
+//! Hỗ trợ Ed25519 (qua `ring`), ECDSA P-256/P-384/P-521 và RSA từ 2048 bit (qua
+//! `aws-lc-rs`), ở các định dạng `openssh-key-v1`, SEC1, PKCS#1 và PKCS#8, kể cả khóa có passphrase.
 
 use aws_lc_rs::encoding::AsDer;
 use aws_lc_rs::rand::SystemRandom;
 use aws_lc_rs::rsa::{KeyPair as RsaKeyPair, KeyPairComponents, KeySize, PublicKeyComponents};
-use aws_lc_rs::signature::{KeyPair as _, RSA_PKCS1_SHA256, RSA_PKCS1_SHA512};
+use aws_lc_rs::signature::{
+    EcdsaKeyPair, EcdsaSigningAlgorithm, EcdsaVerificationAlgorithm, KeyPair as _,
+    RsaPublicKeyComponents, UnparsedPublicKey, ECDSA_P256_SHA256_FIXED,
+    ECDSA_P256_SHA256_FIXED_SIGNING, ECDSA_P384_SHA384_FIXED, ECDSA_P384_SHA384_FIXED_SIGNING,
+    ECDSA_P521_SHA512_FIXED, ECDSA_P521_SHA512_FIXED_SIGNING, RSA_PKCS1_2048_8192_SHA256,
+    RSA_PKCS1_2048_8192_SHA512, RSA_PKCS1_SHA256, RSA_PKCS1_SHA512,
+};
 use num_bigint_dig::BigUint;
 use pkcs8::{EncryptedPrivateKeyInfoRef, PrivateKeyInfoRef};
 use ring::signature::{Ed25519KeyPair, KeyPair as _};
@@ -20,6 +26,75 @@ const ED25519: &str = "ssh-ed25519";
 const RSA: &str = "ssh-rsa";
 const OID_ED25519: &str = "1.3.101.112";
 const OID_RSA: &str = "1.2.840.113549.1.1.1";
+const OID_EC: &str = "1.2.840.10045.2.1";
+
+/// Đường cong ECDSA mà SSH dùng, mỗi đường cong đi với một hàm băm cố định.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Curve {
+    P256,
+    P384,
+    P521,
+}
+
+impl Curve {
+    const ALL: [Self; 3] = [Self::P256, Self::P384, Self::P521];
+
+    /// Tên đường cong trong khóa công khai dạng wire.
+    fn id(self) -> &'static str {
+        match self {
+            Self::P256 => "nistp256",
+            Self::P384 => "nistp384",
+            Self::P521 => "nistp521",
+        }
+    }
+
+    fn key_type(self) -> &'static str {
+        match self {
+            Self::P256 => "ecdsa-sha2-nistp256",
+            Self::P384 => "ecdsa-sha2-nistp384",
+            Self::P521 => "ecdsa-sha2-nistp521",
+        }
+    }
+
+    fn of_key_type(name: &[u8]) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|c| c.key_type().as_bytes() == name)
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::P256 => "ECDSA P-256",
+            Self::P384 => "ECDSA P-384",
+            Self::P521 => "ECDSA P-521",
+        }
+    }
+
+    /// Số byte của một số trong chữ ký và của khóa riêng.
+    fn scalar_len(self) -> usize {
+        match self {
+            Self::P256 => 32,
+            Self::P384 => 48,
+            Self::P521 => 66,
+        }
+    }
+
+    fn signing(self) -> &'static EcdsaSigningAlgorithm {
+        match self {
+            Self::P256 => &ECDSA_P256_SHA256_FIXED_SIGNING,
+            Self::P384 => &ECDSA_P384_SHA384_FIXED_SIGNING,
+            Self::P521 => &ECDSA_P521_SHA512_FIXED_SIGNING,
+        }
+    }
+
+    fn verifying(self) -> &'static EcdsaVerificationAlgorithm {
+        match self {
+            Self::P256 => &ECDSA_P256_SHA256_FIXED,
+            Self::P384 => &ECDSA_P384_SHA384_FIXED,
+            Self::P521 => &ECDSA_P521_SHA512_FIXED,
+        }
+    }
+}
 
 /// Cờ của `SSH_AGENTC_SIGN_REQUEST` chọn hàm băm cho chữ ký RSA.
 const SSH_AGENT_RSA_SHA2_256: u32 = 2;
@@ -33,7 +108,7 @@ pub enum SshKeyError {
     WrongPassphrase,
     /// PEM mã hóa kiểu cũ (`Proc-Type: 4,ENCRYPTED`).
     LegacyEncryption,
-    /// Loại khóa khác Ed25519 và RSA.
+    /// Loại khóa khác Ed25519, ECDSA và RSA.
     UnsupportedType(String),
     PuttyFormat,
     RsaTooShort,
@@ -51,7 +126,7 @@ impl SshKeyError {
             Self::LegacyEncryption => {
                 "This key uses an old encryption format. Convert it with \"ssh-keygen -p -f FILE\", then paste it again."
             }
-            Self::UnsupportedType(_) => "Only Ed25519 and RSA keys are supported, not %1.",
+            Self::UnsupportedType(_) => "Only Ed25519, ECDSA, and RSA keys are supported, not %1.",
             Self::PuttyFormat => {
                 "PuTTY keys are not supported. Export the key in OpenSSH format with PuTTYgen, then paste it again."
             }
@@ -123,7 +198,7 @@ impl SshKeyInfo {
                 let bits = modulus.len() * 8 - modulus.first()?.leading_zeros() as usize;
                 Some(format!("RSA {bits}"))
             }
-            _ => None,
+            t => Curve::of_key_type(t).map(|curve| curve.name().to_string()),
         }
     }
 }
@@ -133,6 +208,12 @@ enum Secret {
     Ed25519([u8; 32]),
     /// PKCS#8 DER.
     Rsa(Vec<u8>),
+    /// Số bí mật, và điểm công khai không nén.
+    Ecdsa {
+        curve: Curve,
+        scalar: Vec<u8>,
+        point: Vec<u8>,
+    },
 }
 
 impl Drop for Secret {
@@ -140,6 +221,7 @@ impl Drop for Secret {
         match self {
             Self::Ed25519(seed) => zeroize_slice(seed),
             Self::Rsa(der) => zeroize_slice(der),
+            Self::Ecdsa { scalar, .. } => zeroize_slice(scalar),
         }
     }
 }
@@ -169,6 +251,9 @@ impl SshPrivateKey {
                 Self::from_openssh(&key)
             }
             "RSA PRIVATE KEY" => Self::from_rsa(RsaKeyPair::from_der(der)),
+            "EC PRIVATE KEY" => Self::from_ec_der(|curve| {
+                EcdsaKeyPair::from_private_key_der(curve.signing(), der).ok()
+            }),
             "PRIVATE KEY" => Self::from_pkcs8(der),
             "ENCRYPTED PRIVATE KEY" => {
                 let info =
@@ -233,15 +318,60 @@ impl SshPrivateKey {
                 _ => Err(SshKeyError::Invalid),
             },
             OID_RSA => Self::from_rsa(RsaKeyPair::from_pkcs8(der)),
-            "1.2.840.10045.2.1" => Err(SshKeyError::UnsupportedType("ECDSA".into())),
+            OID_EC => {
+                Self::from_ec_der(|curve| EcdsaKeyPair::from_pkcs8(curve.signing(), der).ok())
+            }
             oid => Err(SshKeyError::UnsupportedType(oid.to_string())),
         }
+    }
+
+    /// Đường cong nằm trong DER: thử từng đường cong cho tới khi khớp.
+    fn from_ec_der(read: impl Fn(Curve) -> Option<EcdsaKeyPair>) -> Result<Self, SshKeyError> {
+        Curve::ALL
+            .into_iter()
+            .find_map(|curve| Some((curve, read(curve)?)))
+            .ok_or(SshKeyError::Invalid)
+            .and_then(|(curve, pair)| Self::from_ecdsa(curve, &pair))
+    }
+
+    fn from_ecdsa(curve: Curve, pair: &EcdsaKeyPair) -> Result<Self, SshKeyError> {
+        use aws_lc_rs::encoding::AsBigEndian;
+        let scalar: aws_lc_rs::encoding::EcPrivateKeyBin<'_> = pair
+            .private_key()
+            .as_be_bytes()
+            .map_err(|_| SshKeyError::Invalid)?;
+        let point = pair.public_key().as_ref().to_vec();
+        let mut public_wire = Vec::with_capacity(180);
+        push_ssh_string(&mut public_wire, curve.key_type().as_bytes());
+        push_ssh_string(&mut public_wire, curve.id().as_bytes());
+        push_ssh_string(&mut public_wire, &point);
+        Ok(Self {
+            secret: Secret::Ecdsa {
+                curve,
+                scalar: scalar.as_ref().to_vec(),
+                point,
+            },
+            public_wire,
+            comment: String::new(),
+        })
     }
 
     fn from_openssh(key: &ssh_key::PrivateKey) -> Result<Self, SshKeyError> {
         let mut parsed = match key.key_data() {
             KeypairData::Ed25519(pair) => Self::from_seed(pair.private.to_bytes(), "")?,
             KeypairData::Rsa(pair) => Self::from_rsa_components(pair)?,
+            KeypairData::Ecdsa(pair) => {
+                let point = pair.public_key_bytes();
+                let mut scalar = pair.private_key_bytes().to_vec();
+                let curve = Curve::of_key_type(pair.algorithm().as_str().as_bytes());
+                let parsed = curve.ok_or(SshKeyError::Invalid).and_then(|curve| {
+                    EcdsaKeyPair::from_private_key_and_public_key(curve.signing(), &scalar, point)
+                        .map_err(|_| SshKeyError::Invalid)
+                        .and_then(|pair| Self::from_ecdsa(curve, &pair))
+                });
+                zeroize_slice(&mut scalar);
+                parsed?
+            }
             _ => return Err(SshKeyError::Invalid),
         };
         parsed.comment = comment_of(key);
@@ -317,12 +447,71 @@ impl SshPrivateKey {
                     .map_err(|_| "RSA signing failed".to_string())?;
                 (name, signature)
             }
+            Secret::Ecdsa {
+                curve,
+                scalar,
+                point,
+            } => {
+                let pair =
+                    EcdsaKeyPair::from_private_key_and_public_key(curve.signing(), scalar, point)
+                        .map_err(|_| "Invalid ECDSA key".to_string())?;
+                let fixed = pair
+                    .sign(&SystemRandom::new(), data)
+                    .map_err(|_| "ECDSA signing failed".to_string())?;
+                let (r, s) = fixed.as_ref().split_at(curve.scalar_len());
+                let mut signature = Vec::with_capacity(fixed.as_ref().len() + 10);
+                push_mpint(&mut signature, r);
+                push_mpint(&mut signature, s);
+                (curve.key_type(), signature)
+            }
         };
         let mut blob = Vec::with_capacity(8 + name.len() + signature.len());
         push_ssh_string(&mut blob, name.as_bytes());
         push_ssh_string(&mut blob, &signature);
         Ok(blob)
     }
+}
+
+/// Kiểm tra `signature` (blob chuẩn SSH) của `data` bằng khóa công khai dạng wire.
+/// Chữ ký SHA-1 và các loại khóa khác không được chấp nhận.
+pub(crate) fn verify(public_wire: &[u8], data: &[u8], signature: &[u8]) -> Option<()> {
+    let mut key = 0;
+    let key_type = read_ssh_string(public_wire, &mut key)?;
+    let mut sig = 0;
+    let name = read_ssh_string(signature, &mut sig)?;
+    let signature = read_ssh_string(signature, &mut sig)?;
+    if key_type == ED25519.as_bytes() && name == key_type {
+        let public = read_ssh_string(public_wire, &mut key)?;
+        return UnparsedPublicKey::new(&aws_lc_rs::signature::ED25519, public)
+            .verify(data, signature)
+            .ok();
+    }
+    if key_type == RSA.as_bytes() {
+        let algorithm = match name {
+            b"rsa-sha2-256" => &RSA_PKCS1_2048_8192_SHA256,
+            b"rsa-sha2-512" => &RSA_PKCS1_2048_8192_SHA512,
+            _ => return None,
+        };
+        let e = strip_zeros(read_ssh_string(public_wire, &mut key)?);
+        let n = strip_zeros(read_ssh_string(public_wire, &mut key)?);
+        return RsaPublicKeyComponents { n, e }
+            .verify(algorithm, data, signature)
+            .ok();
+    }
+    let curve = Curve::of_key_type(key_type).filter(|_| name == key_type)?;
+    let _curve_id = read_ssh_string(public_wire, &mut key)?;
+    let point = read_ssh_string(public_wire, &mut key)?;
+    let mut cursor = 0;
+    let mut fixed = Vec::with_capacity(curve.scalar_len() * 2);
+    for _ in 0..2 {
+        let number = strip_zeros(read_ssh_string(signature, &mut cursor)?);
+        let pad = curve.scalar_len().checked_sub(number.len())?;
+        fixed.resize(fixed.len() + pad, 0);
+        fixed.extend_from_slice(number);
+    }
+    UnparsedPublicKey::new(curve.verifying(), point)
+        .verify(data, &fixed)
+        .ok()
 }
 
 /// Đọc phần công khai của khóa riêng PEM, không giải mã passphrase.
@@ -490,7 +679,9 @@ fn with_der<T>(
 /// Đọc `openssh-key-v1`, từ chối sớm loại khóa không hỗ trợ (kể cả khi có mã hóa).
 fn read_openssh(der: &[u8]) -> Result<ssh_key::PrivateKey, SshKeyError> {
     match openssh_key_type(der) {
-        Some(ED25519 | RSA) => {
+        Some(name)
+            if matches!(name, ED25519 | RSA) || Curve::of_key_type(name.as_bytes()).is_some() =>
+        {
             ssh_key::PrivateKey::from_bytes(der).map_err(|_| SshKeyError::Invalid)
         }
         Some(other) => Err(SshKeyError::UnsupportedType(other.to_string())),
@@ -516,7 +707,6 @@ fn comment_of(key: &ssh_key::PrivateKey) -> String {
 
 fn unsupported_label(label: &str) -> SshKeyError {
     SshKeyError::UnsupportedType(match label {
-        "EC PRIVATE KEY" => "ECDSA".to_string(),
         "DSA PRIVATE KEY" => "DSA".to_string(),
         other => other.to_string(),
     })

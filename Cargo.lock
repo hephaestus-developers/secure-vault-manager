@@ -771,6 +771,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "base16ct"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fd307490d624467aa6f74b0eabb77633d1f758a7b25f12bceb0b22e08d9726f6"
+
+[[package]]
 name = "base62"
 version = "2.2.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6649,6 +6655,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "rpassword"
+version = "7.5.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1fa2c5d9304b618df61ff17f3d3485c6e1854a3d94902a49abbb8d43dfbe0464"
+dependencies = [
+ "libc",
+ "rtoolbox",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "rqrr"
 version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6656,6 +6673,16 @@ checksum = "8d084c50c5cfa397a081850da329566c8667b0b6c4e81da16abff1fef27de93b"
 dependencies = [
  "g2p",
  "lru",
+]
+
+[[package]]
+name = "rtoolbox"
+version = "0.0.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9a1efe12a1469752d0e6ff5ebec0b6ef4924cc5c4c71046b0ec730040535819d"
+dependencies = [
+ "libc",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -6937,6 +6964,16 @@ name = "seahash"
 version = "4.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1c107b6f4780854c8b126e228ea8869f4d7b71260f962fefb57b996b8959ba6b"
+
+[[package]]
+name = "sec1"
+version = "0.8.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d56d437c2f19203ce5f7122e507831de96f3d2d4d3be5af44a0b0a09d8a80e4d"
+dependencies = [
+ "base16ct",
+ "hybrid-array",
+]
 
 [[package]]
 name = "secret-service"
@@ -7425,6 +7462,7 @@ dependencies = [
  "ctutils",
  "ml-dsa",
  "rand_core 0.10.1",
+ "sec1",
  "signature",
  "ssh-cipher",
  "ssh-encoding",
@@ -7543,8 +7581,12 @@ dependencies = [
 name = "svm-cli"
 version = "2026.12.0"
 dependencies = [
+ "libc",
+ "rpassword",
+ "svm-core",
  "svm-crypto",
  "svm-domain",
+ "svm-ipc",
  "svm-ssh-agent",
  "svm-storage",
  "svm-totp",
@@ -7612,7 +7654,9 @@ version = "2026.12.0"
 name = "svm-ipc"
 version = "2026.12.0"
 dependencies = [
+ "libc",
  "svm-domain",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -7641,6 +7685,7 @@ dependencies = [
  "ssh-key",
  "svm-crypto",
  "svm-domain",
+ "svm-ipc",
 ]
 
 [[package]]
@@ -7689,6 +7734,7 @@ dependencies = [
  "svm-domain",
  "svm-storage",
  "svm-system",
+ "svm-totp",
  "svm-webauthn",
 ]
 
