@@ -191,7 +191,7 @@ Trợ lý AI chỉ dùng được những môi trường bạn bật **Cho phép
 - Khóa mở kho được tạo từ Master Password bằng Argon2id. Mỗi lần thử tốn 64 MiB bộ nhớ, nên kẻ trộm tệp kho rất khó dò mật khẩu.
 - Bản sao lưu gửi cho người khác dùng mã hóa hậu lượng tử (X25519 + ML-KEM-768).
 - Khóa giải mã được xóa khỏi bộ nhớ khi kho khóa.
-- Dữ liệu kho không bao giờ được tải lên máy chủ. Tính năng tải biểu tượng trang web mặc định tắt. Nếu bạn bật, ứng dụng sẽ kết nối tới trang web đó.
+- Dữ liệu kho không bao giờ được tải lên máy chủ. Tính năng tải biểu tượng trang web mặc định tắt. Nếu bạn bật trong **Cài đặt › Bảo mật & Quyền riêng tư**, ứng dụng sẽ kết nối tới trang web đó.
 
 **Giới hạn cần biết**
 

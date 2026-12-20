@@ -204,7 +204,6 @@ impl SettingsView {
         let startup = s.setting_bool("launch_on_startup", false);
         let tray = s.setting_bool("close_to_tray", true);
         let minimized = s.setting_bool("start_minimized", false);
-        let favicons = s.setting_bool("favicon_fetch_enabled", false);
         let state = self.state.clone();
 
         let theme_choice = {
@@ -280,7 +279,9 @@ impl SettingsView {
                     .child(setting_row(
                         tr("Launch on Startup"),
                         tr("Automatically start Secure Vault Manager when your computer boots."),
-                        self.switch("startup", startup, |s, on, cx| s.set_launch_on_startup(on, cx)),
+                        self.switch("startup", startup, |s, on, cx| {
+                            s.set_launch_on_startup(on, cx)
+                        }),
                         cx,
                     ))
                     .child(setting_row(
@@ -293,12 +294,6 @@ impl SettingsView {
                         tr("Start Minimized"),
                         tr("Start the application quietly in the background on startup."),
                         self.preference_switch("start_minimized", minimized),
-                        cx,
-                    ))
-                    .child(setting_row(
-                        tr("Fetch Website Favicons"),
-                        tr("Download website icons for login items. Sends the site's domain to the website."),
-                        self.preference_switch("favicon_fetch_enabled", favicons),
                         cx,
                     )),
             )
@@ -331,6 +326,7 @@ impl SettingsView {
         let seconds = s.setting_i64("clipboard_clear_seconds", 30);
         let sleep = s.setting_bool("lock_on_sleep", true);
         let clear_on_lock = s.setting_bool("clear_clipboard_on_lock", true);
+        let favicons = s.setting_bool("favicon_fetch_enabled", false);
         // The key envelope on disk is the truth; the lock screen reads it too.
         let biometric = s.core.is_biometric_enabled();
         let biometric_available = Core::is_biometric_available();
@@ -406,6 +402,12 @@ impl SettingsView {
                         cx,
                     )),
             )
+            .child(widgets::section_card(tr("Privacy"), cx).child(setting_row(
+                tr("Show Website Icons"),
+                tr("Downloads each icon from the website itself. The website and your network provider can see which sites you look up."),
+                self.preference_switch("favicon_fetch_enabled", favicons),
+                cx,
+            )))
             .child(widgets::section_card(tr("Biometrics"), cx).child(setting_row(
                 tr("Biometric Unlock"),
                 if biometric_available {
@@ -922,13 +924,7 @@ impl SettingsView {
                         self.switch("cli-access", cli, |s, on, cx| s.set_cli_access_enabled(on, cx)),
                         cx,
                     ))
-                    .children(error)
-                    .child(setting_row(
-                        tr("Remember Approvals For"),
-                        tr("When you choose not to be asked again, commands in the same terminal and SSH requests for the same server are allowed for this long."),
-                        remember,
-                        cx,
-                    )),
+                    .children(error),
             )
             .child(
                 widgets::section_card(tr("AI Assistants (MCP)"), cx)
@@ -976,6 +972,16 @@ impl SettingsView {
                                 .child(config),
                         )
                     }),
+            )
+            // Covers the SSH agent too, so it is not part of "Command Line".
+            .child(
+                widgets::section_card(tr("Approvals"), cx)
+                    .child(setting_row(
+                        tr("Remember Approvals For"),
+                        tr("When you choose not to be asked again, commands in the same terminal and SSH requests for the same server are allowed for this long."),
+                        remember,
+                        cx,
+                    )),
             )
             .child(
                 widgets::section_card(tr("Allowed Right Now"), cx)

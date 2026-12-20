@@ -151,6 +151,8 @@ Versions use calendar numbering: `YEAR.MONTH.PATCH`.
 
 ### Changed
 
+- The website icon setting moved from **General** to **Security & Privacy**, as it contacts the
+  websites in your vault. Your choice is kept.
 - The extension uses the desktop app's teal colours instead of blue.
 - While unlocked, the popup checks the vault status every 5 seconds instead of every
   1.5 seconds.
