@@ -9,6 +9,7 @@
 #[macro_use]
 mod text_record;
 
+pub mod bank_account;
 pub mod card;
 pub mod category;
 pub mod custom_field;
@@ -26,6 +27,10 @@ pub mod trash;
 pub mod website;
 pub mod wifi;
 
+pub use bank_account::{
+    bank_account_type_name, is_valid_iban, is_valid_routing_number, is_valid_swift,
+    BankAccountDetails, BANK_ACCOUNT_TYPES,
+};
 pub use card::{detect_card_type, CardDetails, CARD_TYPES};
 pub use category::Category;
 pub use custom_field::{CustomField, FieldKind};

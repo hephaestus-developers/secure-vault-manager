@@ -120,6 +120,34 @@ mod tests {
     }
 
     #[test]
+    fn bank_accounts_are_found_by_bank_and_reveal_their_secrets() {
+        let dir = std::env::temp_dir().join(format!("svm_bank_{}", generate_uuid_v4()));
+        let mut svc = VaultService::with_storage(VaultStorage::new(dir.to_str().unwrap()));
+        svc.create_vault("Personal", "pw").unwrap();
+        let id = svc
+            .upsert_item_json(
+                r#"{"title":"Salary","category":"bank_account","username":"An","bankAccountDetails":{"bankName":"Vietcombank","accountNumber":"0071001","iban":"GB82WEST","pin":"4821"}}"#,
+            )
+            .unwrap();
+        svc.lock();
+        svc.unlock_with_credentials("personal", "pw").unwrap();
+        assert_eq!(svc.items()[0].category, svm_domain::Category::BankAccount);
+        for (field, value) in [
+            ("accountNumber", "0071001"),
+            ("iban", "GB82WEST"),
+            ("accountPin", "4821"),
+        ] {
+            assert_eq!(svc.reveal_field(&id, field).unwrap(), value);
+        }
+        let list = svc
+            .list_items_json(Some(r#"{"search":"vietcom","category":"bank_account"}"#))
+            .unwrap();
+        assert!(list.contains(&id));
+        assert!(!list.contains("0071001") && !list.contains("GB82WEST"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn test_vault_service_lifecycle_and_crud() {
         let dir = format!("/tmp/svm_test_vault_svc_{}", generate_uuid_v4());
         let mut svc = VaultService::with_storage(VaultStorage::new(&dir));

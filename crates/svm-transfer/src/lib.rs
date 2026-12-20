@@ -84,6 +84,10 @@ mod tests {
                 base_station_password: "station-secret".to_string(),
                 ..Default::default()
             },
+            bank_account_details: svm_domain::BankAccountDetails {
+                account_number: "0071001".to_string(),
+                ..Default::default()
+            },
             passkeys: vec![passkey("cred-a", "alice"), passkey("cred-b", "alice-work")],
             created_at: 1_700_000_000_000,
             updated_at: 1_766_000_000_000,

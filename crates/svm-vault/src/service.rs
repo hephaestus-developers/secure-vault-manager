@@ -44,6 +44,7 @@ pub fn zeroize_vault_item(item: &mut VaultItem) {
         .chain(item.identity_details.values_mut())
         .chain(item.server_details.values_mut())
         .chain(item.wifi_details.values_mut())
+        .chain(item.bank_account_details.values_mut())
     {
         zeroize_string(value);
     }

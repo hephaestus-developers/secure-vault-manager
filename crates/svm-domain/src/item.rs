@@ -2,6 +2,7 @@
 //!
 //! Thực thể cốt lõi `VaultItem` và `VaultProfile` đại diện cho hồ sơ kho và mục dữ liệu bí mật.
 
+use crate::bank_account::BankAccountDetails;
 use crate::card::{detect_card_type, CardDetails};
 use crate::category::Category;
 use crate::custom_field::CustomField;
@@ -77,7 +78,7 @@ pub fn is_custom_icon(icon: &str) -> bool {
     icon.starts_with("iVBORw0KGgo") && icon.len() <= MAX_CUSTOM_ICON_BYTES.div_ceil(3) * 4
 }
 
-/// Thực thể mục kho dữ liệu cơ bản chung cho toàn bộ 9 danh mục nghiệp vụ.
+/// Thực thể mục kho dữ liệu cơ bản chung cho toàn bộ 10 danh mục nghiệp vụ.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VaultItem {
     /// Định danh UUID phiên bản 4 duy nhất của mục.
@@ -149,6 +150,8 @@ pub struct VaultItem {
     pub wifi_hidden: bool,
     /// Thông tin mở rộng của trạm phát Wi-Fi.
     pub wifi_details: WifiDetails,
+    /// Thông tin tài khoản ngân hàng.
+    pub bank_account_details: BankAccountDetails,
     /// Danh sách các trường tùy biến do người dùng mở rộng.
     pub custom_fields: Vec<CustomField>,
     /// Logo do người dùng chọn: ảnh PNG nhỏ mã hóa Base64 (xem [`is_custom_icon`]),
@@ -199,6 +202,7 @@ impl Default for VaultItem {
             wifi_security: "WPA2/WPA3".to_string(),
             wifi_hidden: false,
             wifi_details: WifiDetails::default(),
+            bank_account_details: BankAccountDetails::default(),
             custom_fields: Vec::new(),
             custom_icon: String::new(),
             created_at: 0,
@@ -241,6 +245,9 @@ impl VaultItem {
         if self.category != Category::Wifi {
             self.wifi_hidden = false;
             self.wifi_details = WifiDetails::default();
+        }
+        if self.category != Category::BankAccount {
+            self.bank_account_details = BankAccountDetails::default();
         }
         if self.category != Category::SshKey {
             self.ssh_private_key.clear();
@@ -388,6 +395,11 @@ impl VaultItem {
             obj.insert("wifiHidden", JsonValue::Bool(true));
         }
         insert_details(&mut obj, "wifiDetails", self.wifi_details.to_json());
+        insert_details(
+            &mut obj,
+            "bankAccountDetails",
+            self.bank_account_details.to_json(),
+        );
 
         let mut cf_arr = JsonValue::new_array();
         for cf in &self.custom_fields {
@@ -409,7 +421,8 @@ impl VaultItem {
 
     /// Chuyển đổi `VaultItem` sang JSON tóm tắt dùng cho danh sách (`list_items`),
     /// ẩn toàn bộ trường nhạy cảm (`password`, `totpSecret`, `cardNumber`, `cardCvv`, `notes`, `customFields`)
-    /// và chỉ giữ phần `summary()` của `cardDetails`, `identityDetails`, `serverDetails` và `wifiDetails`.
+    /// và chỉ giữ phần `summary()` của `cardDetails`, `identityDetails`, `serverDetails`, `wifiDetails`
+    /// và `bankAccountDetails`.
     pub fn to_summary_json(&self) -> JsonValue {
         let mut obj = JsonValue::new_object();
         obj.insert("id", JsonValue::String(self.id.clone()));
@@ -468,6 +481,11 @@ impl VaultItem {
             &mut obj,
             "wifiDetails",
             self.wifi_details.summary().to_json(),
+        );
+        insert_details(
+            &mut obj,
+            "bankAccountDetails",
+            self.bank_account_details.summary().to_json(),
         );
         obj.insert("createdAt", JsonValue::Number(self.created_at as f64));
         obj.insert("updatedAt", JsonValue::Number(self.updated_at as f64));
@@ -599,6 +617,10 @@ impl VaultItem {
             wifi_details: val
                 .get("wifiDetails")
                 .map(WifiDetails::from_json)
+                .unwrap_or_default(),
+            bank_account_details: val
+                .get("bankAccountDetails")
+                .map(BankAccountDetails::from_json)
                 .unwrap_or_default(),
             custom_fields,
             custom_icon: val
@@ -843,6 +865,46 @@ mod tests {
         item.category = Category::Login;
         item.normalize_details();
         assert!(!item.wifi_hidden && item.wifi_details.is_empty());
+    }
+
+    #[test]
+    fn bank_accounts_round_trip_and_keep_secrets_out_of_summaries() {
+        let mut item = VaultItem {
+            category: Category::BankAccount,
+            username: "NGUYEN VAN AN".into(),
+            bank_account_details: BankAccountDetails {
+                bank_name: "Vietcombank".into(),
+                account_type: "Checking".into(),
+                account_number: "number-0071".into(),
+                iban: "iban-GB82".into(),
+                pin: "pin-4821".into(),
+                branch_phone: "phone-1900".into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let json = item.to_json();
+        assert_eq!(json.get_string("category").as_deref(), Some("bank_account"));
+        assert_eq!(VaultItem::from_json(&json).unwrap(), item);
+        let summary = item.to_summary_json();
+        assert_eq!(
+            VaultItem::from_json(&summary).unwrap().bank_account_details,
+            item.bank_account_details.summary()
+        );
+        let text = summary.to_json_string();
+        for private in ["number-0071", "iban-GB82", "pin-4821", "phone-1900"] {
+            assert!(!text.contains(private), "{private}");
+        }
+        assert!(VaultItem::default()
+            .to_json()
+            .get("bankAccountDetails")
+            .is_none());
+
+        item.normalize_details();
+        assert_eq!(item.bank_account_details.pin, "pin-4821");
+        item.category = Category::Login;
+        item.normalize_details();
+        assert!(item.bank_account_details.is_empty());
     }
 
     #[test]

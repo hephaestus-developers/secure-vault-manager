@@ -28,14 +28,17 @@ pub enum Category {
     Server,
     /// Mạng Wi-Fi cục bộ (SSID, Password, Security standard).
     Wifi,
+    /// Tài khoản ngân hàng (số tài khoản, SWIFT, IBAN, PIN, chi nhánh).
+    BankAccount,
 }
 
 impl Category {
     /// Các loại mục người dùng tạo được, theo thứ tự hiển thị. Không có `Passkey`:
     /// passkey là một phần của mục `Login`.
-    pub const CREATABLE: [Category; 8] = [
+    pub const CREATABLE: [Category; 9] = [
         Category::Login,
         Category::Card,
+        Category::BankAccount,
         Category::Identity,
         Category::SecureNote,
         Category::SshKey,
@@ -56,6 +59,7 @@ impl Category {
             Self::Database => "database",
             Self::Server => "server",
             Self::Wifi => "wifi",
+            Self::BankAccount => "bank_account",
         }
     }
 
@@ -71,6 +75,7 @@ impl Category {
             "database" | "db" | "6" => Self::Database,
             "server" | "servers" | "7" => Self::Server,
             "wifi" | "wi-fi" | "8" => Self::Wifi,
+            "bank_account" | "bank_accounts" | "bank" | "9" => Self::BankAccount,
             _ => Self::Login,
         }
     }

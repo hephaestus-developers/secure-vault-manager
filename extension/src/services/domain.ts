@@ -13,6 +13,7 @@ export type Category =
   | "database"
   | "wifi"
   | "software_license"
+  | "bank_account"
   /** Only from apps before vault v4; passkeys are now part of logins. */
   | "passkey";
 
@@ -110,6 +111,20 @@ export interface WifiDetails {
   attachedStoragePassword?: string;
 }
 
+/** Fields of a bank account; the app leaves out the empty ones. */
+export interface BankAccountDetails {
+  bankName?: string;
+  accountType?: string;
+  accountNumber?: string;
+  routingNumber?: string;
+  swift?: string;
+  iban?: string;
+  pin?: string;
+  branchName?: string;
+  branchPhone?: string;
+  branchAddress?: string;
+}
+
 export interface VaultItem {
   id: string;
   vaultId: string;
@@ -137,6 +152,7 @@ export interface VaultItem {
   identityDetails?: IdentityDetails;
   serverDetails?: ServerDetails;
   wifiDetails?: WifiDetails;
+  bankAccountDetails?: BankAccountDetails;
   customFields: CustomField[];
   tags: string[];
   passwordStrengthScore: number;

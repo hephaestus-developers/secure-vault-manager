@@ -224,6 +224,11 @@ impl Workspace {
                         .last_name
                         .to_lowercase()
                         .contains(&query)
+                    || it
+                        .bank_account_details
+                        .bank_name
+                        .to_lowercase()
+                        .contains(&query)
                     || it.wifi_ssid.to_lowercase().contains(&query)
                     || it
                         .wifi_details
@@ -1058,6 +1063,7 @@ fn item_menu(
             match item.category {
                 Category::Identity => "Copy Full Name",
                 Category::Card => "Copy Cardholder Name",
+                Category::BankAccount => "Copy Name on Account",
                 _ => "Copy Username",
             },
             "copy",
@@ -1093,6 +1099,15 @@ fn item_menu(
     }
     if offers(fields::Field::CardPin) {
         copies.push(("Copy PIN", "copy", ItemAction::Copy(fields::Field::CardPin)));
+    }
+    for (field, label) in [
+        (fields::Field::BankAccountNumber, "Copy Account Number"),
+        (fields::Field::BankIban, "Copy IBAN"),
+        (fields::Field::BankPin, "Copy PIN"),
+    ] {
+        if offers(field) {
+            copies.push((label, "copy", ItemAction::Copy(field)));
+        }
     }
     if item.has_totp {
         copies.push(("Copy 2FA Code", "shield_check", ItemAction::CopyTotp));

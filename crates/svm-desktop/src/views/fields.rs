@@ -2,14 +2,15 @@
 //! the read-only inspector and the editor.
 
 use svm_domain::{
-    database_type_id, database_type_name, wifi_security_name, Category, VaultItem,
-    GROUP_ADDITIONAL, GROUP_INTERNET, WIFI_NO_SECURITY,
+    bank_account_type_name, database_type_id, database_type_name, is_valid_iban,
+    is_valid_routing_number, is_valid_swift, wifi_security_name, Category, VaultItem,
+    BANK_ACCOUNT_TYPES, GROUP_ADDITIONAL, GROUP_INTERNET, WIFI_NO_SECURITY,
 };
 
 use crate::i18n::tr;
 
 /// Item types the user can pick. Passkeys are part of logins, not a type.
-pub const ALL_CATEGORIES: [Category; 8] = Category::CREATABLE;
+pub const ALL_CATEGORIES: [Category; 9] = Category::CREATABLE;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Field {
@@ -70,6 +71,16 @@ pub enum Field {
     WifiServerAddress,
     WifiAirportId,
     WifiStoragePassword,
+    BankName,
+    BankAccountType,
+    BankAccountNumber,
+    BankRoutingNumber,
+    BankSwift,
+    BankIban,
+    BankPin,
+    BankBranchName,
+    BankBranchPhone,
+    BankBranchAddress,
     SshPrivateKey,
     SshPublicKey,
     SshFingerprint,
@@ -140,6 +151,7 @@ pub fn category_label(category: Category) -> &'static str {
         Category::Database => "Databases",
         Category::Server => "Servers",
         Category::Wifi => "Wi-Fi Networks",
+        Category::BankAccount => "Bank Accounts",
     }
 }
 
@@ -154,6 +166,7 @@ pub fn category_icon(category: Category) -> &'static str {
         Category::Database => "category_database",
         Category::Server => "category_server",
         Category::Wifi => "category_wifi",
+        Category::BankAccount => "category_bank",
     }
 }
 
@@ -162,7 +175,7 @@ pub fn category_tone(category: Category) -> usize {
     match category {
         Category::Login | Category::Server => 0,
         Category::Passkey | Category::Wifi => 1,
-        Category::Card => 2,
+        Category::Card | Category::BankAccount => 2,
         Category::Identity => 3,
         Category::SecureNote | Category::Database => 4,
         Category::SshKey => 5,
@@ -181,6 +194,7 @@ pub fn section_title(category: Category) -> &'static str {
         Category::Database => "Database Connection Details",
         Category::Server => "Server Credentials",
         Category::Wifi => "Wi-Fi Network Credentials",
+        Category::BankAccount => "Bank Account Details",
     }
 }
 
@@ -197,6 +211,7 @@ const INTERNET: &str = "Internet Details";
 const CONSOLE: &str = "Admin Console";
 const PROVIDER: &str = "Hosting Provider";
 const BASE_STATION: &str = "Base Station";
+const BRANCH: &str = "Branch Information";
 
 /// Whether `field` holds an address that can be opened in the browser.
 pub fn is_link(field: Field) -> bool {
@@ -205,6 +220,26 @@ pub fn is_link(field: Field) -> bool {
         field,
         Website | ServerConsoleUrl | ServerProviderWebsite | ServerSupportUrl | WifiServerAddress
     )
+}
+
+/// What looks mistyped in `value`, shown under its input. Only a hint: saving is
+/// never refused, as banks elsewhere may use other formats.
+pub fn input_hint(field: Field, value: &str) -> Option<&'static str> {
+    if value.trim().is_empty() {
+        return None;
+    }
+    match field {
+        Field::BankIban if !is_valid_iban(value) => {
+            Some("This does not look like a complete IBAN. Check it for typing mistakes.")
+        }
+        Field::BankSwift if !is_valid_swift(value) => {
+            Some("A SWIFT / BIC code has 8 or 11 letters and digits, such as DEUTDEFF.")
+        }
+        Field::BankRoutingNumber if !is_valid_routing_number(value) => {
+            Some("This is not a valid US routing number. Ignore this for banks elsewhere.")
+        }
+        _ => None,
+    }
 }
 
 /// Whether the editor offers to generate a password for `field`.
@@ -355,6 +390,20 @@ pub fn fields(category: Category) -> Vec<FieldSpec> {
             .within(PROVIDER),
             spec(ServerSupportPhone, "Support Phone", "1900 1234").within(PROVIDER),
         ],
+        Category::BankAccount => vec![
+            spec(BankName, "Bank Name", "Bank name"),
+            spec(Username, "Name on Account", "Full legal name"),
+            spec(BankAccountType, "Account Type", "Checking, Savings, ATM..."),
+            secret(BankAccountNumber, "Account Number", "0123456789"),
+            mono(BankRoutingNumber, "Routing Number", "021000021"),
+            mono(BankSwift, "SWIFT / BIC", "DEUTDEFF"),
+            secret(BankIban, "IBAN", "DE89 3704 0044 0532 0130 00"),
+            secret(BankPin, "PIN", "Account PIN"),
+            spec(Website, "Website", "https://bank.example.com"),
+            spec(BankBranchName, "Branch Name", "Main branch").within(BRANCH),
+            spec(BankBranchPhone, "Branch Phone", "024 1234 5678").within(BRANCH),
+            spec(BankBranchAddress, "Branch Address", "12 Example Street").within(BRANCH),
+        ],
         Category::Wifi => vec![
             spec(WifiSsid, "Network Name (SSID)", "MyHome_5GHz"),
             spec(WifiSecurity, "Security Type", "WPA2/WPA3"),
@@ -446,6 +495,23 @@ pub fn get(item: &VaultItem, field: Field) -> String {
         ServerSupportUrl => item.server_details.support_url.clone(),
         ServerSupportPhone => item.server_details.support_phone.clone(),
         WifiSsid => item.wifi_ssid.clone(),
+        BankAccountType => {
+            let name = &item.bank_account_details.account_type;
+            if BANK_ACCOUNT_TYPES.contains(&name.as_str()) {
+                tr(name).to_string()
+            } else {
+                name.clone()
+            }
+        }
+        BankName => item.bank_account_details.bank_name.clone(),
+        BankAccountNumber => item.bank_account_details.account_number.clone(),
+        BankRoutingNumber => item.bank_account_details.routing_number.clone(),
+        BankSwift => item.bank_account_details.swift.clone(),
+        BankIban => item.bank_account_details.iban.clone(),
+        BankPin => item.bank_account_details.pin.clone(),
+        BankBranchName => item.bank_account_details.branch_name.clone(),
+        BankBranchPhone => item.bank_account_details.branch_phone.clone(),
+        BankBranchAddress => item.bank_account_details.branch_address.clone(),
         WifiSecurity if item.wifi_security == WIFI_NO_SECURITY => tr(WIFI_NO_SECURITY).to_string(),
         WifiSecurity => item.wifi_security.clone(),
         WifiHidden if item.wifi_hidden => tr("Yes").to_string(),
@@ -517,6 +583,22 @@ pub fn set(item: &mut VaultItem, field: Field, value: String) {
         ServerSupportUrl => item.server_details.support_url = value,
         ServerSupportPhone => item.server_details.support_phone = value,
         WifiSsid => item.wifi_ssid = value,
+        // Known types are shown translated and stored in English.
+        BankAccountType => {
+            item.bank_account_details.account_type = BANK_ACCOUNT_TYPES
+                .into_iter()
+                .find(|name| value.trim() == tr(name).as_ref())
+                .map_or_else(|| bank_account_type_name(&value), str::to_string)
+        }
+        BankName => item.bank_account_details.bank_name = value,
+        BankAccountNumber => item.bank_account_details.account_number = value,
+        BankRoutingNumber => item.bank_account_details.routing_number = value,
+        BankSwift => item.bank_account_details.swift = value,
+        BankIban => item.bank_account_details.iban = value,
+        BankPin => item.bank_account_details.pin = value,
+        BankBranchName => item.bank_account_details.branch_name = value,
+        BankBranchPhone => item.bank_account_details.branch_phone = value,
+        BankBranchAddress => item.bank_account_details.branch_address = value,
         // "No Security" is shown translated and stored in English.
         WifiSecurity if value.trim() == tr(WIFI_NO_SECURITY).as_ref() => {
             item.wifi_security = WIFI_NO_SECURITY.to_string()
@@ -566,6 +648,10 @@ pub fn subtitle(item: &VaultItem) -> String {
             }
         }
         Category::Wifi => item.wifi_ssid.clone(),
+        Category::BankAccount => join_present(
+            [&item.bank_account_details.bank_name, &item.username],
+            " · ",
+        ),
         Category::SshKey => item.ssh_fingerprint.clone(),
         Category::Database => {
             if item.db_host.is_empty() {
@@ -649,6 +735,30 @@ mod tests {
     }
 
     #[test]
+    fn bank_account_fields_hide_the_secrets_and_keep_types_in_english() {
+        assert_eq!(groups(Category::BankAccount), [None, Some(BRANCH)]);
+        let concealed: Vec<_> = fields(Category::BankAccount)
+            .iter()
+            .filter(|s| s.concealed)
+            .map(|s| s.field)
+            .collect();
+        assert_eq!(
+            concealed,
+            [Field::BankAccountNumber, Field::BankIban, Field::BankPin]
+        );
+        let mut item = VaultItem::default();
+        for name in BANK_ACCOUNT_TYPES {
+            set(&mut item, Field::BankAccountType, tr(name).to_string());
+            assert_eq!(item.bank_account_details.account_type, name);
+            assert_eq!(get(&item, Field::BankAccountType), tr(name).as_ref());
+        }
+        assert!(input_hint(Field::BankSwift, "DEUT").is_some());
+        assert!(input_hint(Field::BankSwift, "DEUTDEFF").is_none());
+        assert!(input_hint(Field::BankIban, " ").is_none());
+        assert!(input_hint(Field::BankAccountNumber, "x").is_none());
+    }
+
+    #[test]
     fn wifi_fields_come_in_two_groups_and_hide_the_secrets() {
         assert_eq!(groups(Category::Wifi), [None, Some(BASE_STATION)]);
         let concealed: Vec<_> = fields(Category::Wifi)
@@ -692,6 +802,7 @@ mod tests {
                 .chain(fields(Category::Database))
                 .chain(fields(Category::Server))
                 .chain(fields(Category::Wifi))
+                .chain(fields(Category::BankAccount))
             {
                 for key in [Some(spec.label), Some(spec.placeholder), spec.group]
                     .into_iter()

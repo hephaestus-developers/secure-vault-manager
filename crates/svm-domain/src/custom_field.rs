@@ -39,7 +39,7 @@ impl FieldKind {
     }
 }
 
-/// Trường tùy biến do người dùng định nghĩa, có mặt trên toàn bộ 9 danh mục của `VaultItem`.
+/// Trường tùy biến do người dùng định nghĩa, có mặt trên toàn bộ 10 danh mục của `VaultItem`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CustomField {
     /// Định danh UUID duy nhất của trường tùy biến.

@@ -395,6 +395,57 @@ mod tests {
     }
 
     #[test]
+    fn test_cli_bank_account_fields() {
+        let dir = std::env::temp_dir().join("svm-cli-bank-test");
+        let dir = dir.to_str().expect("utf-8 temp dir").to_string();
+        let _ = std::fs::remove_dir_all(&dir);
+        let run = |extra: &[&str]| {
+            let mut args = vec!["svm-cli", "--data-dir", &dir, "--password", "Master!2026"];
+            args.extend_from_slice(extra);
+            execute_cli(&vec_args(&args))
+        };
+        run(&["init"]).expect("init");
+        // Every flag gets its own name as value, to catch swapped targets.
+        let mut add = vec!["item", "add", "--category", "bank_account"];
+        add.extend(["--title", "Salary", "--username", "An"]);
+        for flag in args::BANK_FLAGS {
+            add.extend([flag, &flag[2..]]);
+        }
+        let added = svm_domain::JsonValue::parse(&run(&add).expect("add")).expect("json");
+        let id = added.get_string("id").expect("id");
+        let load = |extra: &[&str]| {
+            let json = run(&[&["item", "get", &id], extra].concat()).expect("get");
+            let json = svm_domain::JsonValue::parse(&json).expect("json");
+            svm_domain::VaultItem::from_json(&json).expect("item")
+        };
+        let item = load(&["--reveal"]);
+        assert_eq!(item.category, svm_domain::Category::BankAccount);
+        let expected = svm_domain::BankAccountDetails {
+            bank_name: "bank-name".into(),
+            account_type: "account-type".into(),
+            account_number: "account-number".into(),
+            routing_number: "routing-number".into(),
+            swift: "swift".into(),
+            iban: "iban".into(),
+            pin: "account-pin".into(),
+            branch_name: "branch".into(),
+            branch_phone: "branch-phone".into(),
+            branch_address: "branch-address".into(),
+        };
+        assert_eq!(item.bank_account_details, expected);
+        let masked = load(&[]).bank_account_details;
+        for value in [masked.account_number, masked.iban, masked.pin] {
+            assert_eq!(value, "********");
+        }
+
+        run(&["item", "edit", "--account-type", "money market", &id]).expect("edit");
+        assert_eq!(load(&[]).bank_account_details.account_type, "Money Market");
+        assert!(run(&["item", "edit", &id, "--pin", "1"]).is_err());
+        assert!(run(&["item", "add", "--title", "X", "--iban", "1"]).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn test_cli_ssh_keys() {
         let dir = std::env::temp_dir().join("svm-cli-ssh-key-test");
         let dir = dir.to_str().expect("utf-8 temp dir").to_string();

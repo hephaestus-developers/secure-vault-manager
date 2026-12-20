@@ -24,13 +24,13 @@ pub fn print_help() {
     println!("           [--notes <N>] [--category <CAT>] [--vault <VAULT>]");
     println!("           [--field <LABEL=VALUE>]... [--secret-field <LABEL=VALUE>]...");
     println!(
-        "           [CARD FLAGS | IDENTITY FLAGS | DATABASE FLAGS | SERVER FLAGS | WIFI FLAGS]"
+        "           [CARD FLAGS | IDENTITY FLAGS | DATABASE FLAGS | SERVER FLAGS | WIFI FLAGS | BANK FLAGS]"
     );
     println!("  item edit <ITEM_ID> [--title <T>] [--username <U>] [--password <P>] [--url <URL>]");
     println!("           [--totp <S>] [--notes <N>] [--category <CAT>] [--favorite|--unfavorite]");
     println!("           [--field <LABEL=VALUE>]... [--secret-field <LABEL=VALUE>]...");
     println!(
-        "           [CARD FLAGS | IDENTITY FLAGS | DATABASE FLAGS | SERVER FLAGS | WIFI FLAGS]"
+        "           [CARD FLAGS | IDENTITY FLAGS | DATABASE FLAGS | SERVER FLAGS | WIFI FLAGS | BANK FLAGS]"
     );
     println!(
         "           --field adds or changes a custom field, and removes it when VALUE is empty."
@@ -62,6 +62,16 @@ pub fn print_help() {
     println!("           [--console-url <URL>] [--console-username <U>] [--console-password <P>]");
     println!("           [--provider <NAME>] [--provider-url <URL>] [--support-url <URL>]");
     println!("           [--support-phone <P>]");
+    println!(
+        "           BANK FLAGS (--category bank_account; --username is the name on the account,"
+    );
+    println!("           --url the bank's site):");
+    println!("           [--bank-name <B>] [--account-type <T>] [--account-number <N>]");
+    println!("           [--routing-number <N>] [--swift <CODE>] [--iban <IBAN>]");
+    println!("           [--account-pin <PIN>] [--branch <NAME>] [--branch-phone <P>]");
+    println!("           [--branch-address <A>]");
+    println!("           Account types: Checking, Savings, Line of Credit, ATM, Money Market,");
+    println!("           Loan, Other, or any other text.");
     println!("           WIFI FLAGS (--category wifi; --pass is the network password):");
     println!("           [--ssid <NAME>] [--wifi-security <TYPE>] [--wifi-hidden <yes|no>]");
     println!("           [--base-station <NAME>] [--base-station-password <P>]");
@@ -205,6 +215,20 @@ pub const WIFI_FLAGS: [&str; 8] = [
     "--storage-password",
 ];
 
+/// Flags of the bank account fields; each takes a value.
+pub const BANK_FLAGS: [&str; 10] = [
+    "--bank-name",
+    "--account-type",
+    "--account-number",
+    "--routing-number",
+    "--swift",
+    "--iban",
+    "--account-pin",
+    "--branch",
+    "--branch-phone",
+    "--branch-address",
+];
+
 /// Index in `args` of the command word (the first positional), if any.
 pub fn command_index(args: &[String]) -> Option<usize> {
     positional_indices(args).first().copied()
@@ -259,6 +283,7 @@ fn positional_indices(args: &[String]) -> Vec<usize> {
             || DATABASE_FLAGS.contains(&arg.as_str())
             || SERVER_FLAGS.contains(&arg.as_str())
             || WIFI_FLAGS.contains(&arg.as_str())
+            || BANK_FLAGS.contains(&arg.as_str())
         {
             skip_next = true;
             continue;
