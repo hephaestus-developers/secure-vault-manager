@@ -7,6 +7,17 @@ Versions use calendar numbering: `YEAR.MONTH.PATCH`.
 
 ## [Unreleased]
 
+### Added
+
+- An Android app (Android 8.0 or later) with your items, 2FA codes, fingerprint unlock, autofill,
+  and syncing through the same encrypted `.svm` file as the desktop app. It works offline and does
+  not ask for network access. Build it from `android/`.
+
+### Fixed
+
+- Syncing a newly set up device no longer renames the vault it joins. Update every device to get
+  this.
+
 ## [2026.12.2] - 2026-12-21
 
 ### Before you upgrade

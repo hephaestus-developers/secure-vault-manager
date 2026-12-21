@@ -4,6 +4,7 @@
 //! the local one, so two devices that exchange copies in any order end up with the same
 //! records. The rules are described in `docs/16`.
 
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use svm_crypto::{hex_encode, sha256, zeroize_string};
@@ -262,7 +263,9 @@ fn follow(graves: &Graves, id: &str) -> String {
 }
 
 fn merge_profiles(a: &VaultProfile, b: &VaultProfile) -> VaultProfile {
-    let rank = |v: &VaultProfile| (v.version.latest(), vault_key(v));
+    // Between two that were never edited, the older one: a phone that was just set up must
+    // not rename the vault it joins.
+    let rank = |v: &VaultProfile| (v.version.latest(), Reverse(v.created_at), vault_key(v));
     let a_wins = match a.version.compare(&b.version) {
         VersionOrder::Newer => true,
         VersionOrder::Older => false,

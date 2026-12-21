@@ -31,18 +31,22 @@ jobs:
       - uses: actions/checkout@v4
       - run: cargo test -p svm-ipc -p svm-ssh-agent -p svm-core -p svm-cli --locked
   # The core of a phone app must keep building without the desktop's system libraries.
-  rust-android:
+  android:
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: android
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
       - run: rustup toolchain install stable --profile minimal --target aarch64-linux-android && rustup default stable
-      - name: Build the mobile library
-        run: |
-          bin="$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
-          export CC_aarch64_linux_android="$bin/aarch64-linux-android26-clang"
-          export AR_aarch64_linux_android="$bin/llvm-ar"
-          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$CC_aarch64_linux_android"
-          cargo build -p svm-mobile --lib --locked --target aarch64-linux-android
+      - name: Install the Android platform and NDK
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37.1" "ndk;30.0.16138531" > /dev/null
+      # The device tests are only compiled here; they need an emulator.
+      - run: ./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleDebugAndroidTest -Psvm.abis=arm64-v8a
   extension:
     runs-on: ubuntu-latest
     defaults:

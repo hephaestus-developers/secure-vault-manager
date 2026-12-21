@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="window">#10151B</color>
+    <color name="row">#1B232C</color>
+    <color name="row_title">#E4EAF0</color>
+    <color name="row_text">#97A5B3</color>
+</resources>

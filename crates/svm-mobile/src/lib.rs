@@ -528,11 +528,13 @@ impl Vault {
     }
 }
 
-/// A random password with letters, digits and symbols.
+/// A random password with letters, and with digits and symbols if wanted.
 #[uniffi::export]
-pub fn generate_password(length: u32) -> String {
+pub fn generate_password(length: u32, digits: bool, symbols: bool) -> String {
     let length = length.clamp(8, 128);
-    svm_crypto::generate_password(&format!(r#"{{"length":{length}}}"#))
+    svm_crypto::generate_password(&format!(
+        r#"{{"length":{length},"digits":{digits},"symbols":{symbols}}}"#
+    ))
 }
 
 /// How hard a password is to guess, from 0 to 100.
@@ -635,6 +637,32 @@ mod tests {
         phone.sync_preview(file, String::new()).unwrap();
         assert_eq!(phone.sync_apply(none()).unwrap().deleted, 1);
         assert!(phone.items().unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_new_phone_does_not_rename_the_vault_it_joins() {
+        let root =
+            std::env::temp_dir().join(format!("svm_join_{}", svm_crypto::generate_uuid_v4()));
+        let open = |dir: &str, name: &str| {
+            let dir = root.join(dir).to_string_lossy().into_owned();
+            let vault = Vault::new(dir, Arc::new(Memory::default())).unwrap();
+            vault.create(name.into(), "pw".into()).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            vault
+        };
+        let (desktop, phone) = (open("desktop", "Family"), open("phone", "Personal"));
+        desktop.sync_preview(None, "shared".into()).unwrap();
+        let file = desktop.sync_apply(HashMap::new()).unwrap().file;
+        phone.sync_preview(file, "shared".into()).unwrap();
+        let file = phone.sync_apply(HashMap::new()).unwrap().file;
+        desktop.sync_preview(file, "shared".into()).unwrap();
+        desktop.sync_apply(HashMap::new()).unwrap();
+        for vault in [&desktop, &phone] {
+            let vaults = vault.vaults().unwrap();
+            assert_eq!(vaults.len(), 1);
+            assert_eq!(vaults[0].name, "Family");
+        }
         let _ = std::fs::remove_dir_all(root);
     }
 }

@@ -284,6 +284,24 @@ Kết quả xuất ra tại `extension/dist/`:
 .\scripts\install-native-host.ps1
 ```
 
+### 4.5. Biên Dịch Ứng Dụng Android (`scripts/build-android.sh` / `scripts/build-android.ps1`)
+
+```bash
+# Linux/macOS (Bash)
+./scripts/build-android.sh                       # Debug, mọi bộ xử lý
+./scripts/build-android.sh --abi arm64-v8a -i    # Debug cho điện thoại 64-bit, cài luôn vào máy đang cắm
+./scripts/build-android.sh --release             # Release đã ký
+```
+
+```powershell
+# Windows (PowerShell)
+.\scripts\build-android.ps1
+.\scripts\build-android.ps1 -Abi arm64-v8a -Install
+.\scripts\build-android.ps1 -Release
+```
+
+APK nằm trong `dist/android/`. Bản release cần khóa ký, đặt qua `SVM_KEYSTORE` và `SVM_KEY_ALIAS`. Công cụ cần cài và chi tiết về khóa nằm trong [android/README.md](android/README.md).
+
 ---
 
 ## 5. Quy Trình Kiểm Thử & Đảm Bảo Chất Lượng (Testing & QA)
