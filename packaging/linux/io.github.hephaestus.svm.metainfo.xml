@@ -33,6 +33,11 @@
     <category>Security</category>
   </categories>
   <releases>
+    <release version="2026.12.2" date="2026-12-21">
+      <description>
+        <p>Encrypted vault sync and merge, mobile FFI crate, security hardening, and reliability fixes.</p>
+      </description>
+    </release>
     <release version="2026.12.1" date="2026-12-20">
       <description>
         <p>Passkeys in logins, new item types (Server, Wi-Fi, Bank Account, Crypto Wallet, Environment), developer CLI/MCP tools, vault v5 with Argon2id, and lock screen polish.</p>

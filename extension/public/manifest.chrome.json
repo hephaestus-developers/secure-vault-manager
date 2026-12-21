@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Secure Vault Manager",
-  "version": "2026.12.1",
+  "version": "2026.12.2",
   "description": "Autofill logins, verification codes, and passkeys securely from Secure Vault Manager.",
   "permissions": ["activeTab", "storage", "clipboardWrite", "nativeMessaging", "scripting"],
   "host_permissions": ["<all_urls>"],

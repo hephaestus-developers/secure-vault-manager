@@ -37,7 +37,7 @@ Không cần tài khoản. Không đồng bộ đám mây. Không theo dõi.
 
 ## Cài đặt
 
-Bản hiện tại: **2026.12.1**. Tải bộ cài trên trang [Releases](https://github.com/hephaestus-developers/secure-vault-manager/releases) của dự án, rồi kiểm tra tệp bằng `SHA256SUMS` đi kèm:
+Bản hiện tại: **2026.12.2**. Tải bộ cài trên trang [Releases](https://github.com/hephaestus-developers/secure-vault-manager/releases) của dự án, rồi kiểm tra tệp bằng `SHA256SUMS` đi kèm:
 
 ```bash
 sha256sum -c SHA256SUMS --ignore-missing
@@ -47,9 +47,9 @@ sha256sum -c SHA256SUMS --ignore-missing
 
 | Bản phân phối | Tệp | Cách cài |
 | :--- | :--- | :--- |
-| Debian, Ubuntu, Linux Mint | `.deb` | `sudo apt install ./secure-vault-manager_2026.12.1_amd64.deb` |
-| Fedora, RHEL | `.rpm` | `sudo dnf install ./secure-vault-manager-2026.12.1-1.x86_64.rpm` |
-| Mọi bản phân phối | `.AppImage` | `chmod +x secure-vault-manager-2026.12.1-x86_64.AppImage` rồi mở tệp đó |
+| Debian, Ubuntu, Linux Mint | `.deb` | `sudo apt install ./secure-vault-manager_2026.12.2_amd64.deb` |
+| Fedora, RHEL | `.rpm` | `sudo dnf install ./secure-vault-manager-2026.12.2-1.x86_64.rpm` |
+| Mọi bản phân phối | `.AppImage` | `chmod +x secure-vault-manager-2026.12.2-x86_64.AppImage` rồi mở tệp đó |
 
 Bản `.deb` và `.rpm` thêm ứng dụng vào menu, kèm hai lệnh `svm` (ứng dụng) và `svm-cli` (dòng lệnh).
 
@@ -211,6 +211,7 @@ Tiện ích và ứng dụng đang khác phiên bản. Hãy cập nhật bên m�
 
 **Trang web không được điền mật khẩu.**
 Hãy kiểm tra hai điều:
+
 - Trang có dùng HTTP trong khi mật khẩu được lưu cho HTTPS không. Xem [ghi chú ở trên](#sử-dụng).
 - Địa chỉ trang có khớp với trang web đã lưu trong mục đó không.
 

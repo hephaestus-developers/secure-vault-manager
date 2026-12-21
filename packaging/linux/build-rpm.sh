@@ -12,7 +12,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 
 PKG_BASE_NAME="secure-vault-manager"
-PKG_VERSION="2026.12.1"
+PKG_VERSION="2026.12.2"
 BUILD_MODE="release"
 
 usage() {

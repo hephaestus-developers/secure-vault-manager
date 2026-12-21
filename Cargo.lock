@@ -7751,7 +7751,7 @@ dependencies = [
 
 [[package]]
 name = "svm-bridge"
-version = "2026.12.1"
+version = "2026.12.2"
 dependencies = [
  "svm-crypto",
  "svm-domain",
@@ -7764,7 +7764,7 @@ dependencies = [
 
 [[package]]
 name = "svm-cli"
-version = "2026.12.1"
+version = "2026.12.2"
 dependencies = [
  "libc",
  "rpassword",
@@ -7781,7 +7781,7 @@ dependencies = [
 
 [[package]]
 name = "svm-core"
-version = "2026.12.1"
+version = "2026.12.2"
 dependencies = [
  "svm-bridge",
  "svm-crypto",
@@ -7799,7 +7799,7 @@ dependencies = [
 
 [[package]]
 name = "svm-crypto"
-version = "2026.12.1"
+version = "2026.12.2"
 dependencies = [
  "argon2",
  "ml-kem",
@@ -7812,7 +7812,7 @@ dependencies = [
 
 [[package]]
 name = "svm-desktop"
-version = "2026.12.1"
+version = "2026.12.2"
 dependencies = [
  "anyhow",
  "futures",
@@ -7833,11 +7833,11 @@ dependencies = [
 
 [[package]]
 name = "svm-domain"
-version = "2026.12.1"
+version = "2026.12.2"
 
 [[package]]
 name = "svm-ipc"
-version = "2026.12.1"
+version = "2026.12.2"
 dependencies = [
  "libc",
  "svm-domain",
@@ -7846,7 +7846,7 @@ dependencies = [
 
 [[package]]
 name = "svm-mobile"
-version = "2026.12.1"
+version = "2026.12.2"
 dependencies = [
  "svm-crypto",
  "svm-domain",
@@ -7860,7 +7860,7 @@ dependencies = [
 
 [[package]]
 name = "svm-native-host"
-version = "2026.12.1"
+version = "2026.12.2"
 dependencies = [
  "svm-bridge",
  "svm-crypto",
@@ -7875,7 +7875,7 @@ dependencies = [
 
 [[package]]
 name = "svm-ssh-agent"
-version = "2026.12.1"
+version = "2026.12.2"
 dependencies = [
  "aws-lc-rs",
  "num-bigint-dig",
@@ -7889,7 +7889,7 @@ dependencies = [
 
 [[package]]
 name = "svm-storage"
-version = "2026.12.1"
+version = "2026.12.2"
 dependencies = [
  "svm-crypto",
  "svm-domain",
@@ -7898,7 +7898,7 @@ dependencies = [
 
 [[package]]
 name = "svm-system"
-version = "2026.12.1"
+version = "2026.12.2"
 dependencies = [
  "keyring",
  "svm-domain",
@@ -7909,7 +7909,7 @@ dependencies = [
 
 [[package]]
 name = "svm-totp"
-version = "2026.12.1"
+version = "2026.12.2"
 dependencies = [
  "rqrr",
  "svm-crypto",
@@ -7918,7 +7918,7 @@ dependencies = [
 
 [[package]]
 name = "svm-transfer"
-version = "2026.12.1"
+version = "2026.12.2"
 dependencies = [
  "svm-crypto",
  "svm-domain",
@@ -7927,7 +7927,7 @@ dependencies = [
 
 [[package]]
 name = "svm-vault"
-version = "2026.12.1"
+version = "2026.12.2"
 dependencies = [
  "svm-crypto",
  "svm-domain",
@@ -7940,7 +7940,7 @@ dependencies = [
 
 [[package]]
 name = "svm-webauthn"
-version = "2026.12.1"
+version = "2026.12.2"
 dependencies = [
  "psl",
  "ring",
