@@ -278,7 +278,15 @@ fn openssh_tools_use_the_agent() {
         eprintln!("OpenSSH not found, skipping");
         return;
     }
-    let dir = std::env::temp_dir().join(format!("svm-agent-{}", svm_crypto::generate_uuid_v4()));
+    let short_id = &svm_crypto::generate_uuid_v4()[..8];
+    // macOS `sun_path` is limited to 104 bytes and `$TMPDIR` under `/var/folders/...` is ~50 bytes,
+    // so keep the Unix socket path short under `/tmp`.
+    let base_tmp = if std::env::temp_dir().to_string_lossy().len() > 40 {
+        std::path::PathBuf::from("/tmp")
+    } else {
+        std::env::temp_dir()
+    };
+    let dir = base_tmp.join(format!("svm-{short_id}"));
     std::fs::create_dir_all(&dir).expect("temp dir");
     let socket = dir.join("agent.sock");
     let keys = [
@@ -289,7 +297,7 @@ fn openssh_tools_use_the_agent() {
     let items = keys.map(|(name, (pem, _))| item(name, pem, PASSPHRASE));
     let mut agent = SshAgentServer::with_socket_path(socket.to_str().unwrap());
     agent.sync_keys(true, &items, false);
-    agent.start();
+    assert!(agent.start(), "agent failed to start: {}", agent.status_json());
 
     let run = |command: &mut Command| {
         let out = command.env("SSH_AUTH_SOCK", &socket).output().expect("run");
