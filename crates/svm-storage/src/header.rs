@@ -16,10 +16,12 @@ pub const VAULT_VERSION_V2: u8 = 2;
 pub const VAULT_VERSION_V3: u8 = 3;
 /// Định dạng v4: bố cục giống hệt v3, passkey nằm trong mục Login (xem `docs/13`).
 pub const VAULT_VERSION_V4: u8 = 4;
-/// Phiên bản định dạng hiện tại. Bố cục giống hệt v3; con số tăng vì Payload có các loại mục
-/// mới (`bank_account`, `crypto_wallet`, `environment`), để bản app cũ từ chối mở thay vì
+/// Định dạng v5: bố cục giống hệt v3; con số tăng vì Payload có các loại mục mới (`bank_account`, `crypto_wallet`, `environment`), để bản app cũ từ chối mở thay vì
 /// đọc chúng thành `Login` và làm mất dữ liệu nó không hiểu khi lưu.
-pub const VAULT_VERSION: u8 = 5;
+pub const VAULT_VERSION_V5: u8 = 5;
+/// Phiên bản định dạng hiện tại, bố cục giống hệt v3. Payload có thêm phiên bản sửa của
+/// từng mục và dấu vết mục đã xóa (xem `docs/16`); bản app cũ sẽ bỏ mất chúng khi lưu.
+pub const VAULT_VERSION: u8 = 6;
 /// Kích thước Header v1 gồm cả Payload Nonce (169 bytes).
 pub const HEADER_LEN_V1: usize = 4 + 1 + 16 + 12 + 48 + 16 + 12 + 48 + 12;
 /// Kích thước Header v2: v1 cộng hai số vòng KDF u32 little-endian (177 bytes).
@@ -145,7 +147,7 @@ impl VaultHeader {
         self.to_bytes_as(VAULT_VERSION)
     }
 
-    /// Mã hóa header với byte phiên bản `version` (v3, v4 và v5 cùng bố cục).
+    /// Mã hóa header với byte phiên bản `version` (v3 đến v6 cùng bố cục).
     pub fn to_bytes_as(&self, version: u8) -> Vec<u8> {
         let mut out = Vec::with_capacity(HEADER_PREFIX_LEN);
         out.extend_from_slice(VAULT_MAGIC);

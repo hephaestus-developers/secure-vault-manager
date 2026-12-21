@@ -1,0 +1,28 @@
+[package]
+name = "svm-mobile"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[lib]
+# `cdylib` is what an Android app loads; `lib` lets the tests use it.
+crate-type = ["cdylib", "lib"]
+
+[[bin]]
+name = "uniffi-bindgen"
+required-features = ["bindgen"]
+
+[features]
+# Only for generating the Kotlin code; not part of the app.
+bindgen = ["uniffi/cli"]
+
+[dependencies]
+svm-crypto = { path = "../svm-crypto" }
+svm-domain = { path = "../svm-domain" }
+svm-storage = { path = "../svm-storage" }
+svm-system = { path = "../svm-system" }
+svm-totp = { path = "../svm-totp" }
+svm-vault = { path = "../svm-vault" }
+svm-webauthn = { path = "../svm-webauthn" }
+uniffi = "0.33.0"

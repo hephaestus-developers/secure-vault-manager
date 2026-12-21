@@ -11,7 +11,7 @@ pub mod importers;
 pub use exporters::{
     export_bundle_sealed_to_bytes, export_bundle_sealed_to_file, export_bundle_to_bytes,
     export_bundle_to_file, export_items_sealed_to_bytes, export_items_sealed_to_file,
-    export_items_to_bytes, export_items_to_file,
+    export_items_to_bytes, export_items_to_file, Backup,
 };
 pub use format::{is_sealed_backup, is_svm_backup, TransferFormat};
 pub use importers::{
@@ -111,6 +111,7 @@ mod tests {
             item_count: 1,
             is_default: false,
             created_at: 1_700_000_000_000,
+            version: Default::default(),
         }];
 
         let bytes =
@@ -118,7 +119,7 @@ mod tests {
                 .expect("export json");
         let text = String::from_utf8(bytes.clone()).expect("utf-8");
         assert!(text.contains("\"encrypted\":false"));
-        assert!(text.contains("\"schemaVersion\":3"));
+        assert!(text.contains("\"schemaVersion\":4"));
 
         let bundle = parse_import_bundle_bytes(TransferFormat::Json, &bytes, "").expect("import");
         assert_eq!(bundle.vaults, vaults);
@@ -148,7 +149,7 @@ mod tests {
             1
         );
         let exported = export_items_to_bytes(TransferFormat::Json, &[], "").expect("export");
-        assert!(String::from_utf8_lossy(&exported).contains("\"schemaVersion\":3"));
+        assert!(String::from_utf8_lossy(&exported).contains("\"schemaVersion\":4"));
     }
 
     #[test]
@@ -270,6 +271,7 @@ mod tests {
                 item_count: 1,
                 is_default: true,
                 created_at: 1_700_000_000_000,
+                version: Default::default(),
             },
             VaultProfile {
                 id: "work-uuid".to_string(),
@@ -279,6 +281,7 @@ mod tests {
                 item_count: 1,
                 is_default: false,
                 created_at: 1_700_000_000_000,
+                version: Default::default(),
             },
         ];
         let items = vec![
@@ -308,5 +311,43 @@ mod tests {
         assert_eq!(bundle.items.len(), 2);
         assert_eq!(bundle.items[0].vault_id, "personal");
         assert_eq!(bundle.items[1].vault_id, "work-uuid");
+    }
+
+    #[test]
+    fn backups_carry_what_a_merge_needs() {
+        use svm_domain::{EditVersion, RecordKind, Tombstone, TrashItem};
+        let mut version = EditVersion::base("x");
+        version.bump("device", 1_800_000_000_000);
+        let items = [VaultItem {
+            id: "a".into(),
+            trashed: true,
+            version: version.clone(),
+            ..Default::default()
+        }];
+        let trash = [TrashItem {
+            item_id: "a".into(),
+            trashed_at: 5,
+        }];
+        let tombstones = [Tombstone {
+            kind: RecordKind::Item,
+            id: "gone".into(),
+            version,
+            deleted_at: 7,
+            merged_into: String::new(),
+        }];
+        let backup = Backup {
+            items: &items,
+            trash: &trash,
+            tombstones: &tombstones,
+            ..Default::default()
+        };
+        let bytes = backup.encrypt("pw").unwrap();
+        let bundle = parse_import_bundle_bytes(TransferFormat::Svm, &bytes, "pw").unwrap();
+        assert_eq!(bundle.items[0].version, items[0].version);
+        assert_eq!(
+            (&bundle.trash[..], &bundle.tombstones[..]),
+            (&trash[..], &tombstones[..])
+        );
+        assert!(backup.encrypt("").is_err());
     }
 }

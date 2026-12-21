@@ -7,17 +7,22 @@
 pub mod attachment;
 pub mod defaults;
 pub mod items;
+pub mod merge;
 pub mod migration;
 pub mod resolve;
 pub mod service;
+pub mod sync;
 
 pub use attachment::AttachmentMeta;
+pub use merge::{Change, ChangeKind, MergeCounts, Merged, Resolution, VaultRecords};
 pub use migration::{convert_legacy_passkey_item, migrate_legacy_passkeys, MigrationReport};
 pub use resolve::{mask_item_secrets, ResolvedVar};
-pub use service::{zeroize_vault_item, VaultService};
+pub use service::{zeroize_vault_item, SyncFile, VaultService};
+pub use sync::{read_sync_file, SyncSource};
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
     use std::fs;
     use svm_crypto::generate_uuid_v4;
     use svm_domain::VaultItem;
@@ -814,6 +819,91 @@ mod tests {
         svc.delete_attachment(&attachment).unwrap();
         svc.delete_vault(&vault_id, "").unwrap();
         assert_eq!((svc.items().len(), files(&dir)), (1, 0));
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn two_vaults_sync_through_their_records() {
+        let (dir, mut desktop, id) = vault_with_attachment();
+        let phone_dir = std::env::temp_dir().join(format!("svm_phone_{}", generate_uuid_v4()));
+        let mut phone = VaultService::with_storage(VaultStorage::new(phone_dir.to_str().unwrap()));
+        phone.create_vault("Personal", "other").unwrap();
+        let none = HashMap::new();
+        let swap = |a: &mut VaultService, b: &mut VaultService| {
+            let first = a.merge_records(b.sync_records().unwrap(), &none).unwrap();
+            let second = b.merge_records(a.sync_records().unwrap(), &none).unwrap();
+            (first, second)
+        };
+        assert_eq!(swap(&mut desktop, &mut phone).1.added, 1);
+        // Nothing left to do, so nothing is written and no history appears.
+        let history = desktop.revisions.clone();
+        let copies = || fs::read_dir(dir.join("backups")).map_or(0, |d| d.count());
+        assert_eq!(copies(), 0);
+        assert_eq!(swap(&mut desktop, &mut phone), Default::default());
+        assert_eq!((copies(), &desktop.revisions), (0, &history));
+
+        let mut item = phone.items()[0].clone();
+        item.password = "from phone".into();
+        phone.upsert_item(item).unwrap();
+        let edited_at = phone.items()[0].updated_at;
+        let backup = fs::read(dir.join("vault.svm")).unwrap();
+        assert_eq!(swap(&mut desktop, &mut phone).0.updated, 1);
+        let synced = &desktop.items()[0];
+        assert_eq!(
+            (synced.password.as_str(), synced.updated_at),
+            ("from phone", edited_at)
+        );
+        assert_eq!(files(&dir), 1);
+        let last = desktop.revisions[0].1.last().unwrap();
+        assert_eq!(last.snapshot.password, "new");
+        let copy = fs::read_dir(dir.join("backups")).unwrap().next().unwrap();
+        assert_eq!(fs::read(copy.unwrap().path()).unwrap(), backup);
+
+        // The versions survive locking, and a failed save keeps the attachment.
+        phone.lock();
+        phone.unlock_with_credentials("", "other").unwrap();
+        phone.purge_item(&id).unwrap();
+        let saved = break_saving(&dir);
+        assert!(desktop
+            .merge_records(phone.sync_records().unwrap(), &none)
+            .is_err());
+        assert_eq!((desktop.items().len(), files(&dir)), (1, 1));
+        repair_saving(&dir, &saved);
+        assert_eq!(swap(&mut desktop, &mut phone).0.deleted, 1);
+        assert_eq!((desktop.items().len(), files(&dir)), (0, 0));
+
+        // A restored backup beats the deletion, everywhere.
+        let restored = VaultItem {
+            id: id.clone(),
+            password: "again".into(),
+            ..Default::default()
+        };
+        desktop.import_items(Vec::new(), vec![restored]).unwrap();
+        assert_eq!(swap(&mut desktop, &mut phone).1.added, 1);
+        for dir in [dir, phone_dir] {
+            let _ = fs::remove_dir_all(dir);
+        }
+    }
+
+    #[test]
+    fn importing_an_unchanged_backup_leaves_the_history_alone() {
+        let (dir, mut svc, _) = vault_with_attachment();
+        let before = (svc.items().to_vec(), svc.revisions.clone());
+        let backup = svc.items().to_vec();
+        assert_eq!(svc.import_items(Vec::new(), backup).unwrap(), (1, 0));
+        assert_eq!((svc.items().to_vec(), svc.revisions.clone()), before);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_copied_vault_file_gets_its_own_device_id() {
+        let (dir, svc, _) = vault_with_attachment();
+        let own = svc.device_id();
+        assert_eq!(svc.storage().device_id(), own);
+        let other = dir.join("copy");
+        fs::create_dir_all(&other).unwrap();
+        fs::copy(dir.join("vault.svm"), other.join("vault.svm")).unwrap();
+        assert_ne!(VaultStorage::new(other.to_str().unwrap()).device_id(), own);
         let _ = fs::remove_dir_all(dir);
     }
 }

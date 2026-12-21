@@ -10,6 +10,7 @@ mod browser_requests;
 mod cli_requests;
 pub mod context;
 mod favicon;
+mod sync;
 
 pub use bridge::*;
 pub use context::{SvmContext, SvmEventCallback};

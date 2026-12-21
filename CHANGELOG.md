@@ -7,6 +7,25 @@ Versions use calendar numbering: `YEAR.MONTH.PATCH`.
 
 ## [Unreleased]
 
+### Before you upgrade
+
+- **Back up your vault.** The first unlock upgrades it to a new format (v6), which older app
+  versions refuse to open. The previous file is kept next to it as `vault.svm.v<old>-backup`.
+- Older versions cannot import backups made by this version. Update all your devices before you
+  sync them.
+
+### Added
+
+- **Sync between devices with a file** (Settings → Data). Devices share one encrypted `.svm` file,
+  in a synced folder or carried over by hand. You see what changes before it happens, and choose
+  what to keep when an item was edited on both sides. Deleted items are deleted everywhere, and a
+  copy of the vault is kept before each sync. Attachments and edit history are not synced.
+- `svm-mobile`, the vault core for a future Android app. There is no app yet.
+
+### Changed
+
+- Importing a backup skips items that are already the same, so they get no needless history entry.
+
 ### Security
 
 - Only the store extension, and builds you load unpacked yourself, may talk to the app. Before,
@@ -21,6 +40,8 @@ Versions use calendar numbering: `YEAR.MONTH.PATCH`.
 
 ### Fixed
 
+- AI assistants that send a request right after the previous answer no longer get "Too many calls
+  at once" by mistake.
 - `svm-cli init` refuses to run where a vault already exists. Before, it replaced the vault
   without asking.
 - An item brought back from the trash by importing a backup no longer loses its attachments and

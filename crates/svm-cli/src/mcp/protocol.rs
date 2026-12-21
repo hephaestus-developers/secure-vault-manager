@@ -248,11 +248,12 @@ pub fn serve(input: impl BufRead, output: impl Write + Send, data_dir: String) {
             let (output, calls, data_dir) = (&output, &calls, &data_dir);
             scope.spawn(move || {
                 let result = tools::call(&name, &arguments, data_dir, &cancelled);
+                // Before the answer: the client may use the id again as soon as it reads it.
+                calls.lock().unwrap_or_else(|e| e.into_inner()).remove(&key);
                 // A cancelled request gets no answer.
                 if !cancelled.load(Ordering::SeqCst) {
                     write_reply(output, &id, Ok(complete(result, modern)));
                 }
-                calls.lock().unwrap_or_else(|e| e.into_inner()).remove(&key);
             });
         }
         for cancelled in calls.lock().unwrap_or_else(|e| e.into_inner()).values() {

@@ -545,6 +545,39 @@ impl Core {
         self.lock().favicon_request(domain).ok()
     }
 
+    // ── Sync ───────────────────────────────────────────────────────────
+
+    /// The remembered sync file and when it was last synced (Unix ms).
+    pub fn sync_file(&self) -> Option<(String, i64)> {
+        let status = json_result(self.lock().sync_status()).ok()?;
+        Some((status.get_string("path")?, status.get_i64_or("syncedAt", 0)))
+    }
+
+    /// Reads the sync file and returns what syncing would change. An empty password
+    /// means the remembered one.
+    pub fn sync_preview(&self, path: &str, password: &str) -> CoreResult<SyncPreview> {
+        json_result(self.lock().sync_preview(path, password))
+            .map(|json| SyncPreview::from_json(&json))
+    }
+
+    /// Carries out the last preview; `choices` are `(item id, "mine" | "theirs")`.
+    pub fn sync_apply(&self, choices: &[(String, &'static str)]) -> CoreResult<SyncCounts> {
+        let mut json = JsonValue::new_object();
+        for (id, choice) in choices {
+            json.insert(id.clone(), JsonValue::String((*choice).into()));
+        }
+        let counts = json_result(self.lock().sync_apply(&json.to_json_string()))?;
+        let count = |key| counts.get_i64_or(key, 0).max(0) as usize;
+        Ok(SyncCounts {
+            received: count("added") + count("updated") + count("deleted") + count("conflicts"),
+            sent: count("outgoing"),
+        })
+    }
+
+    pub fn sync_forget(&self) -> CoreResult<()> {
+        string_result(self.lock().sync_forget()).map(|_| ())
+    }
+
     // ── Import / export ────────────────────────────────────────────────
 
     /// Imports `path` and returns the number of imported items.
@@ -756,6 +789,73 @@ pub struct SshAgentStatus {
     pub socket_path: String,
     /// Why the agent could not start.
     pub error: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SyncChangeKind {
+    Added,
+    Updated,
+    Deleted,
+    Conflict,
+}
+
+/// One item that syncing changes in this vault.
+#[derive(Clone, Debug)]
+pub struct SyncChange {
+    pub kind: SyncChangeKind,
+    pub id: String,
+    pub title: String,
+    pub mine_at: i64,
+    pub theirs_at: i64,
+    /// JSON names of the fields that differ.
+    pub fields: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct SyncPreview {
+    /// The file is a backup sealed for this vault: it is merged, not written.
+    pub is_sealed: bool,
+    pub outgoing: usize,
+    pub changes: Vec<SyncChange>,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SyncCounts {
+    pub received: usize,
+    pub sent: usize,
+}
+
+impl SyncPreview {
+    fn from_json(json: &JsonValue) -> Self {
+        let list = |json: &JsonValue, key: &str| {
+            let values = json.get(key).and_then(|v| v.as_array());
+            values.unwrap_or_default().to_vec()
+        };
+        let change = |json: &JsonValue| {
+            Some(SyncChange {
+                kind: match json.get_str_or("kind", "") {
+                    "added" => SyncChangeKind::Added,
+                    "updated" => SyncChangeKind::Updated,
+                    "deleted" => SyncChangeKind::Deleted,
+                    "conflict" => SyncChangeKind::Conflict,
+                    _ => return None,
+                },
+                id: json.get_string("id")?,
+                title: json.get_string("title").unwrap_or_default(),
+                mine_at: json.get_i64_or("mineAt", 0),
+                theirs_at: json.get_i64_or("theirsAt", 0),
+                fields: list(json, "fields")
+                    .iter()
+                    .filter_map(|v| v.as_str().map(String::from))
+                    .collect(),
+            })
+        };
+        Self {
+            is_sealed: json.get_bool_or("isSealed", false),
+            outgoing: json.get_i64_or("outgoing", 0).max(0) as usize,
+            changes: list(json, "changes").iter().filter_map(change).collect(),
+        }
+    }
 }
 
 fn string_result(res: svm_core::ffi::FfiStringResult) -> CoreResult<String> {

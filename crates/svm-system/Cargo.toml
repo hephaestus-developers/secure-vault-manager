@@ -7,6 +7,8 @@ license.workspace = true
 
 [dependencies]
 svm-domain = { path = "../svm-domain" }
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
 keyring = { version = "4.2.0", features = ["v1", "apple-native-keyring-store", "windows-native-keyring-store", "zbus-secret-service-keyring-store"] }
 
 [target.'cfg(windows)'.dependencies]

@@ -9,13 +9,15 @@ use svm_crypto::{
     HybridSecretKey, KdfParams, AEAD_ID_CHACHA20_POLY1305, HYBRID_KEM_ID_X25519_MLKEM768,
     KDF_PARAMS_LEN, LEGACY_KDF_ITERATIONS,
 };
-use svm_domain::{DomainError, JsonValue, VaultItem, VaultProfile};
+use svm_domain::{DomainError, JsonValue, Tombstone, TrashItem, VaultItem, VaultProfile};
 
 /// Kết quả phân tích tệp nhập gồm danh sách vault (nếu có) và danh sách mục.
 #[derive(Debug, Clone, Default)]
 pub struct ImportBundle {
     pub vaults: Vec<VaultProfile>,
     pub items: Vec<VaultItem>,
+    pub trash: Vec<TrashItem>,
+    pub tombstones: Vec<Tombstone>,
 }
 
 use crate::format::{
@@ -228,12 +230,22 @@ fn parse_json_bundle(json_str: &str) -> Result<ImportBundle, DomainError> {
         item.password_strength_score = score_for_password(&item.password);
         items.push(item);
     }
-    let vaults = val
-        .get("vaults")
-        .and_then(|v| v.as_array())
-        .map(|arr| arr.iter().filter_map(VaultProfile::from_json).collect())
-        .unwrap_or_default();
-    Ok(ImportBundle { vaults, items })
+    let list = |key: &str| val.get(key).and_then(|v| v.as_array()).unwrap_or_default();
+    Ok(ImportBundle {
+        vaults: list("vaults")
+            .iter()
+            .filter_map(VaultProfile::from_json)
+            .collect(),
+        items,
+        trash: list("trash")
+            .iter()
+            .filter_map(TrashItem::from_json)
+            .collect(),
+        tombstones: list("tombstones")
+            .iter()
+            .filter_map(Tombstone::from_json)
+            .collect(),
+    })
 }
 
 fn score_for_password(password: &str) -> i32 {

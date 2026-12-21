@@ -1012,6 +1012,7 @@ impl SettingsView {
 
         v_flex()
             .gap_4()
+            .child(super::sync::render_section(&self.core(cx), cx))
             .child(widgets::section_card(tr("Import Data"), cx).child(setting_row(
                 tr("Import a Backup or Export"),
                 tr("Import an encrypted .svm backup or a plaintext .json export of Secure Vault Manager."),
@@ -1318,7 +1319,7 @@ pub fn empty_trash(state: Entity<AppState>, window: &mut Window, cx: &mut App) {
     );
 }
 
-fn documents_dir() -> std::path::PathBuf {
+pub(super) fn documents_dir() -> std::path::PathBuf {
     let home = std::env::var_os("HOME")
         .or_else(|| std::env::var_os("USERPROFILE"))
         .map(std::path::PathBuf::from)

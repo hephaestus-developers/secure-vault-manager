@@ -3,6 +3,7 @@
 use std::fs::{self, File};
 use std::io::{BufReader, BufWriter, Cursor, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// Định dạng cũ: điểm kết thúc tệp không được xác thực (chỉ còn hỗ trợ đọc).
 const ATTACHMENT_STREAM_MAGIC_V1: &[u8; 4] = b"SVMA";
@@ -55,7 +56,7 @@ use svm_crypto::{
     zeroize_string, KdfParams, AEAD_ID_CHACHA20_POLY1305, LEGACY_KDF_ITERATIONS,
 };
 use svm_domain::{DomainError, JsonValue, VAULT_TOO_NEW};
-use svm_system::{keystore_delete_secret, keystore_get_secret, keystore_set_secret};
+use svm_system::{OsKeystore, SecretStore};
 
 use crate::atomic::{
     atomic_write_private_file, create_private_temp, ensure_secure_dir, resolve_default_data_dir,
@@ -64,6 +65,7 @@ use crate::header::{
     VaultHeader, AAD_ATTACHMENT, AAD_ATTACHMENT_V2, AAD_BIOMETRIC, AAD_MASTER_DEK, AAD_PAYLOAD,
     AAD_RECOVERY_DEK, HEADER_LEN, HEADER_LEN_V1, HEADER_LEN_V2, HEADER_PREFIX_LEN, VAULT_MAGIC,
     VAULT_VERSION, VAULT_VERSION_V1, VAULT_VERSION_V2, VAULT_VERSION_V3, VAULT_VERSION_V4,
+    VAULT_VERSION_V5,
 };
 
 /// Phong bì `vault.svm` đã tách: header, Payload Nonce, Payload mã hóa và AAD tương ứng phiên bản.
@@ -110,6 +112,8 @@ fn unwrap_slot(
 pub struct VaultStorage {
     /// Đường dẫn thư mục gốc chứa các tệp kho dữ liệu.
     pub base_path: String,
+    /// Nơi giữ khóa mở kho bằng sinh trắc học.
+    secrets: Arc<dyn SecretStore>,
 }
 
 impl VaultStorage {
@@ -126,7 +130,14 @@ impl VaultStorage {
         };
         Self {
             base_path: resolved,
+            secrets: Arc::new(OsKeystore),
         }
+    }
+
+    /// Dùng `secrets` thay cho kho bí mật của hệ điều hành.
+    pub fn with_secret_store(mut self, secrets: Arc<dyn SecretStore>) -> Self {
+        self.secrets = secrets;
+        self
     }
 
     /// Xác định thư mục dữ liệu mặc định của người dùng trên hệ điều hành.
@@ -213,7 +224,7 @@ impl VaultStorage {
         if bio_file.exists() {
             let _ = fs::remove_file(bio_file);
         }
-        let _ = keystore_delete_secret(&self.biometric_keystore_account());
+        let _ = self.secrets.delete(&self.biometric_keystore_account());
 
         let clients_file = self.clients_file_path();
         if clients_file.exists() {
@@ -290,7 +301,51 @@ impl VaultStorage {
         Self::atomic_write(&target, &bytes)
     }
 
-    /// Đọc tệp `vault.svm` (v1 đến v5) và tách header, Payload Nonce, Payload mã hóa.
+    /// Định danh ngẫu nhiên của thiết bị này, tạo ở lần gọi đầu. Nằm ngoài `vault.svm` để
+    /// bản sao của kho trên máy khác không dùng chung định danh.
+    pub fn device_id(&self) -> String {
+        let path = Path::new(&self.base_path).join("device-id");
+        let stored = fs::read_to_string(&path).unwrap_or_default();
+        let stored = stored.trim();
+        if stored.len() == 32 && stored.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return stored.to_string();
+        }
+        let mut bytes = [0u8; 16];
+        random_bytes(&mut bytes);
+        let id = hex_encode(&bytes);
+        // Không ghi được thì lần sau là một định danh khác, vẫn không trùng với ai.
+        let _ = Self::atomic_write(&path, id.as_bytes());
+        id
+    }
+
+    /// Chép tệp kho (vẫn mã hóa) vào `backups/` trước khi gộp với thiết bị khác, giữ lại
+    /// vài bản gần nhất. Không chép được thì không gộp.
+    pub fn backup_before_sync(&self) -> Result<PathBuf, DomainError> {
+        const KEPT: usize = 5;
+        const PREFIX: &str = "before-sync-";
+        let io = |e: std::io::Error| DomainError::Io(e.to_string());
+        let dir = Path::new(&self.base_path).join("backups");
+        let bytes = fs::read(self.vault_file_path()).map_err(io)?;
+        let ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis());
+        // Đệm số 0 để thứ tự tên cũng là thứ tự thời gian.
+        let target = dir.join(format!("{PREFIX}{ms:015}.svm"));
+        Self::atomic_write(&target, &bytes)?;
+        let mut copies: Vec<PathBuf> = fs::read_dir(&dir)
+            .map_err(io)?
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().starts_with(PREFIX))
+            .map(|e| e.path())
+            .collect();
+        copies.sort();
+        for old in copies.iter().rev().skip(KEPT) {
+            let _ = fs::remove_file(old);
+        }
+        Ok(target)
+    }
+
+    /// Đọc tệp `vault.svm` (v1 đến v6) và tách header, Payload Nonce, Payload mã hóa.
     fn read_raw_envelope(&self) -> Result<RawEnvelope, DomainError> {
         let path = self.vault_file_path();
         let bytes = fs::read(&path).map_err(|e| DomainError::Io(e.to_string()))?;
@@ -309,7 +364,7 @@ impl VaultStorage {
         }
         if matches!(
             bytes[4],
-            VAULT_VERSION | VAULT_VERSION_V4 | VAULT_VERSION_V3
+            VAULT_VERSION | VAULT_VERSION_V5 | VAULT_VERSION_V4 | VAULT_VERSION_V3
         ) {
             if bytes.len() < HEADER_LEN + 16 {
                 return Err(too_short());
@@ -466,7 +521,9 @@ impl VaultStorage {
         let mut bio_key = [0u8; 32];
         random_bytes(&mut bio_key);
         let mut bio_key_hex = hex_encode(&bio_key);
-        let ks_res = keystore_set_secret(&self.biometric_keystore_account(), &bio_key_hex);
+        let ks_res = self
+            .secrets
+            .set(&self.biometric_keystore_account(), &bio_key_hex);
         zeroize_string(&mut bio_key_hex);
         if let Err(e) = ks_res {
             zeroize_slice(&mut bio_key);
@@ -490,7 +547,7 @@ impl VaultStorage {
         if p.exists() {
             fs::remove_file(p).map_err(|e| DomainError::Io(e.to_string()))?;
         }
-        let _ = keystore_delete_secret(&self.biometric_keystore_account());
+        let _ = self.secrets.delete(&self.biometric_keystore_account());
         Ok(())
     }
 
@@ -507,7 +564,7 @@ impl VaultStorage {
         let mut nonce = [0u8; 12];
         nonce.copy_from_slice(&bio_bytes[4..16]);
 
-        let mut bio_key_hex = keystore_get_secret(&self.biometric_keystore_account())?;
+        let mut bio_key_hex = self.secrets.get(&self.biometric_keystore_account())?;
         let mut key_bytes = hex_decode(&bio_key_hex)
             .map_err(|_| DomainError::Crypto("Invalid biometric key in OS Keystore".to_string()))?;
         zeroize_string(&mut bio_key_hex);
@@ -1052,5 +1109,53 @@ mod tests {
         assert_eq!(mode(&dir), 0o755);
         assert_eq!(mode(&dir.join("export.csv")), 0o600);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn biometric_unlock_works_with_a_store_the_app_provides() {
+        #[derive(Debug, Default)]
+        struct Memory(std::sync::Mutex<std::collections::HashMap<String, String>>);
+        impl SecretStore for Memory {
+            fn set(&self, account: &str, secret: &str) -> Result<(), DomainError> {
+                self.0.lock().unwrap().insert(account.into(), secret.into());
+                Ok(())
+            }
+            fn get(&self, account: &str) -> Result<String, DomainError> {
+                let secret = self.0.lock().unwrap().get(account).cloned();
+                secret.ok_or_else(|| DomainError::NotFound("none".into()))
+            }
+            fn delete(&self, account: &str) -> Result<(), DomainError> {
+                self.0.lock().unwrap().remove(account);
+                Ok(())
+            }
+        }
+        let (dir, storage) = temp_storage();
+        let store = Arc::new(Memory::default());
+        let storage = storage.with_secret_store(store.clone());
+        let dek = [7u8; 32];
+        let header = VaultStorage::create_header(&dek, "pw", "SVM-ABCD-EFGH-JKLM-NPQR");
+        storage.save_vault_payload(&header, &dek, "{}").unwrap();
+        storage.save_biometric_envelope(&dek).unwrap();
+        assert_eq!(storage.unlock_with_biometric().unwrap().1, dek);
+        storage.remove_biometric_envelope().unwrap();
+        assert!(store.0.lock().unwrap().is_empty());
+        assert!(storage.unlock_with_biometric().is_err());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn only_the_last_copies_before_a_sync_are_kept() {
+        let (dir, storage) = temp_storage();
+        assert!(storage.backup_before_sync().is_err());
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(storage.vault_file_path(), "vault").unwrap();
+        let mut last = PathBuf::new();
+        for _ in 0..7 {
+            last = storage.backup_before_sync().unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(3));
+        }
+        assert_eq!(fs::read_dir(dir.join("backups")).unwrap().count(), 5);
+        assert_eq!(fs::read(last).unwrap(), b"vault");
+        let _ = fs::remove_dir_all(dir);
     }
 }

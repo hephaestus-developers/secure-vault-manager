@@ -2,19 +2,24 @@
 
 use std::collections::HashSet;
 use std::path::Path;
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use svm_crypto::{
     generate_recovery_key, hex_decode, hex_encode, mem_lock, mem_unlock, random_bytes,
     zeroize_slice, zeroize_string, HybridPublicKey, HybridSecretKey,
 };
-use svm_domain::{DomainError, ItemRevision, JsonValue, TrashItem, VaultItem, VaultProfile};
+use svm_domain::{
+    DomainError, EditVersion, ItemRevision, JsonValue, RecordKind, Tombstone, TrashItem, VaultItem,
+    VaultProfile,
+};
 use svm_storage::header::VAULT_VERSION;
 use svm_storage::{VaultHeader, VaultLock, VaultStorage};
 
 use crate::attachment::AttachmentMeta;
 use crate::defaults::{build_default_vaults, current_timestamp_ms};
 use crate::items::password_score;
+use crate::merge::VaultRecords;
 use crate::migration::{migrate_legacy_passkeys, MigrationReport};
 
 /// Thời gian chờ tiến trình khác nhả quyền ghi kho (một lệnh `svm-cli` mất khoảng 1 giây).
@@ -84,7 +89,11 @@ pub struct VaultService {
     pub(crate) items: Vec<VaultItem>,
     pub(crate) revisions: Vec<(String, Vec<ItemRevision>)>,
     pub(crate) trash: Vec<TrashItem>,
+    /// Mục và vault đã xóa hẳn, để thiết bị khác cũng xóa khi gộp.
+    pub(crate) tombstones: Vec<Tombstone>,
     pub(crate) attachments: Vec<AttachmentMeta>,
+    /// Tệp dùng để đồng bộ với thiết bị khác, nếu người dùng đã chọn.
+    pub(crate) sync_file: Option<SyncFile>,
     pub(crate) recovery_key: String,
     /// Hạt giống (hex) của khóa định danh hậu lượng tử X25519 + ML-KEM-768; rỗng nếu chưa sinh.
     pub(crate) pq_identity_seed: String,
@@ -106,6 +115,7 @@ pub struct VaultService {
     read_only_if_busy: bool,
     /// Phiên này không có quyền ghi: mọi thao tác ghi đều bị từ chối.
     read_only: bool,
+    device: OnceLock<String>,
 }
 
 /// Bản sao dữ liệu trước một lần sửa; được xóa trắng khi bỏ đi.
@@ -114,7 +124,23 @@ struct VaultData {
     items: Vec<VaultItem>,
     revisions: Vec<(String, Vec<ItemRevision>)>,
     trash: Vec<TrashItem>,
+    tombstones: Vec<Tombstone>,
     attachments: Vec<AttachmentMeta>,
+}
+
+/// Tệp đồng bộ đã chọn. Mật khẩu của nó nằm trong phần mã hóa của kho.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct SyncFile {
+    pub path: String,
+    pub password: String,
+    /// Lần đồng bộ thành công gần nhất (Unix ms).
+    pub synced_at: i64,
+}
+
+impl Drop for SyncFile {
+    fn drop(&mut self) {
+        zeroize_string(&mut self.password);
+    }
 }
 
 impl Drop for VaultData {
@@ -145,7 +171,9 @@ impl VaultService {
             items: Vec::new(),
             revisions: Vec::new(),
             trash: Vec::new(),
+            tombstones: Vec::new(),
             attachments: Vec::new(),
+            sync_file: None,
             recovery_key: String::new(),
             pq_identity_seed: String::new(),
             idle_ms: 0,
@@ -160,6 +188,7 @@ impl VaultService {
             write_lock: None,
             read_only_if_busy: false,
             read_only: false,
+            device: OnceLock::new(),
         };
         svc.apply_settings_json(&initial_settings);
         svc
@@ -253,6 +282,8 @@ impl VaultService {
         }
         self.trash.clear();
         self.trash.shrink_to_fit();
+        self.tombstones.clear();
+        self.sync_file = None;
 
         for v in &mut self.vaults {
             zeroize_string(&mut v.id);
@@ -336,6 +367,7 @@ impl VaultService {
         profile.item_count = 0;
         let out_id = profile.id.clone();
         self.vaults.push(profile);
+        self.touch_vault(&out_id);
         out_id
     }
 
@@ -447,6 +479,16 @@ impl VaultService {
         }
         root.insert("trash", t_arr);
 
+        let graves = self.tombstones.iter().map(Tombstone::to_json).collect();
+        root.insert("tombstones", JsonValue::Array(graves));
+        if let Some(sync) = &self.sync_file {
+            let mut obj = JsonValue::new_object();
+            obj.insert("path", JsonValue::String(sync.path.clone()));
+            obj.insert("password", JsonValue::String(sync.password.clone()));
+            obj.insert("syncedAt", JsonValue::Number(sync.synced_at as f64));
+            root.insert("syncFile", obj);
+        }
+
         let mut a_arr = JsonValue::new_array();
         for a in &self.attachments {
             a_arr.push(a.to_json());
@@ -503,6 +545,18 @@ impl VaultService {
             }
             self.trash = parsed;
         }
+        self.tombstones = root
+            .get("tombstones")
+            .and_then(|v| v.as_array())
+            .unwrap_or_default()
+            .iter()
+            .filter_map(Tombstone::from_json)
+            .collect();
+        self.sync_file = root.get("syncFile").map(|obj| SyncFile {
+            path: obj.get_string("path").unwrap_or_default(),
+            password: obj.get_string("password").unwrap_or_default(),
+            synced_at: obj.get_i64_or("syncedAt", 0),
+        });
 
         if let Some(arr) = root.get("attachments").and_then(|v| v.as_array()) {
             let mut parsed = Vec::new();
@@ -565,6 +619,7 @@ impl VaultService {
             })
             .collect();
         self.trash.extend(missing);
+        VaultRecords::assign_versions(&mut self.vaults, &mut self.items);
     }
 
     /// Chuyển các mục passkey cũ (trước định dạng v4) thành tài khoản `Login`. Lần
@@ -688,6 +743,7 @@ impl VaultService {
                 item_count: 0,
                 is_default: false,
                 created_at: current_timestamp_ms(),
+                version: EditVersion::default(),
             });
             if profile.id.is_empty() {
                 profile.id = format!("vault_{}", current_timestamp_ms());
@@ -697,10 +753,15 @@ impl VaultService {
             }
             let out_id = profile.id.clone();
             return self.commit(|svc| {
+                profile.version = EditVersion::default();
                 match svc.vaults.iter_mut().find(|v| v.id == out_id) {
-                    Some(existing) => *existing = profile,
+                    Some(existing) => {
+                        std::mem::swap(&mut profile.version, &mut existing.version);
+                        *existing = profile;
+                    }
                     None => svc.vaults.push(profile),
                 }
+                svc.touch_vault(&out_id);
                 Ok(out_id)
             });
         }
@@ -724,7 +785,9 @@ impl VaultService {
                 item_count: 0,
                 is_default: false,
                 created_at: current_timestamp_ms(),
+                version: EditVersion::default(),
             });
+            svc.touch_vault(&new_id);
             Ok(new_id)
         })
     }
@@ -736,8 +799,75 @@ impl VaultService {
         self.header = Some(VaultStorage::create_header(&self.dek, password, &rec_key));
         self.recovery_key = rec_key;
         self.vaults = build_default_vaults(name);
+        VaultRecords::assign_versions(&mut self.vaults, &mut self.items);
         self.unlocked = true;
         self.persist_or_lock()
+    }
+
+    /// Định danh ngẫu nhiên của thiết bị này trong phiên bản sửa của các mục.
+    pub(crate) fn device_id(&self) -> String {
+        self.device.get_or_init(|| self.storage.device_id()).clone()
+    }
+
+    /// Ghi nhận một lần sửa hồ sơ vault trên thiết bị này. Vault từng bị xóa sống lại.
+    pub(crate) fn touch_vault(&mut self, vault_id: &str) {
+        let device = self.device_id();
+        let mut version = self.take_tombstone(RecordKind::Vault, vault_id);
+        if let Some(vault) = self.vaults.iter_mut().find(|v| v.id == vault_id) {
+            version.join(&vault.version);
+            version.bump(&device, current_timestamp_ms());
+            vault.version = version;
+        }
+    }
+
+    /// Bỏ dấu vết xóa của một bản ghi, trả về phiên bản của nó (rỗng nếu không có).
+    pub(crate) fn take_tombstone(&mut self, kind: RecordKind, id: &str) -> EditVersion {
+        let found = self
+            .tombstones
+            .iter()
+            .position(|t| t.kind == kind && t.id == id);
+        found.map_or_else(EditVersion::default, |pos| {
+            self.tombstones.remove(pos).version
+        })
+    }
+
+    /// Ghi dấu vết của một bản ghi sắp bị xóa hẳn.
+    pub(crate) fn bury(&mut self, kind: RecordKind, id: &str, mut version: EditVersion) {
+        let now = current_timestamp_ms();
+        version.join(&self.take_tombstone(kind, id));
+        version.bump(&self.device_id(), now);
+        self.tombstones.push(Tombstone {
+            kind,
+            id: id.to_string(),
+            version,
+            deleted_at: now,
+            merged_into: String::new(),
+        });
+    }
+
+    /// Các mục trong thùng rác cùng thời điểm bỏ vào.
+    pub fn trash(&self) -> &[TrashItem] {
+        &self.trash
+    }
+
+    /// Các mục và vault đã xóa hẳn.
+    pub fn tombstones(&self) -> &[Tombstone] {
+        &self.tombstones
+    }
+
+    /// Tệp đồng bộ đang dùng.
+    pub fn sync_file(&self) -> Option<&SyncFile> {
+        self.sync_file.as_ref()
+    }
+
+    /// Nhớ (hoặc quên) tệp đồng bộ.
+    pub fn set_sync_file(&mut self, file: Option<SyncFile>) -> Result<(), DomainError> {
+        self.ensure_writable()?;
+        if !self.unlocked {
+            return Err(DomainError::Locked);
+        }
+        let previous = std::mem::replace(&mut self.sync_file, file);
+        self.persist().inspect_err(|_| self.sync_file = previous)
     }
 
     /// Ghi kho; thất bại thì khóa, để RAM không giữ khóa hay mật khẩu tệp không có.
@@ -760,6 +890,7 @@ impl VaultService {
             items: self.items.clone(),
             revisions: self.revisions.clone(),
             trash: self.trash.clone(),
+            tombstones: self.tombstones.clone(),
             attachments: self.attachments.clone(),
         };
         let result = change(self).and_then(|out| self.persist().map(|()| out));
@@ -768,6 +899,7 @@ impl VaultService {
             std::mem::swap(&mut self.items, &mut before.items);
             std::mem::swap(&mut self.revisions, &mut before.revisions);
             std::mem::swap(&mut self.trash, &mut before.trash);
+            std::mem::swap(&mut self.tombstones, &mut before.tombstones);
             std::mem::swap(&mut self.attachments, &mut before.attachments);
         }
         result
@@ -1031,6 +1163,7 @@ impl VaultService {
                 vault
                     .ok_or_else(|| DomainError::NotFound(format!("Vault {vault_id} not found")))?,
             );
+            svc.touch_vault(vault_id);
             Ok(())
         })
     }
@@ -1060,7 +1193,8 @@ impl VaultService {
                 .map(|it| it.id.clone())
                 .collect();
             self.remove_items(&removed_item_ids, |svc| {
-                svc.vaults.remove(pos);
+                let vault = svc.vaults.remove(pos);
+                svc.bury(RecordKind::Vault, &vault.id, vault.version);
             })
         } else {
             Err(DomainError::NotFound(format!("Vault {vault_id} not found")))

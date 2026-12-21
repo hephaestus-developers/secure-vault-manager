@@ -5,12 +5,13 @@ use std::path::Path;
 
 use svm_crypto::{evaluate_password_strength, generate_uuid_v4};
 use svm_domain::{
-    Category, DomainError, ItemRevision, JsonValue, PasskeyCredential, TrashItem, VaultItem,
-    VaultProfile,
+    Category, DomainError, EditVersion, ItemRevision, JsonValue, PasskeyCredential, RecordKind,
+    Tombstone, TrashItem, VaultItem, VaultProfile,
 };
 
 use crate::attachment::AttachmentMeta;
 use crate::defaults::current_timestamp_ms;
+use crate::merge::same_item;
 use crate::migration::convert_legacy_passkey_item;
 use crate::service::VaultService;
 
@@ -19,6 +20,7 @@ fn same_but_logo(prev: &VaultItem, item: &VaultItem) -> bool {
     let mut item = item.clone();
     item.custom_icon.clear();
     item.updated_at = prev.updated_at;
+    item.version = prev.version.clone();
     let same = *prev == item;
     crate::service::zeroize_vault_item(&mut item);
     same
@@ -41,6 +43,7 @@ type ItemHistory = (String, Vec<ItemRevision>);
 struct Undo {
     replaced: Option<(usize, VaultItem, Option<ItemHistory>)>,
     trash: Vec<TrashItem>,
+    tombstones: Vec<Tombstone>,
 }
 
 impl VaultService {
@@ -216,6 +219,7 @@ impl VaultService {
                 }
             }
             self.trash = undo.trash;
+            self.tombstones = undo.tombstones;
             return Err(e);
         }
         Ok(out_id)
@@ -243,6 +247,11 @@ impl VaultService {
                     // Tệp backup cũ không lưu `vaults`: đưa mục mồ côi về vault mặc định
                     // để không bị ẩn khỏi giao diện.
                     item.vault_id = default_id.clone();
+                }
+                // Mục không đổi thì để yên, thay vì đẩy lịch sử thật ra ngoài.
+                if svc.items.iter().any(|own| same_item(own, &item)) {
+                    imported += 1;
+                    continue;
                 }
                 match svc.place_item(item) {
                     Ok(_) => imported += 1,
@@ -293,7 +302,15 @@ impl VaultService {
             replaced: existing
                 .map(|pos| (pos, self.items[pos].clone(), self.item_revisions(&out_id))),
             trash: self.trash.clone(),
+            tombstones: self.tombstones.clone(),
         };
+        let mut version = self.take_tombstone(RecordKind::Item, &out_id);
+        version.join(&item.version);
+        if let Some(pos) = existing {
+            version.join(&self.items[pos].version);
+        }
+        version.bump(&self.device_id(), now);
+        item.version = version;
         self.record_trashed(&out_id, item.trashed);
         if let Some(pos) = existing {
             let mut prev = self.items[pos].clone();
@@ -329,7 +346,9 @@ impl VaultService {
         self.revisions.iter().find(|(id, _)| id == item_id).cloned()
     }
 
-    fn record_revision(&mut self, item_id: &str, snapshot: VaultItem) {
+    pub(crate) fn record_revision(&mut self, item_id: &str, mut snapshot: VaultItem) {
+        snapshot.version = EditVersion::default();
+        snapshot.custom_icon.clear();
         let now = current_timestamp_ms();
         if let Some((_, list)) = self.revisions.iter_mut().find(|(id, _)| id == item_id) {
             // Không dùng độ dài: danh sách bị cắt ở 20 bản nên số sẽ trùng nhau.
@@ -423,12 +442,14 @@ impl VaultService {
     }
 
     fn set_trashed(&mut self, item_id: &str, trashed: bool) -> Result<(), DomainError> {
+        let device = self.device_id();
         self.commit(|svc| {
             let item = svc.items.iter_mut().find(|it| it.id == item_id);
             let item =
                 item.ok_or_else(|| DomainError::NotFound(format!("Item {item_id} not found")))?;
             item.trashed = trashed;
             item.updated_at = current_timestamp_ms();
+            item.version.bump(&device, item.updated_at);
             svc.record_trashed(item_id, trashed);
             Ok(())
         })
@@ -454,6 +475,15 @@ impl VaultService {
             .map(|a| a.id.clone())
             .collect();
         self.commit(|svc| {
+            let removed: Vec<_> = svc
+                .items
+                .iter()
+                .filter(|it| ids.contains(it.id.as_str()))
+                .map(|it| (it.id.clone(), it.version.clone()))
+                .collect();
+            for (id, version) in removed {
+                svc.bury(RecordKind::Item, &id, version);
+            }
             svc.items.retain(|it| !ids.contains(it.id.as_str()));
             svc.attachments
                 .retain(|a| !ids.contains(a.item_id.as_str()));

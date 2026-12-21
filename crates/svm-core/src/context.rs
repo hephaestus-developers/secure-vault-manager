@@ -11,6 +11,7 @@ use svm_transfer::ImportBundle;
 use svm_vault::{zeroize_vault_item, VaultService};
 
 use crate::approvals::{Answer, Approvals, PromptWaiter};
+use crate::sync::PendingSync;
 
 pub(crate) const EVENT_VAULT_LOCKED: i32 = 1;
 pub(crate) const EVENT_VAULT_UNLOCKED: i32 = 2;
@@ -41,6 +42,7 @@ pub(crate) struct CoreRuntime {
     pub(crate) ssh_agent: SshAgentServer,
     pub(crate) bridge: BridgeServer,
     pub(crate) import_previews: Vec<(String, ImportBundle)>,
+    pub(crate) pending_sync: Option<PendingSync>,
     pub(crate) pending_prompts: Vec<(String, PromptWaiter)>,
     pub(crate) approvals: Approvals,
     pub(crate) cli_server: LocalServer,
@@ -67,6 +69,7 @@ impl CoreRuntime {
             }
         }
         self.import_previews.clear();
+        self.pending_sync = None;
     }
 
     /// Dọn mọi thứ còn giữ bí mật sau khi kho đã khóa.

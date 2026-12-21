@@ -13,6 +13,7 @@ use crate::passkey::PasskeyCredential;
 use crate::private_key::PrivateKeyPem;
 use crate::server::ServerDetails;
 use crate::suggestion::adopt_former_fields;
+use crate::sync::EditVersion;
 use crate::website::{AutofillMode, Website};
 use crate::wifi::WifiDetails;
 
@@ -33,6 +34,8 @@ pub struct VaultProfile {
     pub is_default: bool,
     /// Dấu thời gian tạo (Unix timestamp ms).
     pub created_at: i64,
+    /// Các lần sửa mà hồ sơ này chứa, để gộp với bản trên thiết bị khác.
+    pub version: EditVersion,
 }
 
 impl VaultProfile {
@@ -46,6 +49,9 @@ impl VaultProfile {
         obj.insert("itemCount", JsonValue::Number(self.item_count as f64));
         obj.insert("isDefault", JsonValue::Bool(self.is_default));
         obj.insert("createdAt", JsonValue::Number(self.created_at as f64));
+        if !self.version.is_empty() {
+            obj.insert("version", self.version.to_json());
+        }
         obj
     }
 
@@ -66,6 +72,7 @@ impl VaultProfile {
             item_count: val.get_i64_or("itemCount", val.get_i64_or("item_count", 0)) as i32,
             is_default: val.get_bool_or("isDefault", val.get_bool_or("is_default", false)),
             created_at: val.get_i64_or("createdAt", val.get_i64_or("created_at", 1700000000000)),
+            version: EditVersion::from_json(val.get("version")),
         })
     }
 }
@@ -203,6 +210,9 @@ pub struct VaultItem {
     pub updated_at: i64,
     /// Điểm đánh giá độ mạnh mật khẩu (0..100).
     pub password_strength_score: i32,
+    /// Các lần sửa mà mục này chứa, để gộp với bản trên thiết bị khác. Chỉ kho ghi;
+    /// giao diện không nhận và không đặt được.
+    pub version: EditVersion,
 }
 
 impl Default for VaultItem {
@@ -251,6 +261,7 @@ impl Default for VaultItem {
             created_at: 0,
             updated_at: 0,
             password_strength_score: 85,
+            version: EditVersion::default(),
         }
     }
 }
@@ -491,6 +502,9 @@ impl VaultItem {
             "passwordStrengthScore",
             JsonValue::Number(self.password_strength_score as f64),
         );
+        if passkey_keys && !self.version.is_empty() {
+            obj.insert("version", self.version.to_json());
+        }
         obj
     }
 
@@ -729,6 +743,7 @@ impl VaultItem {
             created_at,
             updated_at: val.get_i64_or("updatedAt", 0),
             password_strength_score: val.get_i64_or("passwordStrengthScore", 85) as i32,
+            version: EditVersion::from_json(val.get("version")),
         };
         item.move_legacy_contact();
         item.tidy_ssh_private_key();

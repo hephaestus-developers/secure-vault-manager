@@ -26,6 +26,7 @@ pub mod private_key;
 pub mod secret_ref;
 pub mod server;
 pub mod suggestion;
+pub mod sync;
 pub mod trash;
 pub mod website;
 pub mod wifi;
@@ -57,6 +58,7 @@ pub use server::ServerDetails;
 pub use suggestion::{
     field_suggestions, FieldSuggestion, FIELD_SUGGESTIONS, GROUP_ADDITIONAL, GROUP_INTERNET,
 };
+pub use sync::{EditVersion, RecordKind, Tombstone, VersionOrder};
 pub use trash::TrashItem;
 pub use website::{AutofillMode, Website};
 pub use wifi::{

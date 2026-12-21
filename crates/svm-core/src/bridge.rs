@@ -1,6 +1,7 @@
 //! The core API used by the desktop front-end: a vault context ([`FfiContext`])
 //! with typed result payloads.
 
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
@@ -11,12 +12,9 @@ use svm_crypto::{
 use svm_domain::{Category, JsonValue, VaultItem, VaultProfile};
 use svm_ipc::{channel_address, LocalServer, CLI_CHANNEL};
 use svm_ssh_agent::{complete_ssh_item, SshAgentServer};
-use svm_storage::VaultStorage;
+use svm_storage::{atomic_write_file, VaultStorage};
 use svm_totp::generate_totp as totp_generate;
-use svm_transfer::{
-    export_bundle_sealed_to_file, export_bundle_to_file, is_sealed_backup,
-    parse_import_bundle_with_identity, TransferFormat,
-};
+use svm_transfer::{is_sealed_backup, parse_import_bundle_with_identity, Backup, TransferFormat};
 use svm_vault::VaultService;
 
 use crate::approvals::{ask_ssh_sign, Answer, Approvals};
@@ -86,6 +84,7 @@ pub fn create_context(data_dir: &str) -> Box<FfiContext> {
         ssh_agent: SshAgentServer::new(),
         bridge: BridgeServer::new(effective_dir),
         import_previews: Vec::new(),
+        pending_sync: None,
         pending_prompts: Vec::new(),
         approvals: Approvals::default(),
         cli_server: LocalServer::default(),
@@ -111,6 +110,37 @@ pub fn harden_process() -> bool {
 
 pub fn is_biometric_available() -> bool {
     svm_system::is_biometric_available()
+}
+
+/// The vaults with the given ids and their items; all of them when `vault_ids` is empty.
+fn selected_records(rt: &CoreRuntime, vault_ids: &[String]) -> (Vec<VaultProfile>, Vec<VaultItem>) {
+    let selected = |id: &str| vault_ids.is_empty() || vault_ids.iter().any(|v| v == id);
+    let vaults = rt.vault_service.vaults().iter();
+    let items = rt.vault_service.items().iter();
+    (
+        vaults.filter(|v| selected(&v.id)).cloned().collect(),
+        items.filter(|it| selected(&it.vault_id)).cloned().collect(),
+    )
+}
+
+/// A backup of these records. One of the whole vault also says what was deleted, so that
+/// another device can merge it.
+fn backup_of<'a>(
+    rt: &'a CoreRuntime,
+    vaults: &'a [VaultProfile],
+    items: &'a [VaultItem],
+    vault_ids: &[String],
+) -> Backup<'a> {
+    let mut backup = Backup {
+        items,
+        vaults,
+        ..Default::default()
+    };
+    if vault_ids.is_empty() {
+        backup.trash = rt.vault_service.trash();
+        backup.tombstones = rt.vault_service.tombstones();
+    }
+    backup
 }
 
 /// The 2FA secret to store for a scanned `otpauth://` URI, with its algorithm, digits
@@ -706,21 +736,9 @@ impl FfiContext {
         if !rt.vault_service.is_unlocked() {
             return ffi_bool_err("Vault is locked");
         }
-        let vaults: Vec<VaultProfile> = rt
-            .vault_service
-            .vaults()
-            .iter()
-            .filter(|v| vault_ids.is_empty() || vault_ids.iter().any(|id| id == &v.id))
-            .cloned()
-            .collect();
-        let items: Vec<VaultItem> = rt
-            .vault_service
-            .items()
-            .iter()
-            .filter(|it| vault_ids.is_empty() || vault_ids.iter().any(|v| v == &it.vault_id))
-            .cloned()
-            .collect();
-        match export_bundle_sealed_to_file(&items, &vaults, &recipient, file_path) {
+        let (vaults, items) = selected_records(&rt, vault_ids);
+        let sealed = backup_of(&rt, &vaults, &items, vault_ids).seal(&recipient);
+        match sealed.and_then(|bytes| atomic_write_file(Path::new(file_path), &bytes)) {
             Ok(()) => ffi_bool_ok(true),
             Err(e) => ffi_bool_err(e.message()),
         }
@@ -746,24 +764,9 @@ impl FfiContext {
                 "Only .svm backups and JSON exports of Secure Vault Manager are supported",
             );
         };
-        let vaults: Vec<VaultProfile> = rt
-            .vault_service
-            .vaults()
-            .iter()
-            .filter(|v| vault_ids.is_empty() || vault_ids.iter().any(|id| id == &v.id))
-            .cloned()
-            .collect();
-        let items: Vec<VaultItem> = if vault_ids.is_empty() {
-            rt.vault_service.items().to_vec()
-        } else {
-            rt.vault_service
-                .items()
-                .iter()
-                .filter(|it| vault_ids.iter().any(|vid| vid == &it.vault_id))
-                .cloned()
-                .collect()
-        };
-        match export_bundle_to_file(tf, &items, &vaults, file_path, password) {
+        let (vaults, items) = selected_records(&rt, vault_ids);
+        let backup = backup_of(&rt, &vaults, &items, vault_ids).to_bytes(tf, password);
+        match backup.and_then(|bytes| atomic_write_file(Path::new(file_path), &bytes)) {
             Ok(()) => ffi_bool_ok(true),
             Err(e) => ffi_bool_err(e.message()),
         }
@@ -1037,7 +1040,7 @@ impl FfiContext {
     }
 }
 
-fn ffi_str_ok(val: String) -> ffi::FfiStringResult {
+pub(crate) fn ffi_str_ok(val: String) -> ffi::FfiStringResult {
     ffi::FfiStringResult {
         success: true,
         value: val,
@@ -1045,7 +1048,7 @@ fn ffi_str_ok(val: String) -> ffi::FfiStringResult {
     }
 }
 
-fn ffi_str_err(msg: impl ToString) -> ffi::FfiStringResult {
+pub(crate) fn ffi_str_err(msg: impl ToString) -> ffi::FfiStringResult {
     ffi::FfiStringResult {
         success: false,
         value: String::new(),
