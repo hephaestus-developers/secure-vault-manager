@@ -271,14 +271,12 @@ impl BridgeServer {
         &self.clients
     }
 
-    /// Tự động dò tìm các ID extension Secure Vault Manager đã được cài đặt vào trình duyệt.
+    /// ID được phép kết nối: bản trên cửa hàng, và bản người dùng tự nạp từ thư mục build.
+    ///
+    /// Tên của extension không chứng minh được gì: ai cũng đăng được một extension trùng
+    /// tên lên cửa hàng.
     fn detect_chrome_extension_origins(&self, home: &str) -> Vec<String> {
-        let mut ids = vec![
-            crate::external_installer::STORE_CHROME_EXTENSION_ID.to_string(),
-            "nhkjlnifnoicniecninomjjckhnbkmem".to_string(),
-            "cblgnkccngfnmepkgkgljklmjgfkcfhd".to_string(),
-            "dkmcefgkjjfkhdlnodfkblffchgajhgn".to_string(),
-        ];
+        let mut ids = vec![crate::external_installer::STORE_CHROME_EXTENSION_ID.to_string()];
 
         let mut candidate_prefs = vec![
             format!("{home}/.config/google-chrome/Default/Preferences"),
@@ -319,20 +317,7 @@ impl BridgeServer {
                     {
                         if let Some(obj) = ext_settings.as_object() {
                             for (ext_id, val) in obj {
-                                let path_str = val.get_str_or("path", "").to_lowercase();
-                                let name_str = val
-                                    .get("manifest")
-                                    .and_then(|m| m.get("name"))
-                                    .and_then(|n| n.as_str())
-                                    .unwrap_or("")
-                                    .to_lowercase();
-                                let is_svm_extension = path_str.contains("secure-vault-manager")
-                                    || path_str.contains("dist/chrome")
-                                    || path_str.contains(r"dist\chrome")
-                                    || path_str.contains("dist/firefox")
-                                    || path_str.contains(r"dist\firefox")
-                                    || name_str.contains("secure vault manager");
-                                if is_svm_extension
+                                if is_unpacked_build(val)
                                     && ext_id.len() == 32
                                     && ext_id.chars().all(|c| c.is_ascii_lowercase())
                                     && !ids.contains(ext_id)
@@ -565,9 +550,60 @@ fn register_windows_native_host(chrome_manifest_path: &str, firefox_manifest_pat
     }
 }
 
+/// Extension trong `Preferences` của Chromium do người dùng tự nạp ("Load unpacked") từ
+/// thư mục build của dự án này.
+fn is_unpacked_build(extension: &JsonValue) -> bool {
+    /// `Manifest::Location::kUnpacked` của Chromium.
+    const UNPACKED: i64 = 4;
+    let path = extension
+        .get_str_or("path", "")
+        .to_lowercase()
+        .replace('\\', "/");
+    extension.get_i64_or("location", 0) == UNPACKED
+        && (path.contains("secure-vault-manager")
+            || path.trim_end_matches('/').ends_with("dist/chrome"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_store_extension_and_unpacked_builds_may_connect() {
+        let home = std::env::temp_dir().join(format!("svm_origins_{}", generate_uuid_v4()));
+        let profile = home.join(".config/google-chrome/Default");
+        fs::create_dir_all(&profile).unwrap();
+        let id = |c: &str| c.repeat(32);
+        let entry = |id: String, location: u8, path: &str| {
+            format!(
+                r#""{id}":{{"location":{location},"path":"{path}","manifest":{{"name":"Secure Vault Manager"}}}}"#
+            )
+        };
+        let settings = [
+            entry(id("a"), 4, "/src/app/extension/dist/chrome"),
+            entry(id("b"), 1, "bbbb/1.0_0"),
+            entry(id("c"), 1, "secure-vault-manager/dist/chrome"),
+            entry(id("d"), 4, "/home/me/other"),
+        ]
+        .join(",");
+        fs::write(
+            profile.join("Preferences"),
+            format!(r#"{{"extensions":{{"settings":{{{settings}}}}}}}"#),
+        )
+        .unwrap();
+        let server = BridgeServer::new(home.to_string_lossy().to_string());
+        assert_eq!(
+            server.detect_chrome_extension_origins(&home.to_string_lossy()),
+            [
+                format!(
+                    "chrome-extension://{}/",
+                    crate::external_installer::STORE_CHROME_EXTENSION_ID
+                ),
+                format!("chrome-extension://{}/", id("a")),
+            ]
+        );
+        let _ = fs::remove_dir_all(&home);
+    }
 
     #[test]
     fn test_install_manifests_stays_inside_given_home() {

@@ -21,12 +21,20 @@ pub const SVM_AAGUID: [u8; 16] = [
     0x00, 0x73, 0x76, 0x6d, 0x76, 0x61, 0x75, 0x6c, 0x74, 0x2d, 0x6d, 0x61, 0x6e, 0x61, 0x67, 0x65,
 ];
 
+/// Phần đầu DER cố định của `SubjectPublicKeyInfo` cho khóa P-256 không nén.
+const P256_SPKI_PREFIX: [u8; 26] = [
+    0x30, 0x59, 0x30, 0x13, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01, 0x06, 0x08, 0x2a,
+    0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07, 0x03, 0x42, 0x00,
+];
+
 /// Kết quả tạo Passkey mới (`passkey_create`).
 #[derive(Debug, Clone)]
 pub struct PasskeyRegistration {
     pub credential_id: Vec<u8>,
     pub private_key_pkcs8: Vec<u8>,
+    /// Khóa công khai dạng `SubjectPublicKeyInfo` (DER).
     pub public_key_spki: Vec<u8>,
+    pub authenticator_data: Vec<u8>,
     pub attestation_object: Vec<u8>,
     pub client_data_json: String,
     pub algorithm: i32,
@@ -125,7 +133,8 @@ pub fn create_passkey_credential(
     Ok(PasskeyRegistration {
         credential_id,
         private_key_pkcs8: pkcs8_bytes,
-        public_key_spki: pub_key_bytes.to_vec(),
+        public_key_spki: [&P256_SPKI_PREFIX[..], pub_key_bytes].concat(),
+        authenticator_data: auth_data,
         attestation_object,
         client_data_json,
         algorithm: -7, // ES256
@@ -201,6 +210,13 @@ mod tests {
         assert_eq!(reg.algorithm, -7);
         assert!(reg.backup_eligible);
         assert!(!reg.attestation_object.is_empty());
+        // What the page reads with `getPublicKey()` and `getAuthenticatorData()`.
+        assert_eq!(reg.public_key_spki.len(), 91);
+        assert_eq!(reg.public_key_spki[26], 0x04);
+        assert!(reg
+            .attestation_object
+            .windows(reg.authenticator_data.len())
+            .any(|part| part == reg.authenticator_data));
         assert!(reg.client_data_json.contains("webauthn.create"));
 
         let assertion = authenticate_passkey_assertion(

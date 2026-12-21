@@ -16,7 +16,7 @@ pub struct OtpAuthConfig {
     pub account: String,
     /// Khóa bí mật mã hóa Base32.
     pub secret: String,
-    /// Thuật toán HMAC ("SHA1", "SHA256").
+    /// Thuật toán HMAC ("SHA1", "SHA256", "SHA512").
     pub algorithm: String,
     /// Số chữ số của mã OTP (mặc định 6).
     pub digits: u32,
@@ -25,6 +25,18 @@ pub struct OtpAuthConfig {
 }
 
 impl OtpAuthConfig {
+    /// Giá trị để lưu vào mục: chỉ khóa bí mật khi mọi thiết lập là mặc định, ngược lại
+    /// là URI `otpauth://` giữ thuật toán, số chữ số và chu kỳ. Thiếu chúng thì mã sai.
+    pub fn stored_secret(&self) -> String {
+        if (self.algorithm.as_str(), self.digits, self.period) == ("SHA1", 6, 30) {
+            return self.secret.clone();
+        }
+        format!(
+            "otpauth://totp/?secret={}&algorithm={}&digits={}&period={}",
+            self.secret, self.algorithm, self.digits, self.period
+        )
+    }
+
     /// Chuyển đổi sang đối tượng `JsonValue`.
     pub fn to_json(&self) -> JsonValue {
         let mut obj = JsonValue::new_object();
@@ -42,8 +54,12 @@ impl OtpAuthConfig {
 
 /// Phân tích cú pháp chuỗi URI `otpauth://totp/...` chuẩn.
 pub fn parse_otpauth_uri(uri: &str) -> Result<OtpAuthConfig, DomainError> {
+    const SCHEME: &str = "otpauth://";
     let trimmed = uri.trim();
-    if !trimmed.starts_with("otpauth://") {
+    let is_uri = trimmed
+        .get(..SCHEME.len())
+        .is_some_and(|start| start.eq_ignore_ascii_case(SCHEME));
+    if !is_uri {
         // Nếu người dùng truyền trực tiếp chuỗi Base32 secret
         let clean_secret: String = trimmed
             .chars()
@@ -66,7 +82,7 @@ pub fn parse_otpauth_uri(uri: &str) -> Result<OtpAuthConfig, DomainError> {
         });
     }
 
-    let without_scheme = &trimmed["otpauth://".len()..];
+    let without_scheme = &trimmed[SCHEME.len()..];
     let (host_and_path, query) = match without_scheme.find('?') {
         Some(idx) => (&without_scheme[..idx], &without_scheme[idx + 1..]),
         None => (without_scheme, ""),
@@ -99,12 +115,22 @@ pub fn parse_otpauth_uri(uri: &str) -> Result<OtpAuthConfig, DomainError> {
             let k = pair[..eq_idx].to_ascii_lowercase();
             let v = url_decode(&pair[eq_idx + 1..]);
             match k.as_str() {
-                "secret" => secret = v.to_uppercase(),
+                "secret" => {
+                    secret = v
+                        .chars()
+                        .filter(|c| !c.is_whitespace() && !matches!(c, '-' | '='))
+                        .collect::<String>()
+                        .to_uppercase();
+                }
                 "issuer" if !v.is_empty() => issuer = v,
-                "algorithm" => algorithm = v.to_uppercase(),
+                // Một số trang ghi `SHA-256` hoặc `HmacSHA256`.
+                "algorithm" => {
+                    let name = v.to_uppercase().replace('-', "");
+                    algorithm = name.strip_prefix("HMAC").unwrap_or(&name).to_string();
+                }
                 "digits" => {
                     if let Ok(d) = v.parse::<u32>() {
-                        if d == 6 || d == 8 {
+                        if (6..=8).contains(&d) {
                             digits = d;
                         }
                     }
@@ -125,6 +151,11 @@ pub fn parse_otpauth_uri(uri: &str) -> Result<OtpAuthConfig, DomainError> {
         return Err(DomainError::Parse(
             "Missing 'secret' parameter in otpauth URI".to_string(),
         ));
+    }
+    if !matches!(algorithm.as_str(), "SHA1" | "SHA256" | "SHA512") {
+        return Err(DomainError::Parse(format!(
+            "Unsupported 2FA algorithm {algorithm}"
+        )));
     }
 
     Ok(OtpAuthConfig {

@@ -65,7 +65,8 @@ struct Session<'a> {
     ctx_raw: usize,
     peer: &'a PeerInfo,
     /// "Cho phép một lần" có hiệu lực cho cả kết nối: một lệnh có thể gửi vài yêu cầu.
-    allowed: bool,
+    /// Giữ `Approvals::epoch` lúc được phép, để khóa kho hay thu hồi quyền cũng kết thúc nó.
+    allowed: Option<u64>,
 }
 
 /// Phục vụ một kết nối tới khi bên kia đóng.
@@ -73,7 +74,7 @@ pub(crate) fn serve(ctx_raw: usize, stream: &mut dyn LocalStream, peer: &PeerInf
     let mut session = Session {
         ctx_raw,
         peer,
-        allowed: false,
+        allowed: None,
     };
     while let Ok(request) = read_frame(stream) {
         let mut reply = JsonValue::new_object();
@@ -251,7 +252,12 @@ impl Session<'_> {
     fn cli(&mut self, action: &str, payload: &JsonValue, command: &str) -> Reply {
         let destructive = matches!(action, "purge_item" | "delete_vault");
         self.ensure_unlocked()?;
-        if destructive || !self.allowed {
+        // Đọc trước khi hỏi: quyền bị thu lại trong lúc chờ trả lời thì phải hỏi lại.
+        let epoch = match self.ctx().runtime.lock() {
+            Ok(rt) => rt.approvals.epoch(),
+            Err(_) => return fail("INTERNAL", "Runtime lock failed"),
+        };
+        if destructive || self.allowed != Some(epoch) {
             let target = match action {
                 "purge_item" => self.describe_purge(payload)?,
                 "delete_vault" => self.vault(|svc| {
@@ -283,7 +289,9 @@ impl Session<'_> {
             if !approved {
                 return Self::denied();
             }
-            self.allowed |= !destructive;
+            if !destructive {
+                self.allowed = Some(epoch);
+            }
         }
         self.run(action, payload)
     }
@@ -706,6 +714,12 @@ mod tests {
         let mut fourth = app.connect();
         let (reply, questions) = app.call(&mut fourth, LIST, &[(false, false)]);
         assert_eq!((code(&reply).as_str(), questions.len()), ("DENIED", 1));
+        // Also for a connection that was open all along, as does revoking.
+        assert!(app.call(&mut first, LIST, ONCE).0.get_bool_or("ok", false));
+        assert!(app.call(&mut first, LIST, &[]).0.get_bool_or("ok", false));
+        app.core.revoke_access("");
+        let (reply, _) = app.call(&mut first, LIST, &[(false, false)]);
+        assert_eq!(code(&reply), "DENIED");
     }
 
     #[test]

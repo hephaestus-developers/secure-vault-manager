@@ -123,6 +123,13 @@ pub fn handle_update_totp_action(
 
     let parsed_cfg =
         parse_otpauth_uri(uri).map_err(|e| ("INVALID_OTPAUTH", e.message().to_string()))?;
+    if parsed_cfg.kind != "totp" {
+        return Err((
+            "INVALID_OTPAUTH",
+            "Chỉ hỗ trợ mã 2FA theo thời gian (TOTP)".to_string(),
+        ));
+    }
+    let secret = parsed_cfg.stored_secret();
 
     let item_id = payload
         .get_str_or("itemId", payload.get_str_or("item_id", ""))
@@ -138,7 +145,7 @@ pub fn handle_update_totp_action(
         else {
             return Err(("NOT_FOUND", format!("Không tìm thấy bản ghi {item_id}")));
         };
-        existing.totp_secret = parsed_cfg.secret.clone();
+        existing.totp_secret = secret.clone();
         existing.has_totp = true;
         vault
             .upsert_item(existing)
@@ -168,7 +175,7 @@ pub fn handle_update_totp_action(
             username: resolved_user,
             website_url: website_url.to_string(),
             has_totp: true,
-            totp_secret: parsed_cfg.secret.clone(),
+            totp_secret: secret.clone(),
             ..Default::default()
         };
         vault
@@ -181,7 +188,7 @@ pub fn handle_update_totp_action(
         ));
     };
 
-    let (code, remaining) = generate_totp(&parsed_cfg.secret, 0);
+    let (code, remaining) = generate_totp(&secret, 0);
     let mut data = JsonValue::new_object();
     data.insert("itemId", JsonValue::String(saved_id));
     data.insert("code", JsonValue::String(code));
@@ -248,6 +255,29 @@ mod tests {
         let updated = handle_update_totp_action(&mut svc, &update_payload).unwrap();
         assert_eq!(updated.get_string("itemId").unwrap(), saved_id);
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn scanned_settings_are_kept() {
+        let dir = std::env::temp_dir().join(format!(
+            "svm-bridge-totp-kept-{}",
+            svm_crypto::generate_uuid_v4()
+        ));
+        let mut svc = VaultService::with_storage(VaultStorage::new(dir.to_string_lossy()));
+        svc.create_vault("Personal", "pw").unwrap();
+        let mut save = |uri: &str| {
+            let mut payload = JsonValue::new_object();
+            payload.insert("uri", JsonValue::String(uri.to_string()));
+            payload.insert("createNew", JsonValue::Bool(true));
+            handle_update_totp_action(&mut svc, &payload)
+        };
+        let uri = "otpauth://totp/A:b?secret=JBSWY3DPEHPK3PXP&digits=8&period=60&algorithm=SHA256";
+        let reply = save(uri).unwrap();
+        assert_eq!(reply.get_str_or("code", "").len(), 8);
+        assert!(save("otpauth://hotp/A?secret=JBSWY3DPEHPK3PXP&counter=1").is_err());
+        let code = generate_totp(&svc.items()[0].totp_secret, 90);
+        assert_eq!(code, generate_totp(uri, 90));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

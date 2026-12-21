@@ -19,7 +19,7 @@ pub mod pq;
 
 pub use aead::{chacha20_poly1305_decrypt, chacha20_poly1305_encrypt, AEAD_ID_CHACHA20_POLY1305};
 pub use encoding::{base32_decode, base64_decode, base64_encode, hex_decode, hex_encode};
-pub use hash::{hmac_sha1, hmac_sha256, sha1, sha256};
+pub use hash::{hmac_sha1, hmac_sha256, hmac_sha512, sha1, sha256};
 pub use kdf::{
     derive_kek, derive_key, is_valid_kdf_iterations, pbkdf2_hmac_sha256, KdfParams, KDF_ITERATIONS,
     KDF_PARAMS_LEN, LEGACY_KDF_ITERATIONS,

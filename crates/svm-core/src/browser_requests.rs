@@ -191,8 +191,20 @@ pub(crate) fn dispatch_bridge_request(ctx_raw: usize, req_json: &str) -> String 
         "unlock_vault_biometric" => {
             let browser = payload.get_str_or("browser", "WebExtension");
             let version = payload.get_str_or("version", "v1.0.0");
-            let res = if let Ok(mut rt) = unsafe { (*ctx).runtime.lock() } {
-                rt.vault_service.unlock_biometric()
+            // Không giữ khóa runtime trong lúc chờ hộp thoại của hệ điều hành: giao diện
+            // cần khóa đó để vẽ, và sẽ treo tới khi người dùng trả lời.
+            let enabled = unsafe { (*ctx).runtime.lock() }
+                .is_ok_and(|rt| rt.vault_service.is_biometric_enabled());
+            let res = if !enabled {
+                Err(DomainError::NotFound(
+                    "Biometric unlock is not enabled".to_string(),
+                ))
+            } else if !svm_system::authenticate_os_user("Unlock Secure Vault Manager") {
+                Err(DomainError::Crypto(
+                    "Biometric or OS authentication failed or cancelled".to_string(),
+                ))
+            } else if let Ok(mut rt) = unsafe { (*ctx).runtime.lock() } {
+                rt.vault_service.unlock_biometric_verified()
             } else {
                 Err(DomainError::Internal("Runtime lock failed".to_string()))
             };

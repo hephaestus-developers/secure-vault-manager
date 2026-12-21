@@ -1,10 +1,12 @@
 //! Nghiệp vụ thêm, sửa, xóa mục lưu trữ (`VaultItem`), thùng rác, lịch sử sửa đổi và đính kèm.
 
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use svm_crypto::{evaluate_password_strength, generate_uuid_v4};
 use svm_domain::{
     Category, DomainError, ItemRevision, JsonValue, PasskeyCredential, TrashItem, VaultItem,
+    VaultProfile,
 };
 
 use crate::attachment::AttachmentMeta;
@@ -20,6 +22,25 @@ fn same_but_logo(prev: &VaultItem, item: &VaultItem) -> bool {
     let same = *prev == item;
     crate::service::zeroize_vault_item(&mut item);
     same
+}
+
+/// 0 means "no password", so a cleared password drops its old score.
+pub(crate) fn password_score(password: &str) -> i32 {
+    if password.is_empty() {
+        0
+    } else {
+        evaluate_password_strength(password).percent
+    }
+}
+
+/// The revisions of the item with this id.
+type ItemHistory = (String, Vec<ItemRevision>);
+
+/// What undoes one [`VaultService::place_item`]: the replaced item with its position
+/// and history (`None` for a new item), and the trash records.
+struct Undo {
+    replaced: Option<(usize, VaultItem, Option<ItemHistory>)>,
+    trash: Vec<TrashItem>,
 }
 
 impl VaultService {
@@ -176,11 +197,64 @@ impl VaultService {
     }
 
     /// Thêm mới hoặc cập nhật thực thể `VaultItem` trực tiếp.
-    pub fn upsert_item(&mut self, mut item: VaultItem) -> Result<String, DomainError> {
+    pub fn upsert_item(&mut self, item: VaultItem) -> Result<String, DomainError> {
         self.ensure_writable()?;
         if !self.unlocked {
             return Err(DomainError::Locked);
         }
+        let (out_id, undo) = self.place_item(item)?;
+        if let Err(e) = self.persist() {
+            // Ghi đĩa thất bại: trả RAM về trạng thái trước đó để không lệch với tệp.
+            match undo.replaced {
+                Some((pos, prev, revisions)) => {
+                    self.items[pos] = prev;
+                    self.revisions.retain(|(id, _)| id != &out_id);
+                    self.revisions.extend(revisions);
+                }
+                None => {
+                    self.items.remove(0);
+                }
+            }
+            self.trash = undo.trash;
+            return Err(e);
+        }
+        Ok(out_id)
+    }
+
+    /// Nhập các vault và mục của một bản sao lưu, ghi kho đúng một lần. Trả về số mục đã
+    /// nhập và số mục bị từ chối; ghi thất bại thì không có gì thay đổi.
+    pub fn import_items(
+        &mut self,
+        vaults: Vec<VaultProfile>,
+        items: Vec<VaultItem>,
+    ) -> Result<(usize, usize), DomainError> {
+        self.commit(|svc| {
+            let mut vault_ids = HashMap::new();
+            for vault in vaults {
+                let old_id = vault.id.clone();
+                vault_ids.insert(old_id, svc.place_imported_vault(vault));
+            }
+            let default_id = svc.default_vault_id();
+            let (mut imported, mut failed) = (0, 0);
+            for mut item in items {
+                if let Some(mapped) = vault_ids.get(&item.vault_id) {
+                    item.vault_id = mapped.clone();
+                } else if svc.vaults.iter().all(|v| v.id != item.vault_id) {
+                    // Tệp backup cũ không lưu `vaults`: đưa mục mồ côi về vault mặc định
+                    // để không bị ẩn khỏi giao diện.
+                    item.vault_id = default_id.clone();
+                }
+                match svc.place_item(item) {
+                    Ok(_) => imported += 1,
+                    Err(_) => failed += 1,
+                }
+            }
+            Ok((imported, failed))
+        })
+    }
+
+    /// Đặt `item` vào RAM: chuẩn hóa, ghi lịch sử và bản ghi thùng rác. Bên gọi ghi kho.
+    fn place_item(&mut self, mut item: VaultItem) -> Result<(String, Undo), DomainError> {
         let now = current_timestamp_ms();
         convert_legacy_passkey_item(&mut item);
         item.normalize_details();
@@ -201,12 +275,7 @@ impl VaultService {
         item.updated_at = now;
         item.has_totp = !item.totp_secret.trim().is_empty();
 
-        // 0 means "no password", so a cleared password drops its old score.
-        item.password_strength_score = if item.password.is_empty() {
-            0
-        } else {
-            evaluate_password_strength(&item.password).percent
-        };
+        item.password_strength_score = password_score(&item.password);
 
         let out_id = item.id.clone();
         let existing = self.items.iter().position(|it| it.id == out_id);
@@ -220,7 +289,12 @@ impl VaultService {
                     .to_string(),
             ));
         }
-        let undo = existing.map(|pos| (pos, self.items[pos].clone(), self.item_revisions(&out_id)));
+        let undo = Undo {
+            replaced: existing
+                .map(|pos| (pos, self.items[pos].clone(), self.item_revisions(&out_id))),
+            trash: self.trash.clone(),
+        };
+        self.record_trashed(&out_id, item.trashed);
         if let Some(pos) = existing {
             let mut prev = self.items[pos].clone();
             // The history holds no logos: twenty copies of each would bloat the vault.
@@ -235,33 +309,31 @@ impl VaultService {
             self.items.insert(0, item);
         }
 
-        if let Err(e) = self.persist() {
-            // Ghi đĩa thất bại: trả RAM về trạng thái trước đó để không lệch với tệp.
-            match undo {
-                Some((pos, prev, revisions)) => {
-                    self.items[pos] = prev;
-                    self.revisions.retain(|(id, _)| id != &out_id);
-                    if let Some(entry) = revisions {
-                        self.revisions.push(entry);
-                    }
-                }
-                None => {
-                    self.items.remove(0);
-                }
-            }
-            return Err(e);
-        }
-        Ok(out_id)
+        Ok((out_id, undo))
     }
 
-    pub(crate) fn item_revisions(&self, item_id: &str) -> Option<(String, Vec<ItemRevision>)> {
+    /// Giữ bản ghi thùng rác khớp với mục: có đúng khi mục đang ở thùng rác. Bản ghi
+    /// thừa sẽ làm mục đang dùng mất đính kèm và lịch sử khi hết hạn.
+    fn record_trashed(&mut self, item_id: &str, trashed: bool) {
+        if !trashed {
+            self.trash.retain(|t| t.item_id != item_id);
+        } else if !self.trash.iter().any(|t| t.item_id == item_id) {
+            self.trash.push(TrashItem {
+                item_id: item_id.to_string(),
+                trashed_at: current_timestamp_ms(),
+            });
+        }
+    }
+
+    pub(crate) fn item_revisions(&self, item_id: &str) -> Option<ItemHistory> {
         self.revisions.iter().find(|(id, _)| id == item_id).cloned()
     }
 
     fn record_revision(&mut self, item_id: &str, snapshot: VaultItem) {
         let now = current_timestamp_ms();
         if let Some((_, list)) = self.revisions.iter_mut().find(|(id, _)| id == item_id) {
-            let next_rev = (list.len() as u32) + 1;
+            // Không dùng độ dài: danh sách bị cắt ở 20 bản nên số sẽ trùng nhau.
+            let next_rev = list.last().map_or(1, |r| r.revision + 1);
             list.push(ItemRevision {
                 revision: next_rev,
                 timestamp: now,
@@ -347,65 +419,54 @@ impl VaultService {
 
     /// Đưa một mục vào Thùng rác (xóa mềm).
     pub fn trash_item(&mut self, item_id: &str) -> Result<(), DomainError> {
-        self.ensure_writable()?;
-        if !self.unlocked {
-            return Err(DomainError::Locked);
-        }
-        if let Some(item) = self.items.iter_mut().find(|it| it.id == item_id) {
-            item.trashed = true;
+        self.set_trashed(item_id, true)
+    }
+
+    fn set_trashed(&mut self, item_id: &str, trashed: bool) -> Result<(), DomainError> {
+        self.commit(|svc| {
+            let item = svc.items.iter_mut().find(|it| it.id == item_id);
+            let item =
+                item.ok_or_else(|| DomainError::NotFound(format!("Item {item_id} not found")))?;
+            item.trashed = trashed;
             item.updated_at = current_timestamp_ms();
-            if !self.trash.iter().any(|t| t.item_id == item_id) {
-                self.trash.push(TrashItem {
-                    item_id: item_id.to_string(),
-                    trashed_at: current_timestamp_ms(),
-                });
-            }
-            self.persist()?;
+            svc.record_trashed(item_id, trashed);
             Ok(())
-        } else {
-            Err(DomainError::NotFound(format!("Item {item_id} not found")))
-        }
+        })
     }
 
     /// Khôi phục một mục từ Thùng rác.
     pub fn restore_item(&mut self, item_id: &str) -> Result<(), DomainError> {
-        self.ensure_writable()?;
-        if !self.unlocked {
-            return Err(DomainError::Locked);
-        }
-        if let Some(item) = self.items.iter_mut().find(|it| it.id == item_id) {
-            item.trashed = false;
-            item.updated_at = current_timestamp_ms();
-            if let Some(pos) = self.trash.iter().position(|t| t.item_id == item_id) {
-                self.trash.remove(pos);
-            }
-            self.persist()?;
-            Ok(())
-        } else {
-            Err(DomainError::NotFound(format!("Item {item_id} not found")))
-        }
+        self.set_trashed(item_id, false)
     }
 
-    /// Xóa tệp đính kèm vật lý và metadata phụ trợ (`attachments`, `trash`, `revisions`) của danh sách mục.
-    pub(crate) fn cleanup_item_artifacts(&mut self, item_ids: &[String]) {
-        if item_ids.is_empty() {
-            return;
-        }
-        let att_ids: Vec<String> = self
+    /// Xóa hẳn các mục cùng lịch sử, đính kèm và bản ghi thùng rác của chúng; `also` sửa
+    /// thêm trong cùng lần ghi. Tệp đính kèm chỉ bị xóa khi kho đã ghi xong.
+    pub(crate) fn remove_items(
+        &mut self,
+        item_ids: &[String],
+        also: impl FnOnce(&mut Self),
+    ) -> Result<(), DomainError> {
+        let ids: HashSet<&str> = item_ids.iter().map(String::as_str).collect();
+        let files: Vec<String> = self
             .attachments
             .iter()
-            .filter(|a| item_ids.iter().any(|id| id == &a.item_id))
+            .filter(|a| ids.contains(a.item_id.as_str()))
             .map(|a| a.id.clone())
             .collect();
-        for att_id in &att_ids {
-            let _ = self.storage.delete_attachment_file(att_id);
+        self.commit(|svc| {
+            svc.items.retain(|it| !ids.contains(it.id.as_str()));
+            svc.attachments
+                .retain(|a| !ids.contains(a.item_id.as_str()));
+            svc.trash.retain(|t| !ids.contains(t.item_id.as_str()));
+            svc.revisions.retain(|(id, _)| !ids.contains(id.as_str()));
+            also(svc);
+            Ok(())
+        })?;
+        for file in &files {
+            // Kho không còn nhắc tới tệp: xóa không được cũng chỉ còn lại dữ liệu đã mã hóa.
+            let _ = self.storage.delete_attachment_file(file);
         }
-        self.attachments
-            .retain(|a| !item_ids.iter().any(|id| id == &a.item_id));
-        self.trash
-            .retain(|t| !item_ids.iter().any(|id| id == &t.item_id));
-        self.revisions
-            .retain(|(id, _)| !item_ids.iter().any(|eid| eid == id));
+        Ok(())
     }
 
     /// Xóa vĩnh viễn một mục (hoặc toàn bộ thùng rác nếu truyền `"__all_trash__"`).
@@ -421,20 +482,12 @@ impl VaultService {
                 .filter(|it| it.trashed)
                 .map(|it| it.id.clone())
                 .collect();
-            self.items.retain(|it| !it.trashed);
-            self.cleanup_item_artifacts(&trashed_ids);
-            self.trash.clear();
-            self.persist()?;
-            return Ok(());
+            return self.remove_items(&trashed_ids, |_| {});
         }
-        let prev_len = self.items.len();
-        self.items.retain(|it| it.id != item_id);
-        if self.items.len() == prev_len {
+        if !self.items.iter().any(|it| it.id == item_id) {
             return Err(DomainError::NotFound(format!("Item {item_id} not found")));
         }
-        self.cleanup_item_artifacts(&[item_id.to_string()]);
-        self.persist()?;
-        Ok(())
+        self.remove_items(&[item_id.to_string()], |_| {})
     }
 
     /// Tự động xóa vĩnh viễn các mục đã nằm trong thùng rác quá `max_age_days` ngày.
@@ -452,21 +505,15 @@ impl VaultService {
             .trash
             .iter()
             .filter(|t| t.trashed_at > 0 && now.saturating_sub(t.trashed_at) >= cutoff_ms)
+            .filter(|t| self.items.iter().any(|it| it.trashed && it.id == t.item_id))
             .map(|t| t.item_id.clone())
             .collect();
 
         if expired_ids.is_empty() {
             return Ok(0);
         }
-        let before = self.items.len();
-        self.items
-            .retain(|it| !(it.trashed && expired_ids.iter().any(|id| id == &it.id)));
-        let removed = before.saturating_sub(self.items.len());
-        self.cleanup_item_artifacts(&expired_ids);
-        if removed > 0 {
-            self.persist()?;
-        }
-        Ok(removed)
+        self.remove_items(&expired_ids, |_| {})?;
+        Ok(expired_ids.len())
     }
 
     /// Trích xuất plaintext của một trường nhạy cảm cụ thể.
@@ -551,9 +598,11 @@ impl VaultService {
             .map(|r| r.snapshot.clone());
 
         if let Some(mut snap) = snapshot {
-            // Revisions hold no logo, so the item keeps the one it has.
+            // Revisions hold no logo, so the item keeps the one it has. An older version
+            // also does not move the item in or out of the trash.
             if let Some(item) = self.items.iter().find(|it| it.id == item_id) {
                 snap.custom_icon = item.custom_icon.clone();
+                snap.trashed = item.trashed;
             }
             self.upsert_item(snap)?;
             Ok(())
@@ -584,6 +633,9 @@ impl VaultService {
         if !self.unlocked {
             return Err(DomainError::Locked);
         }
+        if !self.items.iter().any(|it| it.id == item_id) {
+            return Err(DomainError::NotFound(format!("Item {item_id} not found")));
+        }
         let p = Path::new(src_path);
         if !p.exists() {
             return Err(DomainError::NotFound(format!(
@@ -599,16 +651,21 @@ impl VaultService {
             .unwrap_or("attachment.bin")
             .to_string();
         let meta = AttachmentMeta {
-            id: att_id,
+            id: att_id.clone(),
             item_id: item_id.to_string(),
             file_name,
             size_bytes,
             created_at: current_timestamp_ms(),
         };
         let json = meta.to_json().to_json_string();
-        self.attachments.push(meta);
-        self.persist()?;
-        Ok(json)
+        let saved = self.commit(|svc| {
+            svc.attachments.push(meta);
+            Ok(json)
+        });
+        if saved.is_err() {
+            let _ = self.storage.delete_attachment_file(&att_id);
+        }
+        saved
     }
 
     /// Giải mã streaming và xuất tệp đính kèm ra đường dẫn đích.
@@ -630,15 +687,16 @@ impl VaultService {
         if !self.unlocked {
             return Err(DomainError::Locked);
         }
-        let prev_len = self.attachments.len();
-        self.attachments.retain(|a| a.id != attachment_id);
-        self.storage.delete_attachment_file(attachment_id)?;
-        if self.attachments.len() == prev_len {
+        if !self.attachments.iter().any(|a| a.id == attachment_id) {
             return Err(DomainError::NotFound(format!(
                 "Attachment {attachment_id} not found"
             )));
         }
-        self.persist()?;
+        self.commit(|svc| {
+            svc.attachments.retain(|a| a.id != attachment_id);
+            Ok(())
+        })?;
+        let _ = self.storage.delete_attachment_file(attachment_id);
         Ok(())
     }
 }

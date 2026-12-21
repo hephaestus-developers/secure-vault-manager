@@ -9,7 +9,7 @@ pub mod totp;
 
 pub use otpauth::{parse_otpauth_uri, OtpAuthConfig};
 pub use qr::{decode_qr_luma, decode_qr_rgba};
-pub use totp::generate_totp;
+pub use totp::{generate_totp, totp_period};
 
 #[cfg(test)]
 mod tests {

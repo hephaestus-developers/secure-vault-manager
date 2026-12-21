@@ -97,8 +97,8 @@ impl VaultService {
         }
         let value = item_field(item, &reference.field)?;
         if reference.totp {
-            let secret = svm_totp_secret(&value);
-            return match svm_totp::generate_totp(&secret, 0) {
+            // Trường TOTP có thể chứa cả địa chỉ `otpauth://` với thiết lập riêng.
+            return match svm_totp::generate_totp(&value, 0) {
                 (code, _) if !code.is_empty() => Ok(code),
                 _ => Err(format!("{reference}: not a valid 2FA secret")),
             };
@@ -153,11 +153,6 @@ impl VaultService {
             })
             .collect()
     }
-}
-
-/// Trường TOTP có thể chứa cả địa chỉ `otpauth://`.
-fn svm_totp_secret(value: &str) -> String {
-    svm_totp::parse_otpauth_uri(value).map_or_else(|_| value.to_string(), |uri| uri.secret)
 }
 
 /// Replaces secret values with a placeholder for output that must not show

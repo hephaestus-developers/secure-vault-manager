@@ -445,6 +445,14 @@ pub fn registration_payload(item_id: &str, reg: &PasskeyRegistration) -> JsonVal
         "attestationObject",
         JsonValue::String(encode_base64url(&reg.attestation_object)),
     );
+    data.insert(
+        "authenticatorData",
+        JsonValue::String(encode_base64url(&reg.authenticator_data)),
+    );
+    data.insert(
+        "publicKey",
+        JsonValue::String(encode_base64url(&reg.public_key_spki)),
+    );
     data
 }
 

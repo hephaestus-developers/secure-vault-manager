@@ -155,6 +155,9 @@ import { base64UrlToBytes, bytesToBase64Url } from "../services/webauthn";
         const rawIdBytes = base64UrlToBytes(bridgeResp.payload.credentialId);
         const clientDataBytes = base64UrlToBytes(bridgeResp.payload.clientDataJSON || "");
         const attestationBytes = base64UrlToBytes(bridgeResp.payload.attestationObject || "");
+        // Absent when the desktop app is older than the extension.
+        const authDataBytes = base64UrlToBytes(bridgeResp.payload.authenticatorData || "");
+        const publicKeyBytes = base64UrlToBytes(bridgeResp.payload.publicKey || "");
 
         return {
           id: bridgeResp.payload.credentialId,
@@ -166,8 +169,9 @@ import { base64UrlToBytes, bytesToBase64Url } from "../services/webauthn";
             clientDataJSON: clientDataBytes.slice().buffer as ArrayBuffer,
             attestationObject: attestationBytes.slice().buffer as ArrayBuffer,
             getTransports: () => ["internal"],
-            getAuthenticatorData: () => new ArrayBuffer(0),
-            getPublicKey: () => null,
+            getAuthenticatorData: () => authDataBytes.slice().buffer as ArrayBuffer,
+            getPublicKey: () =>
+              publicKeyBytes.length > 0 ? (publicKeyBytes.slice().buffer as ArrayBuffer) : null,
             getPublicKeyAlgorithm: () => -7,
           },
         } as unknown as Credential;

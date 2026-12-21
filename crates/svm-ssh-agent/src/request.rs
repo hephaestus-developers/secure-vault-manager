@@ -26,8 +26,6 @@ pub struct BoundHost {
     /// Tên trong `known_hosts`; rỗng khi không có hoặc tên đã bị băm.
     pub name: String,
     pub fingerprint: String,
-    /// Yêu cầu đến qua agent forwarding: từ máy chủ ở trên, không phải từ máy này.
-    pub forwarded: bool,
 }
 
 /// Một yêu cầu ký đang chờ người dùng.
@@ -38,6 +36,8 @@ pub struct SignRequest {
     pub fingerprint: String,
     pub purpose: SignPurpose,
     pub host: Option<BoundHost>,
+    /// Yêu cầu đến qua agent forwarding: từ một máy khác, không phải từ máy này.
+    pub forwarded: bool,
     pub peer: PeerInfo,
     /// Khóa được đặt luôn hỏi: không được nhớ phê duyệt.
     pub always_ask: bool,
@@ -53,6 +53,9 @@ struct Binding {
 pub struct AgentClient {
     pub peer: PeerInfo,
     bindings: Vec<Binding>,
+    /// Kết nối đã được khai là đường chuyển tiếp. Không bao giờ trở lại `false`: `ssh`
+    /// trên máy này khai trước, còn các phiên sau do máy ở xa khai và có thể nói khác.
+    forwarded: bool,
 }
 
 impl AgentClient {
@@ -60,7 +63,12 @@ impl AgentClient {
         Self {
             peer,
             bindings: Vec::new(),
+            forwarded: false,
         }
+    }
+
+    pub(crate) fn is_forwarded(&self) -> bool {
+        self.forwarded
     }
 
     /// Xử lý phần thân của `session-bind@openssh.com`. Chỉ nhận khi máy chủ đã ký đúng
@@ -71,7 +79,8 @@ impl AgentClient {
         let host_key = read_ssh_string(body, &mut cursor)?;
         let session_id = read_ssh_string(body, &mut cursor)?;
         let signature = read_ssh_string(body, &mut cursor)?;
-        let forwarded = *body.get(cursor)? != 0;
+        // Ghi nhận cả khi phiên không gắn được: khai báo này chỉ làm quy tắc chặt hơn.
+        self.forwarded |= *body.get(cursor)? != 0;
         if session_id.is_empty() || self.bindings.len() >= MAX_BINDINGS {
             return None;
         }
@@ -81,7 +90,6 @@ impl AgentClient {
             host: BoundHost {
                 name: known_host_name(host_key).unwrap_or_default(),
                 fingerprint: fingerprint(host_key),
-                forwarded,
             },
         });
         Some(())
@@ -203,5 +211,51 @@ mod tests {
             Some("git.example.com")
         );
         assert_eq!(find_known_host("", key), None);
+    }
+
+    #[test]
+    fn a_forwarded_connection_stays_forwarded() {
+        use ring::signature::{Ed25519KeyPair, KeyPair};
+        let host = Ed25519KeyPair::from_seed_unchecked(&[7; 32]).unwrap();
+        let mut host_key = Vec::new();
+        push_ssh_string(&mut host_key, b"ssh-ed25519");
+        push_ssh_string(&mut host_key, host.public_key().as_ref());
+        let bind = |session: &[u8], forwarded: u8, valid: bool| {
+            let mut signature = Vec::new();
+            push_ssh_string(&mut signature, b"ssh-ed25519");
+            let signed = if valid { session } else { b"other" };
+            push_ssh_string(&mut signature, host.sign(signed).as_ref());
+            let mut body = Vec::new();
+            for part in [&host_key[..], session, &signature] {
+                push_ssh_string(&mut body, part);
+            }
+            body.push(forwarded);
+            body
+        };
+        let client = || {
+            AgentClient::new(PeerInfo {
+                pid: 1,
+                name: "ssh".into(),
+                exe: String::new(),
+                parent: String::new(),
+                process_key: "1:1".into(),
+                scope: "tty:1:1".into(),
+            })
+        };
+
+        let mut local = client();
+        assert!(local.bind_session(&bind(b"one", 0, true)).is_some());
+        assert!(!local.is_forwarded());
+
+        // The remote machine binds its own, last hop as not forwarded.
+        let mut remote = client();
+        assert!(remote.bind_session(&bind(b"one", 1, true)).is_some());
+        assert!(remote.bind_session(&bind(b"two", 0, true)).is_some());
+        assert!(remote.is_forwarded());
+
+        // A binding that cannot be checked still says where requests come from.
+        let mut unknown = client();
+        assert!(unknown.bind_session(&bind(b"one", 1, false)).is_none());
+        assert!(unknown.is_forwarded());
     }
 }

@@ -73,9 +73,16 @@ pub(crate) struct Approvals {
     grants: Vec<Grant>,
     denials: Vec<Denials>,
     activity: VecDeque<Activity>,
+    /// Tăng mỗi khi quyền đã cho bị thu lại.
+    epoch: u64,
 }
 
 impl Approvals {
+    /// Quyền cấp cho một kết nối chỉ còn hiệu lực khi số này chưa đổi.
+    pub(crate) fn epoch(&self) -> u64 {
+        self.epoch
+    }
+
     fn granted(&mut self, scope: &str, key: &str) -> bool {
         let now = Instant::now();
         self.grants.retain(|g| g.until.is_none_or(|t| t > now));
@@ -136,12 +143,14 @@ impl Approvals {
     /// Thu hồi một lần đồng ý, hoặc tất cả khi `id` rỗng.
     pub(crate) fn revoke(&mut self, id: &str) {
         self.grants.retain(|g| !id.is_empty() && g.id != id);
+        self.epoch += 1;
     }
 
     /// Kho đã khóa: mọi đồng ý hết hiệu lực. Nhật ký có tên mục nên cũng bị xóa.
     pub(crate) fn clear(&mut self) {
         self.grants.clear();
         self.activity.clear();
+        self.epoch += 1;
     }
 
     pub(crate) fn write_json(&mut self, out: &mut JsonValue) {
@@ -324,7 +333,7 @@ pub(crate) fn ask_ssh_sign(ctx_raw: usize, request: &SignRequest) -> bool {
             h.name.clone()
         }
     });
-    let forwarded = host.is_some_and(|h| h.forwarded);
+    let forwarded = request.forwarded;
     // Một lần đồng ý chỉ cho cùng khóa, cùng việc, cùng máy chủ và cùng chương trình.
     let remember = (!request.always_ask && !forwarded).then(|| Remember {
         key: format!(

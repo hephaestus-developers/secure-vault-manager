@@ -7,6 +7,40 @@ Versions use calendar numbering: `YEAR.MONTH.PATCH`.
 
 ## [Unreleased]
 
+### Security
+
+- Only the store extension, and builds you load unpacked yourself, may talk to the app. Before,
+  any installed extension whose name contained "Secure Vault Manager" was let in.
+- SSH requests that come through a forwarded agent always show the warning and are never
+  remembered. Before, a request from the last host of a chain looked like a local one.
+- "Allow once" for the command line now ends when the vault locks or access is revoked, also for
+  a connection that stays open.
+- Password strength now measures how hard a password is to guess. `Password123!` is weak, and a
+  passphrase of several words is strong. Saved passwords are scored again when the vault opens.
+- Secrets that were shortened in memory are now wiped completely.
+
+### Fixed
+
+- `svm-cli init` refuses to run where a vault already exists. Before, it replaced the vault
+  without asking.
+- An item brought back from the trash by importing a backup no longer loses its attachments and
+  history 30 days later.
+- Restoring an older version of an item that was edited more than 20 times restores the version
+  you picked.
+- Attachment files are deleted only after the vault is saved. When a save fails, nothing changes.
+- A failed master password or recovery key change is no longer applied by the next save.
+- Scanning a 2FA QR code keeps its algorithm, number of digits, and period, so sites with 8 digits,
+  60 seconds, or SHA-256 / SHA-512 get correct codes. Scan the QR code again for 2FA codes that were
+  saved without these settings.
+- Biometric unlock from the browser no longer freezes the app while the system asks for it.
+- The browser, SSH, and command line channels keep working after a temporary system error.
+- Websites that read the public key of a new passkey in the browser now get it.
+- KDE and X11 desktops no longer show a second title bar.
+
+### Performance
+
+- Importing saves the vault once instead of once per item.
+
 ## [2026.12.1] - 2026-12-20
 
 ### Before you upgrade

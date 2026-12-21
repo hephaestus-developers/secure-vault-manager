@@ -1,7 +1,6 @@
 //! The core API used by the desktop front-end: a vault context ([`FfiContext`])
 //! with typed result payloads.
 
-use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
@@ -51,6 +50,8 @@ pub mod ffi {
         pub success: bool,
         pub code: String,
         pub remaining_seconds: i32,
+        /// How long each code lasts; 30 for most sites.
+        pub period_seconds: i32,
         pub error_message: String,
     }
 
@@ -112,10 +113,13 @@ pub fn is_biometric_available() -> bool {
     svm_system::is_biometric_available()
 }
 
-pub fn parse_otpauth(uri: &str) -> ffi::FfiStringResult {
+/// The 2FA secret to store for a scanned `otpauth://` URI, with its algorithm, digits
+/// and period when they are not the usual ones.
+pub fn totp_secret_from_uri(uri: &str) -> ffi::FfiStringResult {
     match svm_totp::parse_otpauth_uri(uri) {
-        Ok(cfg) => ffi_str_ok(cfg.to_json().to_json_string()),
-        Err(_) => ffi_str_ok("{}".to_string()),
+        Ok(cfg) if cfg.kind == "totp" => ffi_str_ok(cfg.stored_secret()),
+        Ok(cfg) => ffi_str_err(format!("Unsupported 2FA type {}", cfg.kind)),
+        Err(e) => ffi_str_err(e.message()),
     }
 }
 
@@ -580,6 +584,7 @@ impl FfiContext {
             success: !code.is_empty(),
             code,
             remaining_seconds: rem as i32,
+            period_seconds: svm_totp::totp_period(&secret) as i32,
             error_message: String::new(),
         }
     }
@@ -643,40 +648,14 @@ impl FfiContext {
             return ffi_str_err("Import preview session not found or expired");
         };
 
-        let (_, bundle) = rt.import_previews.remove(idx);
-        let mut vault_id_map: HashMap<String, String> = HashMap::new();
+        let (_, mut bundle) = rt.import_previews.remove(idx);
         let created_vaults = !bundle.vaults.is_empty();
-        for vp in bundle.vaults {
-            let old_id = vp.id.clone();
-            if let Ok(target_id) = rt.vault_service.ensure_imported_vault(vp) {
-                vault_id_map.insert(old_id, target_id);
-            }
-        }
-
-        let mut imported = 0usize;
-        let mut failed = 0usize;
-        let default_vid = rt.vault_service.default_vault_id();
-
-        for mut item in bundle.items {
-            if let Some(mapped) = vault_id_map.get(&item.vault_id) {
-                item.vault_id = mapped.clone();
-            } else if !item.vault_id.trim().is_empty()
-                && rt
-                    .vault_service
-                    .vaults()
-                    .iter()
-                    .all(|v| v.id != item.vault_id)
-            {
-                // Tương thích ngược với tệp backup cũ không lưu metadata `vaults`:
-                // đưa các mục mồ côi về vault mặc định để không bị ẩn khỏi giao diện.
-                item.vault_id = default_vid.clone();
-            }
-            complete_ssh_item(&mut item);
-            match rt.vault_service.upsert_item(item) {
-                Ok(_) => imported += 1,
-                Err(_) => failed += 1,
-            }
-        }
+        bundle.items.iter_mut().for_each(complete_ssh_item);
+        let result = rt.vault_service.import_items(bundle.vaults, bundle.items);
+        let (imported, failed) = match result {
+            Ok(counts) => counts,
+            Err(e) => return ffi_str_err(e.message()),
+        };
 
         if imported > 0 || created_vaults {
             let is_unlocked = rt.vault_service.is_unlocked();

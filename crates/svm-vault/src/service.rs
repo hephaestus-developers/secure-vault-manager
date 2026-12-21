@@ -1,5 +1,6 @@
 //! Quản lý vòng đời kho dữ liệu (`VaultService`), phiên mở khóa trong RAM, khóa DEK và hồ sơ Vault.
 
+use std::collections::HashSet;
 use std::path::Path;
 use std::time::Duration;
 
@@ -13,6 +14,7 @@ use svm_storage::{VaultHeader, VaultLock, VaultStorage};
 
 use crate::attachment::AttachmentMeta;
 use crate::defaults::{build_default_vaults, current_timestamp_ms};
+use crate::items::password_score;
 use crate::migration::{migrate_legacy_passkeys, MigrationReport};
 
 /// Thời gian chờ tiến trình khác nhả quyền ghi kho (một lệnh `svm-cli` mất khoảng 1 giây).
@@ -104,6 +106,25 @@ pub struct VaultService {
     read_only_if_busy: bool,
     /// Phiên này không có quyền ghi: mọi thao tác ghi đều bị từ chối.
     read_only: bool,
+}
+
+/// Bản sao dữ liệu trước một lần sửa; được xóa trắng khi bỏ đi.
+struct VaultData {
+    vaults: Vec<VaultProfile>,
+    items: Vec<VaultItem>,
+    revisions: Vec<(String, Vec<ItemRevision>)>,
+    trash: Vec<TrashItem>,
+    attachments: Vec<AttachmentMeta>,
+}
+
+impl Drop for VaultData {
+    fn drop(&mut self) {
+        let snapshots = self.revisions.iter_mut().flat_map(|(_, revs)| revs);
+        self.items
+            .iter_mut()
+            .chain(snapshots.map(|rev| &mut rev.snapshot))
+            .for_each(zeroize_vault_item);
+    }
 }
 
 impl VaultService {
@@ -293,16 +314,10 @@ impl VaultService {
             .unwrap_or_else(|| "personal".to_string())
     }
 
-    /// Đảm bảo vault từ bản sao lưu tồn tại trong kho hiện tại, trả về `vault_id` đích.
-    pub fn ensure_imported_vault(
-        &mut self,
-        mut profile: VaultProfile,
-    ) -> Result<String, DomainError> {
-        if !self.unlocked {
-            return Err(DomainError::Locked);
-        }
+    /// Đảm bảo vault từ bản sao lưu có trong RAM, trả về `vault_id` đích. Bên gọi ghi kho.
+    pub(crate) fn place_imported_vault(&mut self, mut profile: VaultProfile) -> String {
         if let Some(existing) = self.vaults.iter().find(|v| v.id == profile.id) {
-            return Ok(existing.id.clone());
+            return existing.id.clone();
         }
         let target_name = profile.name.trim().to_lowercase();
         if !target_name.is_empty() {
@@ -311,7 +326,7 @@ impl VaultService {
                 .iter()
                 .find(|v| v.name.trim().to_lowercase() == target_name)
             {
-                return Ok(by_name.id.clone());
+                return by_name.id.clone();
             }
         }
         if profile.id.trim().is_empty() {
@@ -321,8 +336,7 @@ impl VaultService {
         profile.item_count = 0;
         let out_id = profile.id.clone();
         self.vaults.push(profile);
-        self.persist()?;
-        Ok(out_id)
+        out_id
     }
 
     /// Cập nhật các ngưỡng cấu hình bảo mật từ chuỗi JSON AppSettings.
@@ -517,7 +531,40 @@ impl VaultService {
         }
 
         self.migrate_legacy_passkeys();
+        self.repair_loaded_state();
         Ok(())
+    }
+
+    /// Sửa dữ liệu do phiên bản cũ để lại: số bản lịch sử bị trùng, bản ghi thùng rác
+    /// không khớp với mục, và điểm mật khẩu tính theo cách cũ.
+    fn repair_loaded_state(&mut self) {
+        for (_, revs) in &mut self.revisions {
+            let mut last = 0;
+            for rev in revs {
+                rev.revision = rev.revision.max(last + 1);
+                last = rev.revision;
+            }
+        }
+        for item in &mut self.items {
+            item.password_strength_score = password_score(&item.password);
+        }
+        let trashed: HashSet<&str> = self
+            .items
+            .iter()
+            .filter(|it| it.trashed)
+            .map(|it| it.id.as_str())
+            .collect();
+        self.trash.retain(|t| trashed.contains(t.item_id.as_str()));
+        let recorded: HashSet<String> = self.trash.iter().map(|t| t.item_id.clone()).collect();
+        let missing: Vec<TrashItem> = trashed
+            .into_iter()
+            .filter(|id| !recorded.contains(*id))
+            .map(|id| TrashItem {
+                item_id: id.to_string(),
+                trashed_at: current_timestamp_ms(),
+            })
+            .collect();
+        self.trash.extend(missing);
     }
 
     /// Chuyển các mục passkey cũ (trước định dạng v4) thành tài khoản `Login`. Lần
@@ -610,27 +657,23 @@ impl VaultService {
             ));
         }
 
+        // Thiết lập lần đầu sinh khóa mới, nên làm trên kho đang có là xóa sạch kho đó.
+        let can_set_up = !self.unlocked && !self.storage.vault_exists();
         if trimmed.starts_with('{') {
             let meta = JsonValue::parse(trimmed).map_err(DomainError::Parse)?;
-            let is_initial =
-                meta.get_bool_or("initialSetup", false) || !self.storage.vault_exists();
+            if meta.get_bool_or("initialSetup", false) && !can_set_up {
+                return Err(DomainError::Conflict(
+                    "A vault already exists here. Unlock it, or reset it in the app first."
+                        .to_string(),
+                ));
+            }
 
-            if is_initial && !password.is_empty() {
-                let primary_name = meta.get_str_or("name", "Personal Vault");
+            if can_set_up && !password.is_empty() {
                 let rec_key = meta
                     .get_string("recoveryKey")
                     .filter(|s| !s.is_empty())
                     .unwrap_or_else(generate_recovery_key);
-
-                random_bytes(&mut self.dek);
-                mem_lock(&self.dek);
-                self.recovery_key = rec_key.clone();
-                self.vaults = build_default_vaults(primary_name);
-                self.items.clear();
-                let header = VaultStorage::create_header(&self.dek, password, &rec_key);
-                self.header = Some(header);
-                self.unlocked = true;
-                self.persist()?;
+                self.set_up(meta.get_str_or("name", "Personal Vault"), password, rec_key)?;
                 if meta.get_bool_or("enableBiometric", false) {
                     let _ = self.storage.save_biometric_envelope(&self.dek);
                 }
@@ -649,43 +692,85 @@ impl VaultService {
             if profile.id.is_empty() {
                 profile.id = format!("vault_{}", current_timestamp_ms());
             }
-            let out_id = profile.id.clone();
-            if let Some(existing) = self.vaults.iter_mut().find(|v| v.id == out_id) {
-                *existing = profile;
-            } else {
-                self.vaults.push(profile);
+            if !self.unlocked {
+                return Err(DomainError::Locked);
             }
-            self.persist()?;
-            return Ok(out_id);
+            let out_id = profile.id.clone();
+            return self.commit(|svc| {
+                match svc.vaults.iter_mut().find(|v| v.id == out_id) {
+                    Some(existing) => *existing = profile,
+                    None => svc.vaults.push(profile),
+                }
+                Ok(out_id)
+            });
         }
 
         // Nếu truyền tên thuần túy
-        if !self.storage.vault_exists() && !password.is_empty() {
-            random_bytes(&mut self.dek);
-            mem_lock(&self.dek);
-            let rec_key = generate_recovery_key();
-            self.recovery_key = rec_key.clone();
-            self.vaults = build_default_vaults(trimmed);
-            self.items.clear();
-            let header = VaultStorage::create_header(&self.dek, password, &rec_key);
-            self.header = Some(header);
-            self.unlocked = true;
-            self.persist()?;
+        if can_set_up && !password.is_empty() {
+            self.set_up(trimmed, password, generate_recovery_key())?;
             return Ok("personal".to_string());
+        }
+        if !self.unlocked {
+            return Err(DomainError::Locked);
         }
 
         let new_id = format!("vault_{}", current_timestamp_ms());
-        self.vaults.push(VaultProfile {
-            id: new_id.clone(),
-            name: trimmed.to_string(),
-            icon_name: "vault_personal".to_string(),
-            description: String::new(),
-            item_count: 0,
-            is_default: false,
-            created_at: current_timestamp_ms(),
-        });
-        self.persist()?;
-        Ok(new_id)
+        self.commit(|svc| {
+            svc.vaults.push(VaultProfile {
+                id: new_id.clone(),
+                name: trimmed.to_string(),
+                icon_name: "vault_personal".to_string(),
+                description: String::new(),
+                item_count: 0,
+                is_default: false,
+                created_at: current_timestamp_ms(),
+            });
+            Ok(new_id)
+        })
+    }
+
+    /// Tạo tệp kho đầu tiên và để kho mở. Ghi thất bại thì kho lại khóa.
+    fn set_up(&mut self, name: &str, password: &str, rec_key: String) -> Result<(), DomainError> {
+        random_bytes(&mut self.dek);
+        mem_lock(&self.dek);
+        self.header = Some(VaultStorage::create_header(&self.dek, password, &rec_key));
+        self.recovery_key = rec_key;
+        self.vaults = build_default_vaults(name);
+        self.unlocked = true;
+        self.persist_or_lock()
+    }
+
+    /// Ghi kho; thất bại thì khóa, để RAM không giữ khóa hay mật khẩu tệp không có.
+    fn persist_or_lock(&mut self) -> Result<(), DomainError> {
+        self.persist().inspect_err(|_| self.lock())
+    }
+
+    /// Sửa dữ liệu rồi ghi kho một lần. Bước nào thất bại thì RAM trở về như trước, để
+    /// không lệch với tệp. Việc không hoàn tác được (xóa tệp đính kèm) phải làm sau đó.
+    pub(crate) fn commit<T>(
+        &mut self,
+        change: impl FnOnce(&mut Self) -> Result<T, DomainError>,
+    ) -> Result<T, DomainError> {
+        self.ensure_writable()?;
+        if !self.unlocked {
+            return Err(DomainError::Locked);
+        }
+        let mut before = VaultData {
+            vaults: self.vaults.clone(),
+            items: self.items.clone(),
+            revisions: self.revisions.clone(),
+            trash: self.trash.clone(),
+            attachments: self.attachments.clone(),
+        };
+        let result = change(self).and_then(|out| self.persist().map(|()| out));
+        if result.is_err() {
+            std::mem::swap(&mut self.vaults, &mut before.vaults);
+            std::mem::swap(&mut self.items, &mut before.items);
+            std::mem::swap(&mut self.revisions, &mut before.revisions);
+            std::mem::swap(&mut self.trash, &mut before.trash);
+            std::mem::swap(&mut self.attachments, &mut before.attachments);
+        }
+        result
     }
 
     /// Mở khóa kho dữ liệu bằng Master Password hoặc Recovery Key.
@@ -738,7 +823,7 @@ impl VaultService {
             self.header = Some(header);
             self.unlocked = true;
             if rewrapped {
-                self.persist()?;
+                self.persist_or_lock()?;
             }
             self.upgrade_kdf_if_needed(None);
             self.persist_upgrades();
@@ -920,7 +1005,7 @@ impl VaultService {
         let trimmed = name_or_json.trim();
         if trimmed.starts_with('{') {
             let meta = JsonValue::parse(trimmed).map_err(DomainError::Parse)?;
-            if let Some(v) = self.vaults.iter_mut().find(|v| v.id == vault_id) {
+            return self.edit_vault(vault_id, |v| {
                 if let Some(n) = meta.get_string("name") {
                     v.name = n;
                 }
@@ -930,19 +1015,24 @@ impl VaultService {
                 if let Some(desc) = meta.get_string("description") {
                     v.description = desc;
                 }
-                self.persist()?;
-                return Ok(());
-            }
-            return Err(DomainError::NotFound(format!("Vault {vault_id} not found")));
+            });
         }
+        self.edit_vault(vault_id, |v| v.name = trimmed.to_string())
+    }
 
-        if let Some(v) = self.vaults.iter_mut().find(|v| v.id == vault_id) {
-            v.name = trimmed.to_string();
-            self.persist()?;
+    fn edit_vault(
+        &mut self,
+        vault_id: &str,
+        edit: impl FnOnce(&mut VaultProfile),
+    ) -> Result<(), DomainError> {
+        self.commit(|svc| {
+            let vault = svc.vaults.iter_mut().find(|v| v.id == vault_id);
+            edit(
+                vault
+                    .ok_or_else(|| DomainError::NotFound(format!("Vault {vault_id} not found")))?,
+            );
             Ok(())
-        } else {
-            Err(DomainError::NotFound(format!("Vault {vault_id} not found")))
-        }
+        })
     }
 
     /// Xóa một Vault (không cho xóa Vault mặc định).
@@ -952,7 +1042,8 @@ impl VaultService {
             let (_, mut dek, mut json_str) = self.storage.unlock_with_password(password)?;
             zeroize_string(&mut json_str);
             zeroize_slice(&mut dek);
-        } else if !self.unlocked {
+        }
+        if !self.unlocked {
             return Err(DomainError::Locked);
         }
 
@@ -968,11 +1059,9 @@ impl VaultService {
                 .filter(|it| it.vault_id == vault_id)
                 .map(|it| it.id.clone())
                 .collect();
-            self.vaults.remove(pos);
-            self.items.retain(|it| it.vault_id != vault_id);
-            self.cleanup_item_artifacts(&removed_item_ids);
-            self.persist()?;
-            Ok(())
+            self.remove_items(&removed_item_ids, |svc| {
+                svc.vaults.remove(pos);
+            })
         } else {
             Err(DomainError::NotFound(format!("Vault {vault_id} not found")))
         }
@@ -987,11 +1076,12 @@ impl VaultService {
         if !exists {
             return Err(DomainError::NotFound(format!("Vault {vault_id} not found")));
         }
-        for v in &mut self.vaults {
-            v.is_default = v.id == vault_id;
-        }
-        self.persist()?;
-        Ok(())
+        self.commit(|svc| {
+            for v in &mut svc.vaults {
+                v.is_default = v.id == vault_id;
+            }
+            Ok(())
+        })
     }
 
     /// Đổi Master Password (tái mã hóa DEK bằng KEK mới).
@@ -1017,11 +1107,7 @@ impl VaultService {
         self.dek = dek;
         zeroize_slice(&mut dek);
         VaultStorage::rewrap_master_password(&mut header, &self.dek, new_pw);
-        self.header = Some(header);
-        mem_lock(&self.dek);
-        self.unlocked = true;
-        self.persist()?;
-        Ok(())
+        self.persist_header(header)
     }
 
     /// Tạo lại và xoay Recovery Key mới (tái mã hóa DEK với KEK của recovery key mới).
@@ -1043,12 +1129,25 @@ impl VaultService {
         self.dek = dek;
         zeroize_slice(&mut dek);
         VaultStorage::rewrap_recovery_key(&mut header, &self.dek, &new_key);
-        self.header = Some(header);
-        self.recovery_key = new_key.clone();
+        let mut previous = std::mem::replace(&mut self.recovery_key, new_key.clone());
+        let saved = self.persist_header(header);
+        if saved.is_err() && self.unlocked {
+            std::mem::swap(&mut self.recovery_key, &mut previous);
+        }
+        zeroize_string(&mut previous);
+        saved.map(|()| new_key)
+    }
+
+    /// Ghi kho với `header` mới. Thất bại thì giữ header cũ: nếu không, lần lưu kế tiếp
+    /// sẽ đổi mật khẩu dù người dùng đã được báo là không đổi được.
+    fn persist_header(&mut self, header: VaultHeader) -> Result<(), DomainError> {
         mem_lock(&self.dek);
-        self.unlocked = true;
-        self.persist()?;
-        Ok(new_key)
+        let was_unlocked = std::mem::replace(&mut self.unlocked, true);
+        let previous = self.header.replace(header);
+        if !was_unlocked {
+            return self.persist_or_lock();
+        }
+        self.persist().inspect_err(|_| self.header = previous)
     }
 }
 

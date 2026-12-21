@@ -77,12 +77,15 @@ pub fn zeroize_slice(slice: &mut [u8]) {
 /// Ghi đè `0x00` lên toàn bộ vùng nhớ đệm (kể cả phần `capacity` đã cấp phát)
 /// của một `String` trước khi làm rỗng.
 pub fn zeroize_string(s: &mut String) {
-    // SAFETY: 0x00 là byte UTF-8 hợp lệ, và chúng ta gọi s.clear() ngay sau đó.
+    // SAFETY: chuỗi được làm rỗng trước, và mọi byte trong `capacity` thuộc về nó.
     unsafe {
         let vec = s.as_mut_vec();
-        zeroize_slice(vec.as_mut_slice());
         vec.clear();
+        for byte in vec.spare_capacity_mut() {
+            std::ptr::write_volatile(byte.as_mut_ptr(), 0u8);
+        }
     }
+    compiler_fence(Ordering::SeqCst);
 }
 
 /// Nạp thêm hạt giống ngẫu nhiên (entropy seed) từ môi trường bên ngoài (ví dụ WebCrypto trong WASM).
@@ -226,5 +229,16 @@ mod tests {
         let legacy = "SVM-ABCD-EFGH-JKLM-NPQR";
         assert_eq!(normalize_recovery_key(legacy), legacy);
         assert_eq!(normalize_recovery_key("abcd efgh jklm npqr"), legacy);
+    }
+
+    #[test]
+    fn strings_are_wiped_past_their_length() {
+        let mut secret = String::from("supersecret");
+        secret.truncate(3);
+        zeroize_string(&mut secret);
+        assert!(secret.is_empty());
+        // SAFETY: the whole capacity was just written.
+        let memory = unsafe { std::slice::from_raw_parts(secret.as_ptr(), secret.capacity()) };
+        assert!(memory.iter().all(|b| *b == 0));
     }
 }

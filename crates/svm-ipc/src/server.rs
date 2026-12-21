@@ -122,10 +122,14 @@ impl LocalServer {
                             continue;
                         };
                         let serve = Arc::clone(&serve);
-                        let handle = std::thread::spawn(move || {
+                        let spawned = std::thread::Builder::new().spawn(move || {
                             serve(&mut stream, &peer);
                             let _ = stream.shutdown(std::net::Shutdown::Both);
                         });
+                        // Hệ thống hết luồng: bỏ kết nối này, vẫn nhận kết nối sau.
+                        let Ok(handle) = spawned else {
+                            continue;
+                        };
                         track(
                             &conns,
                             ActiveConn {
@@ -137,7 +141,9 @@ impl LocalServer {
                     Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                         std::thread::sleep(Duration::from_millis(30));
                     }
-                    Err(_) => break,
+                    // Lỗi tạm thời, như hết file descriptor: dừng hẳn sẽ làm kênh chết
+                    // trong khi `is_running` vẫn báo đang chạy.
+                    Err(_) => std::thread::sleep(Duration::from_millis(200)),
                 }
             }
         }));
@@ -222,7 +228,10 @@ impl LocalServer {
                     continue;
                 };
                 let serve = Arc::clone(&serve);
-                let handle = std::thread::spawn(move || serve(&mut file, &peer));
+                let spawned = std::thread::Builder::new().spawn(move || serve(&mut file, &peer));
+                let Ok(handle) = spawned else {
+                    continue;
+                };
                 track(&conns, ActiveConn { handle });
             }
             if let Some(pipe) = next.take() {

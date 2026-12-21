@@ -135,6 +135,14 @@ pub fn hmac_sha256(key: &[u8], data: &[u8]) -> [u8; 32] {
     sha256(&outer)
 }
 
+/// Tính HMAC-SHA512 (RFC 2104).
+pub fn hmac_sha512(key: &[u8], data: &[u8]) -> [u8; 64] {
+    let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA512, key);
+    let mut out = [0u8; 64];
+    out.copy_from_slice(ring::hmac::sign(&key, data).as_ref());
+    out
+}
+
 /// Tính giá trị băm SHA-1 (phục vụ chuẩn TOTP RFC 6238 / HOTP RFC 4226).
 pub fn sha1(data: &[u8]) -> [u8; 20] {
     let mut h0: u32 = 0x67452301;

@@ -334,3 +334,21 @@ fn git_signs_with_a_key_in_the_vault() {
     assert_eq!(purpose, svm_ssh_agent::SignPurpose::Git);
     agent.stop();
 }
+
+#[test]
+fn init_does_not_replace_a_vault() {
+    let folder = Folder::new();
+    let run = |args: &[&str], password: &str| {
+        let mut command = folder.cli(args);
+        command.env("SVM_MASTER_PASSWORD", password);
+        command.output().unwrap()
+    };
+    assert!(run(&["init"], "first-password").status.success());
+    let file = folder.0.join("data").join("vault.svm");
+    let vault = std::fs::read(&file).unwrap();
+    let again = run(&["init"], "second-password");
+    assert!(!again.status.success());
+    assert!(String::from_utf8_lossy(&again.stderr).contains("already exists"));
+    assert_eq!(std::fs::read(&file).unwrap(), vault);
+    assert!(run(&["vault", "list"], "first-password").status.success());
+}

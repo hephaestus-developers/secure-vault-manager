@@ -377,10 +377,11 @@ impl Core {
         bool_result(self.lock().purge_item(item_id))
     }
 
-    /// Returns the current code and the seconds it stays valid.
-    pub fn totp(&self, item_id_or_secret: &str, unix_ts: u64) -> Option<(String, i32)> {
+    /// Returns the current code, the seconds it stays valid, and how long codes last.
+    pub fn totp(&self, item_id_or_secret: &str, unix_ts: u64) -> Option<(String, i32, i32)> {
         let res = self.lock().generate_totp(item_id_or_secret, unix_ts);
-        res.success.then_some((res.code, res.remaining_seconds))
+        res.success
+            .then_some((res.code, res.remaining_seconds, res.period_seconds))
     }
 
     pub fn settings(&self) -> JsonValue {
@@ -527,19 +528,14 @@ impl Core {
     }
 
     /// Reads a QR code from an RGBA image; an `otpauth://` URI is reduced to
-    /// its secret.
+    /// its secret, unless the site uses settings the codes depend on.
     pub fn decode_totp_qr(&self, width: u32, height: u32, rgba: &[u8]) -> CoreResult<String> {
         let decoded = string_result(svm_core::decode_qr_rgba(width, height, rgba))?;
         let decoded = decoded.trim().to_string();
         if !decoded.to_ascii_lowercase().starts_with("otpauth://") {
             return Ok(decoded);
         }
-        let parsed = string_result(svm_core::parse_otpauth(&decoded))
-            .ok()
-            .and_then(|json| JsonValue::parse(&json).ok())
-            .map(|json| json.get_str_or("secret", "").to_string())
-            .unwrap_or_default();
-        Ok(if parsed.is_empty() { decoded } else { parsed })
+        string_result(svm_core::totp_secret_from_uri(&decoded))
     }
 
     /// The request for the icon of `domain`, when the settings allow one. Reading

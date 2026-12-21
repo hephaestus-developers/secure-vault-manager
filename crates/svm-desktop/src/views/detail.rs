@@ -328,7 +328,7 @@ pub struct ItemDetail {
     editor: Option<Editor>,
     revealed: HashSet<Field>,
     revealed_custom: HashSet<String>,
-    totp: Option<(String, i32)>,
+    totp: Option<(String, i32, i32)>,
     confirm_purge: bool,
     /// Why the SSH agent cannot use the shown item's key.
     ssh_problem: Option<SharedString>,
@@ -2251,9 +2251,13 @@ impl ItemDetail {
 
     fn render_totp_row(&self, cx: &mut Context<Self>) -> AnyElement {
         let p = *Palette::get(cx);
-        let (code, remaining) = self.totp.clone().unwrap_or_else(|| ("--- ---".into(), 30));
-        let display = if code.len() == 6 {
-            format!("{} {}", &code[..3], &code[3..])
+        let (code, remaining, period) = self
+            .totp
+            .clone()
+            .unwrap_or_else(|| ("--- ---".into(), 30, 30));
+        let display = if matches!(code.len(), 6 | 8) {
+            let (first, second) = code.split_at(code.len() / 2);
+            format!("{first} {second}")
         } else {
             code.clone()
         };
@@ -2264,7 +2268,8 @@ impl ItemDetail {
         } else {
             p.success
         };
-        let fraction = (remaining.clamp(0, 30) as f32) / 30.0;
+        let period = period.max(1);
+        let fraction = remaining.clamp(0, period) as f32 / period as f32;
 
         v_flex()
             .gap_1p5()

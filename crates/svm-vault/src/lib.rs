@@ -657,4 +657,163 @@ mod tests {
         assert_eq!(get(&svc).custom_icon, logo("BBBB"));
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    /// A vault in its own directory, with one item that was edited once and has a file.
+    fn vault_with_attachment() -> (std::path::PathBuf, VaultService, String) {
+        let dir = std::env::temp_dir().join(format!("svm_safe_{}", generate_uuid_v4()));
+        let mut svc = VaultService::with_storage(VaultStorage::new(dir.to_str().unwrap()));
+        svc.create_vault("Personal", "pw").unwrap();
+        let id = svc
+            .upsert_item(VaultItem {
+                title: "Bank".into(),
+                password: "old".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        let mut item = svc.items()[0].clone();
+        item.password = "new".into();
+        svc.upsert_item(item).unwrap();
+        let file = dir.join("contract.txt");
+        fs::write(&file, "important").unwrap();
+        svc.add_attachment(&id, file.to_str().unwrap()).unwrap();
+        (dir, svc, id)
+    }
+
+    fn files(dir: &std::path::Path) -> usize {
+        fs::read_dir(dir.join("attachments")).unwrap().count()
+    }
+
+    /// Makes every save fail until the returned bytes are put back.
+    fn break_saving(dir: &std::path::Path) -> Vec<u8> {
+        let vault = dir.join("vault.svm");
+        let saved = fs::read(&vault).unwrap();
+        fs::remove_file(&vault).unwrap();
+        fs::create_dir(&vault).unwrap();
+        fs::write(vault.join("x"), "x").unwrap();
+        saved
+    }
+
+    fn repair_saving(dir: &std::path::Path, saved: &[u8]) {
+        let vault = dir.join("vault.svm");
+        fs::remove_dir_all(&vault).unwrap();
+        fs::write(&vault, saved).unwrap();
+    }
+
+    #[test]
+    fn first_run_setup_never_replaces_a_vault() {
+        let (dir, mut svc, _) = vault_with_attachment();
+        let before = fs::read(dir.join("vault.svm")).unwrap();
+        let setup = r#"{"name":"New","initialSetup":true}"#;
+        assert!(svc.create_vault(setup, "other").is_err());
+        svc.lock();
+        assert!(svc.create_vault(setup, "other").is_err());
+        assert!(svc.create_vault("New", "other").is_err());
+        assert!(!svc.is_unlocked());
+        assert_eq!(fs::read(dir.join("vault.svm")).unwrap(), before);
+        svc.unlock_with_credentials("", "pw").unwrap();
+        assert_eq!(svc.items().len(), 1);
+        // After a reset the setup works again.
+        svc.reset_vault().unwrap();
+        svc.create_vault(setup, "other").unwrap();
+        assert!(svc.is_unlocked() && svc.items().is_empty());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn revisions_keep_unique_numbers_past_the_limit() {
+        let (dir, mut svc, id) = vault_with_attachment();
+        for i in 0..30 {
+            let mut item = svc.items()[0].clone();
+            item.password = format!("pw{i}");
+            svc.upsert_item(item).unwrap();
+        }
+        let numbers = |svc: &VaultService| -> Vec<u32> {
+            svc.revisions[0].1.iter().map(|r| r.revision).collect()
+        };
+        assert_eq!(numbers(&svc), (12..=31).collect::<Vec<_>>());
+        svc.restore_history(&id, 31).unwrap();
+        assert_eq!(svc.items()[0].password, "pw28");
+
+        // Vaults saved by older versions repeat the last number.
+        for rev in svc.revisions[0].1.iter_mut().skip(10) {
+            rev.revision = 21;
+        }
+        svc.persist().unwrap();
+        svc.lock();
+        svc.unlock_with_credentials("", "pw").unwrap();
+        let loaded = numbers(&svc);
+        assert!(loaded.windows(2).all(|w| w[0] < w[1]), "{loaded:?}");
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn an_item_brought_back_by_an_import_keeps_its_files_and_history() {
+        const DAY: i64 = 86_400_000;
+        let (dir, mut svc, id) = vault_with_attachment();
+        svc.auto_empty_trash = true;
+        let backup = svc.items()[0].clone();
+        svc.trash_item(&id).unwrap();
+        assert_eq!(svc.import_items(Vec::new(), vec![backup]).unwrap(), (1, 0));
+        assert!(svc.trash.is_empty() && !svc.items()[0].trashed);
+
+        // Older versions left the record behind; it must not expire a live item.
+        let old = |id: &str| svm_domain::TrashItem {
+            item_id: id.into(),
+            trashed_at: now_ms() - 40 * DAY,
+        };
+        svc.trash.push(old(&id));
+        assert_eq!(svc.purge_expired_trash(30).unwrap(), 0);
+        svc.persist().unwrap();
+        svc.lock();
+        svc.unlock_with_credentials("", "pw").unwrap();
+        assert!(svc.trash.is_empty());
+        assert_eq!((svc.attachments.len(), files(&dir)), (1, 1));
+        assert_eq!(svc.revisions.len(), 1);
+
+        // What really is in the trash still expires.
+        svc.trash_item(&id).unwrap();
+        svc.trash[0] = old(&id);
+        assert_eq!(svc.purge_expired_trash(30).unwrap(), 1);
+        assert_eq!((svc.items().len(), files(&dir)), (0, 0));
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    fn now_ms() -> i64 {
+        crate::defaults::current_timestamp_ms()
+    }
+
+    #[test]
+    fn a_failed_save_changes_nothing() {
+        let (dir, mut svc, id) = vault_with_attachment();
+        let vault_id = svc.create_vault("Work", "").unwrap();
+        let mut other = svc.items()[0].clone();
+        other.id = "other".into();
+        other.vault_id = vault_id.clone();
+        svc.upsert_item(other).unwrap();
+        let source = dir.join("contract.txt");
+        let source = source.to_str().unwrap();
+        svc.add_attachment("other", source).unwrap();
+        let attachment = svc.attachments[0].id.clone();
+        let state = svc.serialize_state();
+
+        let saved = break_saving(&dir);
+        assert!(svc.trash_item(&id).is_err());
+        assert!(svc.purge_item(&id).is_err());
+        assert!(svc.delete_attachment(&attachment).is_err());
+        assert!(svc.add_attachment(&id, source).is_err());
+        assert!(svc.delete_vault(&vault_id, "").is_err());
+        assert!(svc.rename_vault(&vault_id, "X").is_err());
+        assert!(svc
+            .import_items(Vec::new(), vec![VaultItem::default()])
+            .is_err());
+        assert_eq!(svc.serialize_state(), state);
+        assert_eq!(files(&dir), 2);
+        repair_saving(&dir, &saved);
+
+        assert!(svc.add_attachment("nobody", source).is_err());
+        svc.delete_attachment(&attachment).unwrap();
+        svc.delete_vault(&vault_id, "").unwrap();
+        assert_eq!((svc.items().len(), files(&dir)), (1, 0));
+        let _ = fs::remove_dir_all(dir);
+    }
 }

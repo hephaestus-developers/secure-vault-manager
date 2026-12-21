@@ -119,6 +119,7 @@ pub fn handle_agent_message(
                     fingerprint: fingerprint(key_blob),
                     purpose,
                     host,
+                    forwarded: client.is_forwarded(),
                     peer: client.peer.clone(),
                     always_ask,
                 };

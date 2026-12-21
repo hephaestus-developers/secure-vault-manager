@@ -146,6 +146,8 @@ fn show_main_window(state: &Entity<AppState>, cx: &mut App) {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         window_min_size: Some(size(px(960.), px(620.))),
         app_id: Some("io.github.hephaestus.svm".into()),
+        // The app draws its own title bar: without this KDE and X11 add a second one.
+        window_decorations: Some(gpui_kit::WindowDecorations::Client),
         ..TitleBar::window_options()
     };
     let state = state.clone();
