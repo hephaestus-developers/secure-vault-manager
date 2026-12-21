@@ -297,7 +297,11 @@ fn openssh_tools_use_the_agent() {
     let items = keys.map(|(name, (pem, _))| item(name, pem, PASSPHRASE));
     let mut agent = SshAgentServer::with_socket_path(socket.to_str().unwrap());
     agent.sync_keys(true, &items, false);
-    assert!(agent.start(), "agent failed to start: {}", agent.status_json());
+    assert!(
+        agent.start(),
+        "agent failed to start: {}",
+        agent.status_json()
+    );
 
     let run = |command: &mut Command| {
         let out = command.env("SSH_AUTH_SOCK", &socket).output().expect("run");
