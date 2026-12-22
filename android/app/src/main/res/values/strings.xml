@@ -79,7 +79,6 @@
     <string name="updated">Changed %1$s</string>
     <string name="totp_invalid">The one-time password key is not valid.</string>
     <string name="title">Title</string>
-    <string name="in_vault">Vault: %1$s</string>
     <string name="add_text_field">Add text</string>
     <string name="add_secret_field">Add secret</string>
     <string name="field_name">Name</string>
@@ -289,4 +288,33 @@
     <string name="autofill_other">Other login</string>
     <string name="autofill_chrome">Turn on in Chrome</string>
     <string name="autofill_chrome_text">In Chrome, choose “Autofill using another service”.</string>
+    <string name="general">General</string>
+    <string name="language">Language</string>
+    <string name="language_system">Same as the phone</string>
+    <string name="new_vault">New vault</string>
+    <string name="new_vault_text">Vaults keep items apart, such as private ones and those for work. They all open with the same master password.</string>
+    <string name="vaults_text">Vaults keep items apart. They all open with the same master password.</string>
+    <string name="default_vault">Default · %1$s</string>
+    <string name="default_vault_stays">The default vault cannot be deleted. Make another one the default first.</string>
+    <string name="rename">Rename</string>
+    <string name="rename_vault">Rename vault</string>
+    <string name="create">Create</string>
+    <string name="make_default">Make default</string>
+    <string name="make_default_text">New items go there</string>
+    <string name="delete_vault">Delete vault</string>
+    <string name="delete_vault_title">Delete “%1$s”?</string>
+    <string name="type_vault_name">Type “%1$s” to confirm</string>
+    <string name="vault_name_taken">There is a vault with this name already.</string>
+    <string name="vault_added">Vault “%1$s” created. It is shown now.</string>
+    <string name="vault_deleted">Vault deleted</string>
+    <plurals name="items_count">
+        <item quantity="one">%d item</item>
+        <item quantity="other">%d items</item>
+    </plurals>
+    <plurals name="delete_vault_text">
+        <item quantity="one">The vault and its %d item are deleted for good, not moved to the trash. After the next sync they are gone on your other devices too.</item>
+        <item quantity="other">The vault and its %d items are deleted for good, not moved to the trash. After the next sync they are gone on your other devices too.</item>
+    </plurals>
+    <string name="vault">Vault</string>
+    <string name="other_items">Other items</string>
 </resources>

@@ -14,7 +14,8 @@ Versions use calendar numbering: `YEAR.MONTH.PATCH`.
   not ask for network access. Its lock screen is the vault door of the desktop app, which opens and
   closes the same way. A lost recovery key can be replaced in its settings.
   2FA QR codes are scanned with the camera or read from a picture, and autofill suggestions appear
-  above the keyboard on Android 11 or later. Build it from `android/`.
+  above the keyboard on Android 11 or later. Vaults can be added, renamed and deleted, and the app
+  speaks English or Vietnamese whatever the language of the phone. Build it from `android/`.
 
 ### Fixed
 

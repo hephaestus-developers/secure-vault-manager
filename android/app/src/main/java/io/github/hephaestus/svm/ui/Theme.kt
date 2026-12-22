@@ -137,12 +137,17 @@ private val Type = Typography(
     labelSmall = style(12, 16, FontWeight.Medium),
 )
 
+/** The corners of a group of rows. */
+val GROUP_RADIUS = 14.dp
+
+// Menus and tags, chips, fields and buttons, groups, then what floats: sheets, dialogs, the lock card.
+// See the table in `STYLE_GUIDELINE.md`.
 private val Rounded = Shapes(
-    extraSmall = RoundedCornerShape(8.dp),
-    small = RoundedCornerShape(12.dp),
-    medium = RoundedCornerShape(16.dp),
-    large = RoundedCornerShape(20.dp),
-    extraLarge = RoundedCornerShape(28.dp),
+    extraSmall = RoundedCornerShape(6.dp),
+    small = RoundedCornerShape(8.dp),
+    medium = RoundedCornerShape(12.dp),
+    large = RoundedCornerShape(GROUP_RADIUS),
+    extraLarge = RoundedCornerShape(20.dp),
 )
 
 @Composable

@@ -10,6 +10,7 @@ import android.service.autofill.SaveCallback
 import android.service.autofill.SaveRequest
 import io.github.hephaestus.svm.App
 import io.github.hephaestus.svm.R
+import io.github.hephaestus.svm.speaking
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -32,7 +33,7 @@ class SvmAutofillService : AutofillService() {
             callback.onSuccess(null)
             return
         }
-        val answers = Answers(this, if (Build.VERSION.SDK_INT >= 30) KeyboardRows.of(this, request.inlineSuggestionsRequest) else null)
+        val answers = Answers(speaking(), if (Build.VERSION.SDK_INT >= 30) KeyboardRows.of(speaking(), request.inlineSuggestionsRequest) else null)
         val job = scope.launch {
             val response = try {
                 session.use {
@@ -55,7 +56,7 @@ class SvmAutofillService : AutofillService() {
         val screens = request.fillContexts.mapNotNull { readScreen(it.structure) }
         val last = screens.lastOrNull { it.form.password?.value.orEmpty().isNotEmpty() }
         if (last == null || Build.VERSION.SDK_INT < 28) {
-            callback.onFailure(getString(R.string.autofill_save_failed))
+            callback.onFailure(speaking().getString(R.string.autofill_save_failed))
             return
         }
         val username = screens.filter { it.form.origin == last.form.origin && it.app == last.app }

@@ -371,6 +371,41 @@ impl Vault {
         Ok(vaults.collect())
     }
 
+    /// Adds an empty vault next to the others and returns its id.
+    pub fn add_vault(&self, name: String) -> Result<String> {
+        use svm_domain::JsonValue;
+        let name = vault_name(&name)?;
+        let millis = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |time| time.as_millis());
+        let mut meta = JsonValue::new_object();
+        meta.insert("id", JsonValue::String(format!("vault_{millis}")));
+        meta.insert("name", JsonValue::String(name));
+        meta.insert("iconName", JsonValue::String("vault_personal".into()));
+        meta.insert("createdAt", JsonValue::Number(millis as f64));
+        let mut inner = self.unlocked()?;
+        Ok(inner.vault.create_vault(&meta.to_json_string(), "")?)
+    }
+
+    pub fn rename_vault(&self, id: String, name: String) -> Result<()> {
+        use svm_domain::JsonValue;
+        let mut meta = JsonValue::new_object();
+        meta.insert("name", JsonValue::String(vault_name(&name)?));
+        let mut inner = self.unlocked()?;
+        Ok(inner.vault.rename_vault(&id, &meta.to_json_string())?)
+    }
+
+    /// New items go to this vault, on this device.
+    pub fn set_default_vault(&self, id: String) -> Result<()> {
+        Ok(self.unlocked()?.vault.set_default_vault(&id)?)
+    }
+
+    /// Deletes a vault with all its items for good, on the other devices too after a sync.
+    /// `Conflict` for the default vault.
+    pub fn delete_vault(&self, id: String) -> Result<()> {
+        Ok(self.unlocked()?.vault.delete_vault(&id, "")?)
+    }
+
     pub fn items(&self) -> Result<Vec<ItemSummary>> {
         let inner = self.unlocked()?;
         Ok(inner.vault.items().iter().map(ItemSummary::from).collect())
@@ -580,6 +615,16 @@ pub fn read_totp_qr(mut pixels: Vec<u8>, width: u32, height: u32) -> Result<Opti
     }))
 }
 
+fn vault_name(name: &str) -> Result<String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err(VaultError::Invalid {
+            detail: "The vault name cannot be empty".into(),
+        });
+    }
+    Ok(name.to_string())
+}
+
 /// A random password with letters, and with digits and symbols if wanted.
 #[uniffi::export]
 pub fn generate_password(length: u32, digits: bool, symbols: bool) -> String {
@@ -701,6 +746,49 @@ mod tests {
         phone.sync_preview(file, String::new()).unwrap();
         assert_eq!(phone.sync_apply(none()).unwrap().deleted, 1);
         assert!(phone.items().unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn vaults_are_added_renamed_and_deleted() {
+        let root =
+            std::env::temp_dir().join(format!("svm_vaults_{}", svm_crypto::generate_uuid_v4()));
+        let vault = Vault::new(
+            root.to_string_lossy().into_owned(),
+            Arc::new(Memory::default()),
+        )
+        .unwrap();
+        vault.create("Personal".into(), "pw".into()).unwrap();
+        assert!(vault.add_vault("  ".into()).is_err());
+        // A name is only a name, whatever it looks like.
+        let work = vault.add_vault(" {\"id\":\"personal\"} ".into()).unwrap();
+        let names = || -> Vec<String> {
+            let vaults = vault.vaults().unwrap();
+            vaults.into_iter().map(|v| v.name).collect()
+        };
+        assert_eq!(names(), ["Personal", "{\"id\":\"personal\"}"]);
+        vault.rename_vault(work.clone(), "Work".into()).unwrap();
+        assert!(vault.rename_vault(work.clone(), String::new()).is_err());
+        assert_eq!(names(), ["Personal", "Work"]);
+
+        for (title, id) in [("Mail", "personal"), ("Build server", &work)] {
+            let item = format!(r#"{{"category":"login","title":"{title}","vaultId":"{id}"}}"#);
+            vault.save_item_json(item).unwrap();
+        }
+        vault.set_default_vault(work.clone()).unwrap();
+        assert!(matches!(
+            vault.delete_vault(work.clone()),
+            Err(VaultError::Conflict { .. })
+        ));
+        vault.set_default_vault("personal".into()).unwrap();
+        vault.delete_vault(work).unwrap();
+        assert_eq!(names(), ["Personal"]);
+        let items = vault.items().unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].title, "Mail");
+
+        vault.lock();
+        assert!(vault.add_vault("Late".into()).is_err());
         let _ = std::fs::remove_dir_all(root);
     }
 

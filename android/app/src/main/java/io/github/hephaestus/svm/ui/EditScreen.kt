@@ -102,6 +102,7 @@ fun EditScreen(model: AppModel, screen: Screen.Edit) {
                 { now?.let { model.save(it.applied()) } },
                 Modifier.padding(end = 12.dp),
                 enabled = now != null && now["title"].isNotBlank() && !model.busy,
+                shape = MaterialTheme.shapes.medium,
             ) { Text(stringResource(R.string.save)) }
         }
     }) { space ->
@@ -183,7 +184,7 @@ private fun Inputs(model: AppModel, draft: Draft) {
 private fun VaultChoice(model: AppModel, draft: Draft) {
     var open by remember { mutableStateOf(false) }
     val vault = model.vaults.firstOrNull { it.id == draft["vaultId"] } ?: model.vaults.first()
-    SideButton(stringResource(R.string.in_vault, vault.name)) { open = true }
+    ChoiceField(stringResource(R.string.vault), vault.name) { open = true }
     if (open) {
         ChoiceSheet(stringResource(R.string.vaults), model.vaults, vault, { it.name }, { draft.values["vaultId"] = it.id }) { open = false }
     }

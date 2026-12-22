@@ -41,6 +41,7 @@ import io.github.hephaestus.svm.ItemDocument
 import io.github.hephaestus.svm.ItemType
 import io.github.hephaestus.svm.R
 import io.github.hephaestus.svm.protect
+import io.github.hephaestus.svm.speak
 import io.github.hephaestus.svm.ui.AppModel
 import io.github.hephaestus.svm.ui.BehindDoor
 import io.github.hephaestus.svm.ui.BigButton
@@ -63,6 +64,11 @@ import uniffi.svm_mobile.Vault
 /** What autofill needs the user for: unlocking, picking a login, or saving a new one. */
 class AutofillActivity : FragmentActivity() {
     private val model: AppModel by viewModels()
+
+    override fun attachBaseContext(base: Context) {
+        super.attachBaseContext(base)
+        speak()
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)

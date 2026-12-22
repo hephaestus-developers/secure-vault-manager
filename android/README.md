@@ -81,12 +81,12 @@ key, and uninstalling the app deletes the vault on the phone.
 | `BiometricKeyStore.kt` | Fingerprint unlock with the Android Keystore |
 | `SyncFiles.kt` | Reading and writing the sync file |
 | `ItemFields.kt` | Which fields each item type has |
+| `Language.kt` | The language of the app, chosen in its settings |
 | `ui/` | Screens; `Theme.kt` has the colours and fonts of the desktop app, `Widgets.kt` the parts all screens share |
 | `QrImages.kt`, `ui/ScanScreen.kt` | Scanning a 2FA QR code; the Rust core reads it, and the camera is only asked for there |
 | `autofill/` | Filling and saving logins in browsers and apps; `KeyboardRows.kt` has the suggestions above the keyboard |
 
 ## Not there yet
 
-Attachments and earlier versions, using passkeys (they are shown and kept), creating or renaming
-vaults, and editing more than one website of a login. Editing an item on the phone leaves the parts
-it does not show as they were.
+Attachments and earlier versions, using passkeys (they are shown and kept), and editing more than
+one website of a login. Editing an item on the phone leaves the parts it does not show as they were.

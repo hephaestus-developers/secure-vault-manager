@@ -27,6 +27,7 @@ import androidx.compose.ui.unit.dp
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import io.github.hephaestus.svm.BuildConfig
+import io.github.hephaestus.svm.Language
 import io.github.hephaestus.svm.R
 import io.github.hephaestus.svm.autofill.Chrome
 import io.github.hephaestus.svm.protect
@@ -57,6 +58,12 @@ fun SettingsScreen(model: AppModel, activity: FragmentActivity) {
             Modifier.padding(space).verticalScroll(rememberScrollState()).padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(24.dp),
         ) {
+            Section(stringResource(R.string.general)) {
+                LinkRow(R.drawable.ic_lock, stringResource(R.string.vaults), model.vaults.joinToString { it.name }) { model.open(Screen.Vaults) }
+                Pick(R.drawable.ic_language, stringResource(R.string.language), Language.entries, Language.of(activity), { languageName(it) }) {
+                    Language.choose(activity, it)
+                }
+            }
             Section(stringResource(R.string.unlocking)) {
                 val available = remember { model.session.biometrics.isAvailable() }
                 SwitchRow(
@@ -127,17 +134,25 @@ fun SettingsScreen(model: AppModel, activity: FragmentActivity) {
     if (replacing) RecoveryKeyDialog(model) { replacing = false }
 }
 
+/** Each in its own words, for those who cannot read the current one. */
+@Composable
+private fun languageName(language: Language) = when (language) {
+    Language.System -> stringResource(R.string.language_system)
+    Language.English -> "English"
+    Language.Vietnamese -> "Tiếng Việt"
+}
+
 @Composable
 private fun minutes(value: Int) = if (value == 0) stringResource(R.string.at_once) else stringResource(R.string.minutes, value)
 
 @Composable
-private fun Pick(
+private fun <T> Pick(
     @DrawableRes icon: Int,
     label: String,
-    options: List<Int>,
-    chosen: Int,
-    name: @Composable (Int) -> String,
-    onChoose: (Int) -> Unit,
+    options: List<T>,
+    chosen: T,
+    name: @Composable (T) -> String,
+    onChoose: (T) -> Unit,
 ) {
     var open by remember { mutableStateOf(false) }
     LinkRow(icon, label, name(chosen)) { open = true }

@@ -120,6 +120,7 @@ private fun OpenVault(model: AppModel, activity: FragmentActivity) {
                 is Screen.Edit -> EditScreen(model, screen)
                 Screen.Sync -> SyncScreen(model)
                 Screen.Settings -> SettingsScreen(model, activity)
+                Screen.Vaults -> VaultsScreen(model)
             }
         }
     }

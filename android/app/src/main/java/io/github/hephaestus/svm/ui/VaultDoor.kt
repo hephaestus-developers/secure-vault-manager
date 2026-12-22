@@ -232,7 +232,7 @@ private fun Leaf(modifier: Modifier, isLeft: Boolean, width: Float = 0.5f) {
     ) {
         Spacer(
             Modifier.fillMaxSize().systemBarsPadding().padding(12.dp).drawBehind {
-                val corner = CornerRadius(16.dp.toPx())
+                val corner = CornerRadius(12.dp.toPx())
                 drawRoundRect(colors.panel, cornerRadius = corner)
                 drawRoundRect(colors.edge, cornerRadius = corner, style = Stroke(1.dp.toPx()))
                 val inset = 16.dp.toPx()

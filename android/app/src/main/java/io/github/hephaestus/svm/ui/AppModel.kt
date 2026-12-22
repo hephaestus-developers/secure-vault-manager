@@ -17,6 +17,7 @@ import io.github.hephaestus.svm.R
 import io.github.hephaestus.svm.SyncFileChanged
 import io.github.hephaestus.svm.SyncRun
 import io.github.hephaestus.svm.plain
+import io.github.hephaestus.svm.speaking
 import java.io.IOException
 import java.security.GeneralSecurityException
 import java.text.Collator
@@ -43,6 +44,7 @@ sealed interface Screen {
     data class Edit(val id: String?, val type: ItemType) : Screen
     data object Sync : Screen
     data object Settings : Screen
+    data object Vaults : Screen
 }
 
 enum class Shelf { All, Favorites, Archive, Trash }
@@ -116,6 +118,9 @@ class AppModel(private val app: Application) : AndroidViewModel(app) {
 
     fun count(shelf: Shelf) = on(shelf).size
 
+    /** How many items are in a vault, the archived and trashed ones too. */
+    fun countIn(vaultId: String) = items.count { it.vaultId == vaultId }
+
     /** What is on a shelf of the chosen vault. */
     private fun on(shelf: Shelf) = items.filter { item ->
         val onShelf = when (shelf) {
@@ -167,6 +172,8 @@ class AppModel(private val app: Application) : AndroidViewModel(app) {
         else -> shelf = Shelf.All
     }
 
+    private fun text(id: Int, vararg values: Any): String = app.speaking().getString(id, *values)
+
     fun say(text: String, undo: (() -> Unit)? = null) {
         texts.trySend(Message(text, undo))
     }
@@ -201,7 +208,7 @@ class AppModel(private val app: Application) : AndroidViewModel(app) {
             // New fingerprints were added, so Android threw the key away.
             session.use { it.disableBiometric() }
             biometricEnabled = false
-            say(app.getString(R.string.biometric_reset))
+            say(text(R.string.biometric_reset))
         }
     }
 
@@ -221,7 +228,7 @@ class AppModel(private val app: Application) : AndroidViewModel(app) {
 
     fun changePassword(old: String, new: String, onEnd: (problem: String?) -> Unit) = asking(onEnd) {
         session.use { it.changePassword(old, new) }
-        say(app.getString(R.string.password_changed))
+        say(text(R.string.password_changed))
     }
 
     fun newRecoveryKey(password: String, onEnd: (problem: String?) -> Unit) = asking(onEnd) {
@@ -274,7 +281,7 @@ class AppModel(private val app: Application) : AndroidViewModel(app) {
 
     fun archive(id: String, value: Boolean) = work {
         mark(id, "isArchived", value)
-        say(app.getString(if (value) R.string.archived else R.string.unarchived)) { work { mark(id, "isArchived", !value) } }
+        say(text(if (value) R.string.archived else R.string.unarchived)) { work { mark(id, "isArchived", !value) } }
     }
 
     private suspend fun mark(id: String, flag: String, value: Boolean) {
@@ -300,7 +307,7 @@ class AppModel(private val app: Application) : AndroidViewModel(app) {
         } finally {
             refresh()
         }
-        say(app.getString(R.string.trash_emptied))
+        say(text(R.string.trash_emptied))
     }
 
     /** Does something after which the item is no longer where it was. */
@@ -308,16 +315,45 @@ class AppModel(private val app: Application) : AndroidViewModel(app) {
         session.use(action)
         refresh()
         back()
-        say(app.getString(text), undo?.let { { work { session.use(it); refresh() } } })
+        say(text(text), undo?.let { { work { session.use(it); refresh() } } })
     }
 
     fun copyTotp(id: String) = work {
-        totp(id)?.let { copy(it.code, secret = true) } ?: say(app.getString(R.string.totp_invalid))
+        totp(id)?.let { copy(it.code, secret = true) } ?: say(text(R.string.totp_invalid))
     }
 
     fun copy(text: String, secret: Boolean) {
         clipboard.copy(text, secret)
-        say(app.getString(R.string.copied))
+        say(text(R.string.copied))
+    }
+
+    // ── Vaults ──
+
+    /** Adds a vault and shows it, so that the next new item goes there. */
+    fun addVault(name: String, onEnd: (problem: String?) -> Unit) = asking(onEnd) {
+        val id = session.use { it.addVault(name) }
+        refresh()
+        vaultId = id
+        shelf = Shelf.All
+        type = null
+        query = ""
+        say(text(R.string.vault_added, name))
+    }
+
+    fun renameVault(id: String, name: String, onEnd: (problem: String?) -> Unit) = asking(onEnd) {
+        session.use { it.renameVault(id, name) }
+        refresh()
+    }
+
+    fun setDefaultVault(id: String) = work {
+        session.use { it.setDefaultVault(id) }
+        refresh()
+    }
+
+    fun deleteVault(id: String, onEnd: (problem: String?) -> Unit) = asking(onEnd) {
+        session.use { it.deleteVault(id) }
+        refresh()
+        say(text(R.string.vault_deleted))
     }
 
     // ── Sync ──
@@ -365,8 +401,8 @@ class AppModel(private val app: Application) : AndroidViewModel(app) {
             val result = session.use { pending.run.apply(it, choices) }
             val changed = (result.added + result.updated + result.deleted + result.conflicts).toInt()
             say(
-                if (changed == 0 && result.outgoing == 0u) app.getString(R.string.sync_nothing)
-                else app.getString(R.string.sync_done, changed, result.outgoing.toInt()),
+                if (changed == 0 && result.outgoing == 0u) text(R.string.sync_nothing)
+                else text(R.string.sync_done, changed, result.outgoing.toInt()),
             )
         } finally {
             // Even when only writing the file failed, the vault may have changed.
@@ -387,6 +423,7 @@ class AppModel(private val app: Application) : AndroidViewModel(app) {
             // By the rules of the language: `Đ` comes after `D`, not after `Z`.
             this.items = items.sortedWith(compareBy(Collator.getInstance()) { it.title.trim() })
             syncLocation = location
+            if (vaults.none { it.id == vaultId }) vaultId = null
             // Its chip went away with the last item of the type.
             if (type !in types) type = null
         }
@@ -434,10 +471,10 @@ class AppModel(private val app: Application) : AndroidViewModel(app) {
     }
 
     private fun describe(error: Exception): String = when (error) {
-        is VaultException.Locked -> app.getString(R.string.error_locked)
-        is VaultException.WrongPassword -> app.getString(R.string.error_wrong_password)
-        is SyncFileChanged -> app.getString(R.string.error_sync_changed)
-        is IOException, is SecurityException -> app.getString(R.string.error_file, error.message.orEmpty())
+        is VaultException.Locked -> text(R.string.error_locked)
+        is VaultException.WrongPassword -> text(R.string.error_wrong_password)
+        is SyncFileChanged -> text(R.string.error_sync_changed)
+        is IOException, is SecurityException -> text(R.string.error_file, error.message.orEmpty())
         is VaultException.NotFound -> translate(error.detail)
         is VaultException.Conflict -> translate(error.detail)
         is VaultException.Invalid -> translate(error.detail)
@@ -448,13 +485,13 @@ class AppModel(private val app: Application) : AndroidViewModel(app) {
     /** The core explains itself in English. What a user can run into is said in their language. */
     private fun translate(detail: String): String = when {
         // Such as after too many wrong fingers, when Android takes the PIN instead: that does not open the key.
-        "Android Keystore" in detail -> app.getString(R.string.error_fingerprint)
-        detail == "The sync file is empty" -> app.getString(R.string.error_sync_empty)
-        detail.startsWith("This is not a Secure Vault Manager") -> app.getString(R.string.error_sync_other_file)
-        detail == "Corrupted SVM backup" || detail == "Invalid KDF parameters in backup" -> app.getString(R.string.error_sync_damaged)
-        detail.startsWith("Password is required") || detail == "The sync file needs a password" -> app.getString(R.string.error_sync_password)
-        detail.startsWith("This backup is encrypted for a recipient") -> app.getString(R.string.error_sync_recipient)
-        else -> app.getString(R.string.error_other, detail)
+        "Android Keystore" in detail -> text(R.string.error_fingerprint)
+        detail == "The sync file is empty" -> text(R.string.error_sync_empty)
+        detail.startsWith("This is not a Secure Vault Manager") -> text(R.string.error_sync_other_file)
+        detail == "Corrupted SVM backup" || detail == "Invalid KDF parameters in backup" -> text(R.string.error_sync_damaged)
+        detail.startsWith("Password is required") || detail == "The sync file needs a password" -> text(R.string.error_sync_password)
+        detail.startsWith("This backup is encrypted for a recipient") -> text(R.string.error_sync_recipient)
+        else -> text(R.string.error_other, detail)
     }
 
     companion object {

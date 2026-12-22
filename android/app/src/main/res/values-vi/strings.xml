@@ -79,7 +79,6 @@
     <string name="updated">Sửa %1$s</string>
     <string name="totp_invalid">Khóa mã dùng một lần không hợp lệ.</string>
     <string name="title">Tiêu đề</string>
-    <string name="in_vault">Kho: %1$s</string>
     <string name="add_text_field">Thêm văn bản</string>
     <string name="add_secret_field">Thêm bí mật</string>
     <string name="field_name">Tên</string>
@@ -289,4 +288,31 @@
     <string name="autofill_other">Mục khác</string>
     <string name="autofill_chrome">Bật trong Chrome</string>
     <string name="autofill_chrome_text">Trong Chrome, chọn tự động điền bằng dịch vụ khác.</string>
+    <string name="general">Chung</string>
+    <string name="language">Ngôn ngữ</string>
+    <string name="language_system">Theo điện thoại</string>
+    <string name="new_vault">Kho mới</string>
+    <string name="new_vault_text">Mỗi kho giữ riêng một nhóm mục, ví dụ cá nhân và công việc. Tất cả đều mở bằng cùng một Mật khẩu chính.</string>
+    <string name="vaults_text">Mỗi kho giữ riêng một nhóm mục. Tất cả đều mở bằng cùng một Mật khẩu chính.</string>
+    <string name="default_vault">Mặc định · %1$s</string>
+    <string name="default_vault_stays">Không thể xóa kho mặc định. Hãy đặt kho khác làm mặc định trước.</string>
+    <string name="rename">Đổi tên</string>
+    <string name="rename_vault">Đổi tên kho</string>
+    <string name="create">Tạo</string>
+    <string name="make_default">Đặt làm mặc định</string>
+    <string name="make_default_text">Mục mới sẽ được thêm vào đây</string>
+    <string name="delete_vault">Xóa kho</string>
+    <string name="delete_vault_title">Xóa “%1$s”?</string>
+    <string name="type_vault_name">Nhập “%1$s” để xác nhận</string>
+    <string name="vault_name_taken">Đã có kho mang tên này.</string>
+    <string name="vault_added">Đã tạo và đang mở kho “%1$s”.</string>
+    <string name="vault_deleted">Đã xóa kho</string>
+    <plurals name="items_count">
+        <item quantity="other">%d mục</item>
+    </plurals>
+    <plurals name="delete_vault_text">
+        <item quantity="other">Kho và %d mục trong đó sẽ bị xóa vĩnh viễn, không vào thùng rác. Sau lần đồng bộ tới, chúng cũng mất trên các thiết bị khác.</item>
+    </plurals>
+    <string name="vault">Kho</string>
+    <string name="other_items">Các mục khác</string>
 </resources>

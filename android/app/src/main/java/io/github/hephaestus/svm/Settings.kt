@@ -16,6 +16,11 @@ class Settings(context: Context) {
         get() = prefs.getInt("clear_clipboard_seconds", 45)
         set(value) = prefs.edit { putInt("clear_clipboard_seconds", value) }
 
+    /** A language tag, or empty for that of the phone. Only used before Android 13, see [Language]. */
+    var language: String
+        get() = prefs.getString("language", null).orEmpty()
+        set(value) = prefs.edit { putString("language", value) }
+
     var allowScreenshots: Boolean
         get() = prefs.getBoolean("allow_screenshots", false)
         set(value) = prefs.edit { putBoolean("allow_screenshots", value) }

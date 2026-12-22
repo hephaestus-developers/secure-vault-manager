@@ -1,5 +1,6 @@
 package io.github.hephaestus.svm
 
+import android.content.Context
 import android.os.Bundle
 import android.view.View
 import android.view.WindowManager
@@ -13,6 +14,11 @@ import io.github.hephaestus.svm.ui.SvmTheme
 
 class MainActivity : FragmentActivity() {
     private val model: AppModel by viewModels()
+
+    override fun attachBaseContext(base: Context) {
+        super.attachBaseContext(base)
+        speak()
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)

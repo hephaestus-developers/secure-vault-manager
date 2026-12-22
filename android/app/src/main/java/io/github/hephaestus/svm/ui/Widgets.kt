@@ -31,6 +31,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -55,7 +56,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -119,7 +126,7 @@ val CardNumber = Grouped(" ") { it % 4 == 0 }
 val Expiry = Grouped("/") { it == 2 }
 
 /** Corners that grow with the size of a badge. */
-private val RoundedShare = RoundedCornerShape(30)
+private val RoundedShare = RoundedCornerShape(24)
 
 @Composable
 fun SvmIcon(@DrawableRes icon: Int, @StringRes description: Int? = null, modifier: Modifier = Modifier, tint: Color = MaterialTheme.colorScheme.onSurfaceVariant) =
@@ -145,10 +152,14 @@ fun TopBar(title: String, onBack: (() -> Unit)? = null, actions: @Composable Row
     ),
 )
 
+/** A little of [color], on that of a row so that it looks the same on the grey background. */
+@Composable
+private fun Modifier.tint(color: Color) = tile().background(color.copy(alpha = 0.13f))
+
 /** An icon on a soft square of its colour. */
 @Composable
 fun Badge(@DrawableRes icon: Int, color: Color = MaterialTheme.colorScheme.primary, size: Dp = 40.dp) = Box(
-    Modifier.size(size).clip(RoundedShare).background(color.copy(alpha = 0.13f)),
+    Modifier.size(size).clip(RoundedShare).tint(color),
     contentAlignment = Alignment.Center,
 ) { SvmIcon(icon, modifier = Modifier.size(size / 2), tint = color) }
 
@@ -164,13 +175,35 @@ fun ItemIcon(type: ItemType, title: String, size: Dp = 44.dp) {
         return
     }
     val color = categoryColor(title.trim().lowercase().hashCode().mod(CATEGORY_COLORS))
-    Box(Modifier.size(size).clip(RoundedShare).background(color.copy(alpha = 0.13f)), contentAlignment = Alignment.Center) {
+    Box(Modifier.size(size).clip(RoundedShare).tint(color), contentAlignment = Alignment.Center) {
         val scale = MaterialTheme.typography.titleLarge
         Text(letter.uppercase(), color = color, style = if (size > 56.dp) scale.copy(fontSize = scale.fontSize * 1.5f) else scale)
     }
 }
 
-/** The surface of one row. Rows of a [Section] are such tiles with a thin gap between them. */
+/** The thin line around and between things on the background. */
+@Composable
+fun hairline() = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+
+/** The line around what can be typed in or chosen from. */
+@Composable
+fun fieldLine() = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
+
+@Composable
+fun focusLine() = BorderStroke(2.dp, MaterialTheme.colorScheme.primary)
+
+/** One row of a group that is not a [Section], because it is too long to be laid out at once. */
+@Composable
+fun Modifier.groupRow(first: Boolean, last: Boolean): Modifier {
+    fun shape(radius: Dp) = (if (first) radius else 0.dp).let { top -> (if (last) radius else 0.dp).let { RoundedCornerShape(top, top, it, it) } }
+    return clip(shape(GROUP_RADIUS))
+        .background(MaterialTheme.colorScheme.outlineVariant)
+        .padding(start = 1.dp, end = 1.dp, top = if (first) 1.dp else 0.dp, bottom = 1.dp)
+        .clip(shape(GROUP_RADIUS - 1.dp))
+        .tile()
+}
+
+/** The surface of one row. Rows of a [Section] are such tiles with a line between them. */
 @Composable
 fun Modifier.tile() = background(MaterialTheme.colorScheme.surfaceContainerLow)
 
@@ -186,7 +219,17 @@ fun SectionTitle(title: String, modifier: Modifier = Modifier) = Text(
 @Composable
 fun Section(title: String? = null, modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) = Column(modifier) {
     if (title != null) SectionTitle(title)
-    Column(Modifier.fillMaxWidth().clip(MaterialTheme.shapes.large), verticalArrangement = Arrangement.spacedBy(2.dp), content = content)
+    Column(
+        // The lines are what shows between the rows.
+        Modifier
+            .fillMaxWidth()
+            .clip(MaterialTheme.shapes.large)
+            .background(MaterialTheme.colorScheme.outlineVariant)
+            .padding(1.dp)
+            .clip(RoundedCornerShape(GROUP_RADIUS - 1.dp)),
+        verticalArrangement = Arrangement.spacedBy(1.dp),
+        content = content,
+    )
 }
 
 /** A row that says what it does, for settings and menus. */
@@ -199,11 +242,11 @@ fun ActionRow(
     tint: Color = MaterialTheme.colorScheme.primary,
     trailing: @Composable () -> Unit = {},
 ) = Row(
-    modifier.fillMaxWidth().tile().heightIn(min = 68.dp).padding(horizontal = 16.dp, vertical = 12.dp),
+    modifier.fillMaxWidth().tile().heightIn(min = 62.dp).padding(horizontal = 14.dp, vertical = 10.dp),
     horizontalArrangement = Arrangement.spacedBy(14.dp),
     verticalAlignment = Alignment.CenterVertically,
 ) {
-    Badge(icon, tint)
+    Badge(icon, tint, 36.dp)
     Column(Modifier.weight(1f)) {
         Text(label, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
         if (text != null) Text(text, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -244,8 +287,8 @@ fun Input(
     val colors = MaterialTheme.colorScheme
     val line = when {
         error != null -> BorderStroke(if (focused) 2.dp else 1.dp, colors.error)
-        focused -> BorderStroke(2.dp, colors.primary)
-        else -> BorderStroke(1.dp, colors.outline.copy(alpha = 0.45f))
+        focused -> focusLine()
+        else -> fieldLine()
     }
     val shape = MaterialTheme.shapes.medium
     Column(modifier.fillMaxWidth()) {
@@ -344,7 +387,7 @@ fun SideButton(text: String, enabled: Boolean = true, modifier: Modifier = Modif
     modifier.fillMaxWidth().heightIn(min = 54.dp),
     enabled = enabled,
     shape = MaterialTheme.shapes.medium,
-    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)),
+    border = fieldLine(),
 ) {
     if (icon != null) SvmIcon(icon, modifier = Modifier.padding(end = 8.dp), tint = MaterialTheme.colorScheme.primary)
     Text(text)
@@ -385,6 +428,26 @@ fun Blank(@DrawableRes icon: Int, title: String, text: String? = null, modifier:
     actions()
 }
 
+/** The handle, under a line that sets the sheet apart from what is behind it: in the dark they have the same colour. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SheetTop() {
+    val color = MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)
+    Box(
+        Modifier.fillMaxWidth().drawBehind {
+            val width = 1.dp.toPx()
+            drawRoundRect(
+                Brush.verticalGradient(listOf(color, Color.Transparent), endY = size.height),
+                Offset(width / 2, width / 2),
+                Size(size.width - width, size.height * 2),
+                CornerRadius(20.dp.toPx() - width / 2),
+                style = Stroke(width),
+            )
+        },
+        contentAlignment = Alignment.Center,
+    ) { BottomSheetDefaults.DragHandle() }
+}
+
 /** A panel from the bottom edge. [footer] stays in view while [content] scrolls. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -392,6 +455,7 @@ fun Sheet(title: String, onDismiss: () -> Unit, footer: (@Composable () -> Unit)
     onDismiss,
     sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
     containerColor = MaterialTheme.colorScheme.background,
+    dragHandle = { SheetTop() },
 ) {
     Column(Modifier.padding(horizontal = 16.dp).navigationBarsPadding()) {
         Text(title, Modifier.padding(start = 4.dp, bottom = 16.dp).semantics { heading() }, style = MaterialTheme.typography.titleLarge)
@@ -424,6 +488,37 @@ fun ChoiceRow(label: String, chosen: Boolean, modifier: Modifier = Modifier, @Dr
         if (count != null) Text("$count", color = if (chosen) ink else colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
         if (chosen) SvmIcon(R.drawable.ic_check, modifier = Modifier.size(20.dp), tint = ink)
     }
+}
+
+/** A row next to [ChoiceRow]s that adds one more to them. */
+@Composable
+fun AddRow(label: String, onClick: () -> Unit) = Row(
+    Modifier.fillMaxWidth().tile().clickable(role = Role.Button, onClick = onClick).heightIn(min = 54.dp).padding(horizontal = 16.dp, vertical = 10.dp),
+    horizontalArrangement = Arrangement.spacedBy(14.dp),
+    verticalAlignment = Alignment.CenterVertically,
+) {
+    SvmIcon(R.drawable.ic_plus, tint = MaterialTheme.colorScheme.primary)
+    Text(label, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Medium)
+}
+
+/** Looks like a filled-in [Input], but its value is chosen. */
+@Composable
+fun ChoiceField(label: String, value: String, onClick: () -> Unit) = Row(
+    Modifier
+        .fillMaxWidth()
+        .clip(MaterialTheme.shapes.medium)
+        .tile()
+        .border(fieldLine(), MaterialTheme.shapes.medium)
+        .clickable(onClickLabel = stringResource(R.string.choose), role = Role.Button, onClick = onClick)
+        .heightIn(min = 56.dp)
+        .padding(start = 16.dp, end = 13.dp, top = 8.dp, bottom = 8.dp),
+    verticalAlignment = Alignment.CenterVertically,
+) {
+    Column(Modifier.weight(1f)) {
+        Text(label, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(value, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge)
+    }
+    SvmIcon(R.drawable.ic_chevron)
 }
 
 /** Asks for one of [options]. */
@@ -495,6 +590,7 @@ fun FormDialog(
     busy: Boolean,
     onConfirm: () -> Unit,
     onDismiss: () -> Unit,
+    danger: Boolean = false,
     content: @Composable ColumnScope.() -> Unit,
 ) = AlertDialog(
     onDismissRequest = { if (!busy) onDismiss() },
@@ -504,7 +600,8 @@ fun FormDialog(
     text = { Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp), content = content) },
     confirmButton = {
         TextButton(onConfirm, enabled = ready && !busy) {
-            if (busy) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp) else Text(confirm)
+            if (busy) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+            else Text(confirm, color = if (danger && ready) MaterialTheme.colorScheme.error else Color.Unspecified)
         }
     },
     dismissButton = { TextButton(onDismiss, enabled = !busy) { Text(stringResource(R.string.cancel)) } },

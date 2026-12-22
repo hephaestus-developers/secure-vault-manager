@@ -107,6 +107,18 @@ Phông: `Inter` (cỡ gốc 16px), monospace `JetBrains Mono` (`widgets::mono_fo
 | `SETTING_CONTROL_W` | 215px | Cột điều khiển trong hàng Settings |
 | `INSPECTOR_MAX_W` | 880px | Độ rộng tối đa cột nội dung khung chi tiết |
 
+- Bản Android dùng cùng cách bo góc và viền, nhưng lớn hơn một bậc cho hợp ngón tay (`ui/Theme.kt`, lấy qua `MaterialTheme.shapes`, không viết số tùy ý):
+
+| Shape | Giá trị | Dùng cho |
+| :--- | :--- | :--- |
+| `extraSmall` | 6dp | Menu, thông báo |
+| `small` | 8dp | Nhãn lọc |
+| `medium` | 12dp | Ô nhập, ô tìm kiếm, nút |
+| `large` (`GROUP_RADIUS`) | 14dp | Nhóm hàng, thẻ, nút thêm |
+| `extraLarge` | 20dp | Bề mặt nổi: bảng trượt, hộp thoại, thẻ khóa |
+
+- Nhóm hàng (`Section`, `Modifier.groupRow`) có viền và vạch ngăn `1dp`, không đổ bóng. Hình tròn chỉ dành cho núm cửa kho, công tắc và vòng đếm giờ.
+
 ---
 
 ## 5. Quy Chuẩn Thành Phần Giao Diện (Component Specifications)

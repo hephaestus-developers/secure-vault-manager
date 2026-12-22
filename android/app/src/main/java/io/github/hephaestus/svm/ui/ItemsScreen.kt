@@ -3,12 +3,16 @@ package io.github.hephaestus.svm.ui
 import androidx.activity.compose.BackHandler
 import androidx.annotation.DrawableRes
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -18,6 +22,7 @@ import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.only
@@ -29,8 +34,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -61,7 +64,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
@@ -102,6 +104,7 @@ private val Shelf.icon
 fun ItemsScreen(model: AppModel) {
     var adding by remember { mutableStateOf(false) }
     var choosing by remember { mutableStateOf(false) }
+    var naming by remember { mutableStateOf(false) }
     var emptying by remember { mutableStateOf(false) }
     var held by remember { mutableStateOf<ItemSummary?>(null) }
     val isEmpty = model.items.isEmpty()
@@ -147,7 +150,8 @@ fun ItemsScreen(model: AppModel) {
             model.open(Screen.Edit(null, it))
         }
     }
-    if (choosing) PlaceSheet(model) { choosing = false }
+    if (choosing) PlaceSheet(model, onAdd = { naming = true }) { choosing = false }
+    if (naming) VaultNameDialog(model, null) { naming = false }
     held?.let { item -> HeldSheet(model, item) { held = null } }
     if (emptying) {
         ConfirmDialog(
@@ -229,7 +233,8 @@ private fun Header(model: AppModel, onChoose: () -> Unit) = Box(
         if (short) SearchField(model.query, { model.query = it }, Modifier.weight(1f).padding(horizontal = 12.dp))
         FilledTonalIconButton(
             model::lock,
-            Modifier.size(48.dp),
+            Modifier.size(48.dp).border(hairline(), MaterialTheme.shapes.medium),
+            shape = MaterialTheme.shapes.medium,
             colors = IconButtonDefaults.filledTonalIconButtonColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
         ) { SvmIcon(R.drawable.ic_lock, R.string.lock, tint = MaterialTheme.colorScheme.onSurface) }
     }
@@ -279,7 +284,11 @@ private fun SideTabs(model: AppModel) = NavigationRail(
 }
 
 @Composable
-private fun Tabs(model: AppModel) = NavigationBar(containerColor = MaterialTheme.colorScheme.surfaceContainerLow, tonalElevation = 0.dp) {
+private fun Tabs(model: AppModel) = NavigationBar(
+    Modifier.background(MaterialTheme.colorScheme.outlineVariant).padding(top = 1.dp),
+    containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+    tonalElevation = 0.dp,
+) {
     val current = model.screens.last()
     for ((screen, icon, label) in TABS) {
         val chosen = screen == current
@@ -293,7 +302,7 @@ private fun Tabs(model: AppModel) = NavigationBar(containerColor = MaterialTheme
 }
 
 @Composable
-private fun PlaceSheet(model: AppModel, onDismiss: () -> Unit) = Sheet(stringResource(R.string.items), onDismiss) {
+private fun PlaceSheet(model: AppModel, onAdd: () -> Unit, onDismiss: () -> Unit) = Sheet(stringResource(R.string.items), onDismiss) {
     Section {
         for (shelf in Shelf.entries) {
             ChoiceRow(stringResource(shelf.label), model.shelf == shelf, icon = shelf.icon, count = model.count(shelf)) {
@@ -304,15 +313,18 @@ private fun PlaceSheet(model: AppModel, onDismiss: () -> Unit) = Sheet(stringRes
             }
         }
     }
-    if (model.vaults.size > 1) {
-        Section(stringResource(R.string.vaults)) {
-            for (vault in listOf(null) + model.vaults) {
-                ChoiceRow(vault?.name ?: stringResource(R.string.all_vaults), model.vaultId == vault?.id) {
-                    model.vaultId = vault?.id
-                    model.type = null
-                    onDismiss()
-                }
+    Section(stringResource(R.string.vaults)) {
+        // Only one needs no "all".
+        for (vault in listOf(null).filter { model.vaults.size > 1 } + model.vaults) {
+            ChoiceRow(vault?.name ?: stringResource(R.string.all_vaults), model.vaultId == vault?.id || model.vaults.size == 1, icon = if (vault == null) R.drawable.ic_items else R.drawable.ic_lock) {
+                model.vaultId = vault?.id
+                model.type = null
+                onDismiss()
             }
+        }
+        AddRow(stringResource(R.string.new_vault)) {
+            onDismiss()
+            onAdd()
         }
     }
 }
@@ -321,16 +333,19 @@ private fun PlaceSheet(model: AppModel, onDismiss: () -> Unit) = Sheet(stringRes
 private fun AddSheet(onDismiss: () -> Unit, onChoose: (ItemType) -> Unit) = Sheet(stringResource(R.string.add_item), onDismiss) {
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         for (row in ItemType.entries.chunked(3)) {
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            // All as high as the one with the longest name.
+            Row(Modifier.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 for (type in row) {
                     Column(
                         Modifier
                             .weight(1f)
+                            .fillMaxHeight()
                             .clip(MaterialTheme.shapes.large)
                             .tile()
+                            .border(hairline(), MaterialTheme.shapes.large)
                             .clickable(role = Role.Button) { onChoose(type) }
-                            .heightIn(min = 112.dp)
-                            .padding(horizontal = 6.dp, vertical = 14.dp),
+                            .heightIn(min = 104.dp)
+                            .padding(horizontal = 6.dp, vertical = 12.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterVertically),
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
@@ -345,30 +360,35 @@ private fun AddSheet(onDismiss: () -> Unit, onChoose: (ItemType) -> Unit) = Shee
 }
 
 @Composable
-fun SearchField(query: String, onChange: (String) -> Unit, modifier: Modifier = Modifier) = TextField(
-    query,
-    onChange,
-    modifier.fillMaxWidth(),
-    placeholder = { Text(stringResource(R.string.search)) },
-    leadingIcon = { SvmIcon(R.drawable.ic_search) },
-    trailingIcon = { if (query.isNotEmpty()) IconAction(R.drawable.ic_close, R.string.clear) { onChange("") } },
-    singleLine = true,
-    keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Search),
-    shape = CircleShape,
-    colors = TextFieldDefaults.colors(
-        focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-        unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-        focusedIndicatorColor = Color.Transparent,
-        unfocusedIndicatorColor = Color.Transparent,
-    ),
-)
+fun SearchField(query: String, onChange: (String) -> Unit, modifier: Modifier = Modifier) {
+    val interactions = remember { MutableInteractionSource() }
+    val focused by interactions.collectIsFocusedAsState()
+    TextField(
+        query,
+        onChange,
+        modifier.fillMaxWidth().border(if (focused) focusLine() else hairline(), MaterialTheme.shapes.medium),
+        placeholder = { Text(stringResource(R.string.search)) },
+        leadingIcon = { SvmIcon(R.drawable.ic_search) },
+        trailingIcon = { if (query.isNotEmpty()) IconAction(R.drawable.ic_close, R.string.clear) { onChange("") } },
+        singleLine = true,
+        keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Search),
+        interactionSource = interactions,
+        shape = MaterialTheme.shapes.medium,
+        colors = TextFieldDefaults.colors(
+            focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+            unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+            focusedIndicatorColor = Color.Transparent,
+            unfocusedIndicatorColor = Color.Transparent,
+        ),
+    )
+}
 
 /** One chip for each type there is something of. */
 @Composable
 private fun TypeFilter(model: AppModel) {
     val types = model.types
     Row(
-        Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp),
+        Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 4.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         if (types.size < 2) return@Row
@@ -381,13 +401,13 @@ private fun TypeFilter(model: AppModel) {
                 leadingIcon = type?.let {
                     { SvmIcon(it.icon, modifier = Modifier.size(18.dp), tint = if (chosen) MaterialTheme.colorScheme.onPrimary else categoryColor(it.color)) }
                 },
-                shape = CircleShape,
+                shape = MaterialTheme.shapes.small,
                 colors = FilterChipDefaults.filterChipColors(
                     containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
                     selectedContainerColor = MaterialTheme.colorScheme.primary,
                     selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
                 ),
-                border = null,
+                border = if (chosen) null else hairline(),
             )
         }
     }
@@ -407,17 +427,24 @@ private fun Nothing(model: AppModel) = Column(
     }
 }
 
-/** The items as groups: favourites, then by first letter; or one group when [byName] is off. */
+/** From this many on, a list is told apart by first letters. Fewer are found at a glance, and more of them fit without. */
+private const val LETTERS_FROM = 30
+
+/** The items as groups: favourites, then the others, by first letter when they are many; or one group when [byName] is off. */
 @Composable
 fun ItemList(items: List<ItemSummary>, byName: Boolean, bottom: Dp = 96.dp, onHold: ((ItemSummary) -> Unit)? = null, onOpen: (ItemSummary) -> Unit) {
-    val groups = remember(items, byName) {
-        if (!byName) return@remember listOf("" to items)
-        val (starred, others) = items.partition { it.favorite }
-        val letters = others.groupBy { item -> letterOf(item.title) }
-        listOf("" to starred) + letters.toList()
+    val favorites = stringResource(R.string.favorites)
+    val rest = stringResource(R.string.other_items)
+    val groups = remember(items, byName, favorites, rest) {
+        val (starred, others) = if (byName) items.partition { it.favorite } else Pair(emptyList(), items)
+        val named = when {
+            !byName || others.size < LETTERS_FROM -> listOf(rest.takeIf { starred.isNotEmpty() } to others)
+            else -> others.groupBy { letterOf(it.title) }.toList()
+        }
+        (listOf(favorites to starred) + named).filter { it.second.isNotEmpty() }
     }
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = bottom)) {
-        for ((name, group) in groups) if (group.isNotEmpty()) group(name, group, starred = byName && name.isEmpty(), onHold, onOpen)
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = bottom)) {
+        for ((name, group) in groups) group(name, group, onHold, onOpen)
     }
 }
 
@@ -427,34 +454,23 @@ private fun letterOf(title: String): String {
     return if (first in "đĐ") "Đ" else plain(first.toString()).uppercase()
 }
 
-private fun LazyListScope.group(name: String, items: List<ItemSummary>, starred: Boolean, onHold: ((ItemSummary) -> Unit)?, onOpen: (ItemSummary) -> Unit) {
-    if (starred || name.isNotEmpty()) {
-        item("title $name") {
-            SectionTitle(if (starred) stringResource(R.string.favorites) else name, Modifier.padding(top = 10.dp))
-        }
-    }
+private fun LazyListScope.group(name: String?, items: List<ItemSummary>, onHold: ((ItemSummary) -> Unit)?, onOpen: (ItemSummary) -> Unit) {
+    if (name != null) item("title $name") { SectionTitle(name, Modifier.padding(top = 12.dp)) }
     itemsIndexed(items, key = { _, item -> item.id }) { index, item ->
-        ItemRow(item, tileShape(index == 0, index == items.lastIndex), Modifier.padding(bottom = 2.dp), onHold?.let { { it(item) } }) { onOpen(item) }
+        ItemRow(item, Modifier.groupRow(index == 0, index == items.lastIndex), onHold?.let { { it(item) } }) { onOpen(item) }
     }
-}
-
-/** Round only where the group ends. */
-private fun tileShape(first: Boolean, last: Boolean): Shape {
-    val top = if (first) 20.dp else 4.dp
-    val bottom = if (last) 20.dp else 4.dp
-    return RoundedCornerShape(top, top, bottom, bottom)
 }
 
 @Composable
-private fun ItemRow(item: ItemSummary, shape: Shape, modifier: Modifier, onHold: (() -> Unit)?, onClick: () -> Unit) = Row(
-    modifier.fillMaxWidth().clip(shape).tile()
+private fun ItemRow(item: ItemSummary, modifier: Modifier, onHold: (() -> Unit)?, onClick: () -> Unit) = Row(
+    modifier.fillMaxWidth()
         .combinedClickable(onLongClickLabel = stringResource(R.string.more), onLongClick = onHold, onClick = onClick)
-        .padding(horizontal = 14.dp, vertical = 11.dp),
+        .padding(horizontal = 14.dp, vertical = 10.dp),
     horizontalArrangement = Arrangement.spacedBy(14.dp),
     verticalAlignment = Alignment.CenterVertically,
 ) {
     val type = ItemType.of(item.category)
-    ItemIcon(type, item.title)
+    ItemIcon(type, item.title, 40.dp)
     Column(Modifier.weight(1f)) {
         Text(
             item.title.ifBlank { stringResource(R.string.untitled) },

@@ -36,7 +36,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -160,7 +159,7 @@ private fun Scanner(model: AppModel, onFound: (TotpSetup) -> Unit, onDismiss: ()
         }
         val panel = @Composable { modifier: Modifier ->
             Column(
-                modifier.background(PANEL, RoundedCornerShape(24.dp)).verticalScroll(rememberScrollState()).padding(20.dp),
+                modifier.background(PANEL, MaterialTheme.shapes.extraLarge).verticalScroll(rememberScrollState()).padding(20.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
                 val text = problem ?: when (sight) {
@@ -217,7 +216,7 @@ private val PANEL = Color(0xCC17212B)
 @Composable
 private fun Frame(modifier: Modifier) = Canvas(modifier) {
     val width = 4.dp.toPx()
-    val radius = 28.dp.toPx()
+    val radius = 20.dp.toPx()
     // Only the corners: a quarter circle and a short line on both of its ends, four times around.
     val straight = size.width - width - 2 * radius
     val side = straight + (Math.PI / 2).toFloat() * radius
