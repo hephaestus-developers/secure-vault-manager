@@ -566,12 +566,19 @@ impl Core {
         for (id, choice) in choices {
             json.insert(id.clone(), JsonValue::String((*choice).into()));
         }
-        let counts = json_result(self.lock().sync_apply(&json.to_json_string()))?;
-        let count = |key| counts.get_i64_or(key, 0).max(0) as usize;
-        Ok(SyncCounts {
-            received: count("added") + count("updated") + count("deleted") + count("conflicts"),
-            sent: count("outgoing"),
-        })
+        json_result(self.lock().sync_apply(&json.to_json_string()))
+            .map(|json| SyncCounts::from_json(&json))
+    }
+
+    /// The vault as a sync file for a phone on the local network.
+    pub fn sync_export(&self, password: &str) -> CoreResult<Vec<u8>> {
+        self.lock().sync_export(password)
+    }
+
+    /// Merges what the phone sent back.
+    pub fn sync_receive(&self, file: &[u8], password: &str) -> CoreResult<SyncCounts> {
+        json_result(self.lock().sync_receive(file, password))
+            .map(|json| SyncCounts::from_json(&json))
     }
 
     pub fn sync_forget(&self) -> CoreResult<()> {
@@ -823,6 +830,16 @@ pub struct SyncPreview {
 pub struct SyncCounts {
     pub received: usize,
     pub sent: usize,
+}
+
+impl SyncCounts {
+    fn from_json(json: &JsonValue) -> Self {
+        let count = |key| json.get_i64_or(key, 0).max(0) as usize;
+        Self {
+            received: count("added") + count("updated") + count("deleted") + count("conflicts"),
+            sent: count("outgoing"),
+        }
+    }
 }
 
 impl SyncPreview {

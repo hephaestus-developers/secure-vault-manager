@@ -11,20 +11,27 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import io.github.hephaestus.svm.App
 import io.github.hephaestus.svm.Clipboard
+import io.github.hephaestus.svm.ComputerSync
 import io.github.hephaestus.svm.ItemDocument
 import io.github.hephaestus.svm.ItemType
 import io.github.hephaestus.svm.R
 import io.github.hephaestus.svm.SyncFileChanged
 import io.github.hephaestus.svm.SyncRun
+import io.github.hephaestus.svm.connectToComputer
 import io.github.hephaestus.svm.plain
 import io.github.hephaestus.svm.speaking
 import java.io.IOException
 import java.security.GeneralSecurityException
 import java.text.Collator
+import kotlin.concurrent.thread
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import uniffi.svm_mobile.ComputerLink
 import uniffi.svm_mobile.ItemSummary
 import uniffi.svm_mobile.SyncChoice
 import uniffi.svm_mobile.SyncLocation
@@ -98,6 +105,12 @@ class AppModel(private val app: Application) : AndroidViewModel(app) {
     var syncLocation by mutableStateOf<SyncLocation?>(null)
         private set
     var pendingSync by mutableStateOf<PendingSync?>(null)
+
+    /** The sync with a computer that is going on. */
+    var computerSync by mutableStateOf<ComputerSync?>(null)
+        private set
+    private var computerJob: Job? = null
+    private var computer: ComputerLink? = null
 
     private val texts = Channel<Message>(Channel.BUFFERED)
     val messages = texts.receiveAsFlow()
@@ -410,6 +423,76 @@ class AppModel(private val app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** Syncs with the computer whose QR code held [ticket]. */
+    fun syncWithComputer(ticket: String) = withComputer(ComputerSync.Connecting) {
+        val link = connectToComputer(app, ticket)
+        computer = link
+        computerSync = ComputerSync.Asking(link.code())
+        withContext(Dispatchers.IO) { link.waitForApproval() }
+        computerSync = ComputerSync.Reading
+        val preview = session.use { it.computerPreview(link) }
+        if (preview.changes.isEmpty()) finishWithComputer(link, emptyMap()) else computerSync = ComputerSync.Reviewing(preview)
+    }
+
+    fun applyComputerSync(choices: Map<String, SyncChoice>) {
+        val link = computer ?: return
+        withComputer(ComputerSync.Finishing) { finishWithComputer(link, choices) }
+    }
+
+    private suspend fun finishWithComputer(link: ComputerLink, choices: Map<String, SyncChoice>) {
+        computerSync = ComputerSync.Finishing
+        val result = session.use { it.computerApply(link, choices) }
+        refresh()
+        try {
+            withContext(Dispatchers.IO) { link.sendBack() }
+        } catch (e: VaultException) {
+            // Syncing again brings the computer up to date.
+            hangUp()
+            computerSync = ComputerSync.Failed(text(R.string.computer_sync_half))
+            return
+        }
+        hangUp()
+        computerSync = null
+        val changed = (result.added + result.updated + result.deleted + result.conflicts).toInt()
+        say(
+            if (changed == 0 && result.outgoing == 0u) text(R.string.sync_nothing)
+            else text(R.string.computer_sync_done, changed, result.outgoing.toInt()),
+        )
+    }
+
+    /** Not through [work]: it takes as long as the user of the computer does. */
+    private fun withComputer(first: ComputerSync, block: suspend () -> Unit) {
+        computerJob?.cancel()
+        computerSync = first
+        computerJob = viewModelScope.launch {
+            try {
+                block()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                hangUp()
+                computerSync = ComputerSync.Failed(describe(e))
+            }
+        }
+    }
+
+    /** Also closes what the dialog says at the end. */
+    fun cancelComputerSync() {
+        computerJob?.cancel()
+        computerJob = null
+        hangUp()
+        computerSync = null
+    }
+
+    private fun hangUp() {
+        val link = computer ?: return
+        computer = null
+        // It says goodbye to the computer, which is nothing for the main thread.
+        thread { link.hangUp() }
+    }
+
+    override fun onCleared() = hangUp()
+
     fun forgetSync() = work {
         session.use { it.syncForget() }
         refresh()
@@ -443,6 +526,7 @@ class AppModel(private val app: Application) : AndroidViewModel(app) {
         vaults = emptyList()
         syncLocation = null
         pendingSync = null
+        cancelComputerSync()
         draft = null
         query = ""
         screens.clear()
@@ -491,6 +575,9 @@ class AppModel(private val app: Application) : AndroidViewModel(app) {
         detail == "Corrupted SVM backup" || detail == "Invalid KDF parameters in backup" -> text(R.string.error_sync_damaged)
         detail.startsWith("Password is required") || detail == "The sync file needs a password" -> text(R.string.error_sync_password)
         detail.startsWith("This backup is encrypted for a recipient") -> text(R.string.error_sync_recipient)
+        detail == "The other device could not be reached." -> text(R.string.error_computer_unreachable)
+        detail == "The connection to the other device was lost." -> text(R.string.error_computer_lost)
+        detail == "The computer refused the sync." -> text(R.string.error_computer_refused)
         else -> text(R.string.error_other, detail)
     }
 

@@ -43,6 +43,7 @@ import io.github.hephaestus.svm.FieldKind
 import io.github.hephaestus.svm.ItemDocument
 import io.github.hephaestus.svm.ItemType
 import io.github.hephaestus.svm.OwnField
+import io.github.hephaestus.svm.QrKind
 import io.github.hephaestus.svm.R
 import io.github.hephaestus.svm.expiryDigits
 import io.github.hephaestus.svm.expiryOf
@@ -148,6 +149,7 @@ private fun Inputs(model: AppModel, draft: Draft) {
     if (scanning) {
         ScanDialog(
             model,
+            QrKind.Totp,
             onFound = { setup ->
                 scanning = false
                 draft.take(setup)

@@ -18,6 +18,7 @@ anyhow = "1.0.105"
 qrcodegen = "1.8.0"
 futures = "0.3.34"
 svm-core = { path = "../svm-core" }
+svm-lan = { path = "../svm-lan" }
 svm-domain = { path = "../svm-domain" }
 svm-crypto = { path = "../svm-crypto" }
 # Registrable domains, to describe each website's autofill rule.

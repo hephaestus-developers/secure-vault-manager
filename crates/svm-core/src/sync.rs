@@ -144,6 +144,37 @@ impl FfiContext {
         ffi_str_ok(obj.to_json_string())
     }
 
+    /// The vault as the contents of a sync file, for a device on the local network.
+    pub fn sync_export(&self, password: &str) -> Result<Vec<u8>, String> {
+        let Ok(rt) = self.inner.runtime.lock() else {
+            return Err("Runtime mutex poisoned".into());
+        };
+        rt.vault_service
+            .export_for_sync(password)
+            .map_err(|e| e.message().to_string())
+    }
+
+    /// Merges what that device made of [`FfiContext::sync_export`]. Items edited here in
+    /// the meantime are kept. Returns the counts like [`FfiContext::sync_apply`].
+    pub fn sync_receive(&mut self, bytes: &[u8], password: &str) -> ffi::FfiStringResult {
+        let source = match SyncSource::open(Some(bytes), password, None) {
+            Ok(source) => source,
+            Err(e) => return ffi_str_err(e.message()),
+        };
+        let Ok(mut rt) = self.inner.runtime.lock() else {
+            return ffi_str_err("Runtime mutex poisoned");
+        };
+        let result = rt.vault_service.merge_source(&source, &HashMap::new());
+        rt.sync_ssh_keys();
+        drop(rt);
+        self.inner
+            .emit_event(EVENT_ITEMS_CHANGED, "{\"action\":\"sync\"}");
+        match result {
+            Ok(counts) => ffi_str_ok(counts_json(&counts).to_json_string()),
+            Err(e) => ffi_str_err(e.message()),
+        }
+    }
+
     /// Carries out the last [`FfiContext::sync_preview`]. `choices` maps ids of items in
     /// conflict to `mine` or `theirs`; both versions are kept for the others. Returns the
     /// counts `{"added","updated","deleted","conflicts","outgoing"}`.

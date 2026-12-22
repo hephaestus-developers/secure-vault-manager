@@ -6,6 +6,7 @@
     <string name="hide">Hide</string>
     <string name="show">Show</string>
     <string name="cancel">Cancel</string>
+    <string name="close">Close</string>
     <string name="continue_">Continue</string>
     <string name="save">Save</string>
     <string name="copy">Copy</string>
@@ -92,7 +93,7 @@
     <string name="length">Length: %1$d</string>
     <string name="digits">Digits</string>
     <string name="symbols">Symbols</string>
-    <string name="sync_text">Your devices share one encrypted file. Keep it in a folder that is synced for you, or carry it over yourself. This app itself never goes online.</string>
+    <string name="sync_text">Or share one encrypted file: keep it in a folder that is synced for you, or carry it over yourself.</string>
     <string name="last_synced">Last synced %1$s</string>
     <string name="sync_now">Sync Now</string>
     <string name="forget_file">Stop Using This File</string>
@@ -100,6 +101,21 @@
     <string name="open_other_file">Sync with Another File…</string>
     <string name="create_sync_file">Create Sync File…</string>
     <string name="sync_limits">Attachments and edit history are not synced.</string>
+    <string name="computer_sync_text">Scan the code your computer shows. The devices sync directly over your own network, encrypted; nothing goes through the Internet.</string>
+    <string name="scan_computer">Scan the Computer\'s Code</string>
+    <string name="scan_computer_text">On your computer, open Settings → Data &amp; Backup → Sync with a Phone, and hold the QR code inside the frame.</string>
+    <string name="scan_computer_foreign">This is not the sync code of your computer. If it is, update the app on both devices.</string>
+    <string name="computer_sync_connecting">Looking for the computer…</string>
+    <string name="computer_sync_compare">If your computer shows the same number, choose Allow there.</string>
+    <string name="computer_sync_reading">Comparing the vaults…</string>
+    <string name="computer_sync_saving">Saving on both devices…</string>
+    <string name="computer_sync_outgoing">%1$d items will be sent to the computer.</string>
+    <string name="computer_sync_done">Synced: %1$d items changed here, %2$d sent to the computer.</string>
+    <string name="computer_sync_failed">Not synced</string>
+    <string name="computer_sync_half">This phone is up to date, but the computer did not save the changes. Sync again to finish.</string>
+    <string name="error_computer_unreachable">The computer could not be reached. Check that both devices are on the same Wi-Fi, that the code is still shown, and that the computer\'s firewall allows Secure Vault Manager.</string>
+    <string name="error_computer_lost">The connection to the computer was lost. Show a new code there and scan it.</string>
+    <string name="error_computer_refused">The sync was refused on the computer.</string>
     <string name="sync_new_password">Choose a password for the new sync file. Your other devices need it once.</string>
     <string name="sync_password">Enter the password of the sync file. It is not your master password unless you chose the same.</string>
     <string name="review_sync">Review changes</string>
@@ -240,8 +256,6 @@
     <string name="shelf_empty">Nothing here</string>
     <string name="sync_with_computer">Sync with my computer</string>
     <string name="has_one_time_password">Has a one-time password</string>
-    <string name="sync_not_set_up">Bring your devices together</string>
-    <string name="sync_is_set_up">Your sync file is connected</string>
     <string name="sync_file">Sync file</string>
     <string name="open_sync_file_text">Choose the file another device made</string>
     <string name="create_sync_file_text">Start with this phone</string>

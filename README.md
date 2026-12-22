@@ -31,7 +31,7 @@ Không cần tài khoản. Không đồng bộ đám mây. Không theo dõi.
 | **Mở khóa nhanh** | Dùng vân tay, Touch ID, Windows Hello hoặc mật khẩu hệ điều hành |
 | **Nhập dữ liệu** | Từ bản sao lưu `.svm` hoặc tệp `.json` do chính ứng dụng xuất |
 | **Chia sẻ bản sao lưu** | Gửi bản sao lưu cho kho của người khác mà không cần chia sẻ mật khẩu |
-| **Android** | Xem và sửa mục, điền mật khẩu, mở khóa bằng vân tay, đồng bộ với máy tính qua tệp |
+| **Android** | Xem và sửa mục, điền mật khẩu, mở khóa bằng vân tay, đồng bộ với máy tính qua mạng nội bộ hoặc tệp |
 | **Giao diện** | Tiếng Việt và tiếng Anh, nền sáng và tối. Tiện ích trình duyệt dùng theo ứng dụng |
 
 **Mười một loại mục:** đăng nhập, thẻ, giấy tờ cá nhân, ghi chú, khóa SSH, cơ sở dữ liệu, máy chủ, Wi-Fi, tài khoản ngân hàng, ví tiền mã hóa và môi trường. Bạn có thể thêm trường riêng cho từng mục: văn bản, văn bản ẩn, Có/Không hoặc ngày.
@@ -60,7 +60,7 @@ Bộ cài cho Windows (`.msi`, `.exe`) và macOS (`.dmg`, `.pkg`) hiện phải 
 
 ### Android
 
-Ứng dụng cho Android 8.0 trở lên hiện phải tự tạo. Xem [hướng dẫn](android/README.md). Ứng dụng không dùng mạng; bạn đồng bộ với máy tính qua một tệp `.svm` đã mã hóa.
+Ứng dụng cho Android 8.0 trở lên hiện phải tự tạo. Xem [hướng dẫn](android/README.md). Để đồng bộ với máy tính, chọn **Cài đặt → Dữ liệu & Sao lưu → Đồng bộ với điện thoại** rồi quét mã QR bằng ứng dụng. Hai thiết bị kết nối thẳng qua mạng nội bộ; ứng dụng không dùng mạng cho việc gì khác. Bạn cũng có thể đồng bộ qua một tệp `.svm` đã mã hóa.
 
 ### Từ mã nguồn
 

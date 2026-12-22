@@ -12,6 +12,7 @@ members = [
     "crates/svm-bridge",
     "crates/svm-system",
     "crates/svm-transfer",
+    "crates/svm-lan",
     "crates/svm-core",
     "crates/svm-native-host",
     "crates/svm-cli",

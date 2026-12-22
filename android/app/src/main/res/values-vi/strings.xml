@@ -6,6 +6,7 @@
     <string name="hide">Ẩn</string>
     <string name="show">Hiện</string>
     <string name="cancel">Hủy</string>
+    <string name="close">Đóng</string>
     <string name="continue_">Tiếp tục</string>
     <string name="save">Lưu</string>
     <string name="copy">Sao chép</string>
@@ -92,7 +93,7 @@
     <string name="length">Độ dài: %1$d</string>
     <string name="digits">Chữ số</string>
     <string name="symbols">Ký hiệu</string>
-    <string name="sync_text">Các thiết bị của bạn dùng chung một tệp mã hóa. Đặt tệp trong thư mục được đồng bộ sẵn, hoặc tự chép qua lại. Bản thân ứng dụng không bao giờ lên mạng.</string>
+    <string name="sync_text">Hoặc dùng chung một tệp mã hóa: đặt tệp trong thư mục được đồng bộ sẵn, hoặc tự chép qua lại.</string>
     <string name="last_synced">Đồng bộ lần cuối %1$s</string>
     <string name="sync_now">Đồng bộ ngay</string>
     <string name="forget_file">Ngừng dùng tệp này</string>
@@ -100,6 +101,21 @@
     <string name="open_other_file">Đồng bộ với tệp khác…</string>
     <string name="create_sync_file">Tạo tệp đồng bộ…</string>
     <string name="sync_limits">Tệp đính kèm và lịch sử sửa đổi không được đồng bộ.</string>
+    <string name="computer_sync_text">Quét mã trên máy tính. Hai thiết bị đồng bộ thẳng qua mạng của bạn, có mã hóa; không có gì đi qua Internet.</string>
+    <string name="scan_computer">Quét mã trên máy tính</string>
+    <string name="scan_computer_text">Trên máy tính, mở Cài đặt → Dữ liệu &amp; Sao lưu → Đồng bộ với điện thoại, rồi đưa mã QR vào trong khung.</string>
+    <string name="scan_computer_foreign">Đây không phải mã đồng bộ của máy tính. Nếu đúng là mã đó, hãy cập nhật ứng dụng trên cả hai thiết bị.</string>
+    <string name="computer_sync_connecting">Đang tìm máy tính…</string>
+    <string name="computer_sync_compare">Nếu máy tính hiện đúng số này, hãy chọn Cho phép trên máy tính.</string>
+    <string name="computer_sync_reading">Đang so sánh hai kho…</string>
+    <string name="computer_sync_saving">Đang lưu trên cả hai thiết bị…</string>
+    <string name="computer_sync_outgoing">%1$d mục sẽ được gửi sang máy tính.</string>
+    <string name="computer_sync_done">Đã đồng bộ: %1$d mục thay đổi ở đây, %2$d mục gửi sang máy tính.</string>
+    <string name="computer_sync_failed">Chưa đồng bộ được</string>
+    <string name="computer_sync_half">Điện thoại này đã cập nhật, nhưng máy tính chưa lưu được thay đổi. Hãy đồng bộ lại để hoàn tất.</string>
+    <string name="error_computer_unreachable">Không kết nối được với máy tính. Hãy kiểm tra hai thiết bị có cùng Wi-Fi không, mã có còn hiện không, và tường lửa của máy tính có cho phép Trình quản lý kho bảo mật không.</string>
+    <string name="error_computer_lost">Đã mất kết nối với máy tính. Hãy hiện mã mới trên máy tính rồi quét lại.</string>
+    <string name="error_computer_refused">Máy tính đã từ chối đồng bộ.</string>
     <string name="sync_new_password">Chọn mật khẩu cho tệp đồng bộ mới. Mỗi thiết bị khác cần nhập nó một lần.</string>
     <string name="sync_password">Nhập mật khẩu của tệp đồng bộ. Đây không phải Mật khẩu chính, trừ khi bạn chọn giống nhau.</string>
     <string name="review_sync">Xem lại thay đổi</string>
@@ -240,8 +256,6 @@
     <string name="shelf_empty">Không có gì ở đây</string>
     <string name="sync_with_computer">Đồng bộ với máy tính</string>
     <string name="has_one_time_password">Có mã dùng một lần</string>
-    <string name="sync_not_set_up">Kết nối các thiết bị của bạn</string>
-    <string name="sync_is_set_up">Đã kết nối tệp đồng bộ</string>
     <string name="sync_file">Tệp đồng bộ</string>
     <string name="open_sync_file_text">Chọn tệp do thiết bị khác tạo</string>
     <string name="create_sync_file_text">Bắt đầu từ điện thoại này</string>

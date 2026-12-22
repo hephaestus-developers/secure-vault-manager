@@ -6,6 +6,7 @@ pub mod fields;
 pub mod history;
 pub mod lock;
 pub mod onboarding;
+pub mod phone_sync;
 pub mod settings;
 pub mod sync;
 pub mod vault_door;

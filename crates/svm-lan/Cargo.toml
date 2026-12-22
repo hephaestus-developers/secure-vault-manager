@@ -1,0 +1,15 @@
+[package]
+name = "svm-lan"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[dependencies]
+svm-crypto = { path = "../svm-crypto" }
+# The Noise protocol: an encrypted channel both sides prove their key for.
+snow = { version = "0.10.3", default-features = false, features = ["std", "use-curve25519", "use-chacha20poly1305", "use-blake2", "use-getrandom"] }
+
+# Only the computer lists its addresses; the phone reads them from the QR code.
+[target.'cfg(not(target_os = "android"))'.dependencies]
+if-addrs = "0.16.0"

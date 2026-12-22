@@ -73,6 +73,7 @@ import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import io.github.hephaestus.svm.QrKind
 import io.github.hephaestus.svm.QrResult
 import io.github.hephaestus.svm.R
 import io.github.hephaestus.svm.readQr
@@ -81,16 +82,15 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import uniffi.svm_mobile.TotpSetup
 
 private enum class Sight { Asking, Live, Refused, Missing }
 
 private fun mayUseCamera(context: Context) =
     ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
 
-/** Reads the 2FA code of a website with the camera, or from a picture. Pictures are not kept. */
+/** Reads a QR code with the camera, or from a picture. Pictures are not kept. */
 @Composable
-fun ScanDialog(model: AppModel, onFound: (TotpSetup) -> Unit, onDismiss: () -> Unit) =
+fun <T : Any> ScanDialog(model: AppModel, kind: QrKind<T>, onFound: (T) -> Unit, onDismiss: () -> Unit) =
     Dialog(onDismiss, DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         val view = LocalView.current
         LaunchedEffect(view) {
@@ -101,11 +101,11 @@ fun ScanDialog(model: AppModel, onFound: (TotpSetup) -> Unit, onDismiss: () -> U
                 isAppearanceLightNavigationBars = false
             }
         }
-        Scanner(model, onFound, onDismiss)
+        Scanner(model, kind, onFound, onDismiss)
     }
 
 @Composable
-private fun Scanner(model: AppModel, onFound: (TotpSetup) -> Unit, onDismiss: () -> Unit) {
+private fun <T : Any> Scanner(model: AppModel, kind: QrKind<T>, onFound: (T) -> Unit, onDismiss: () -> Unit) {
     val context = LocalContext.current
     var sight by remember {
         mutableStateOf(
@@ -118,15 +118,15 @@ private fun Scanner(model: AppModel, onFound: (TotpSetup) -> Unit, onDismiss: ()
     }
     var problem by remember { mutableStateOf<Int?>(null) }
     var done by remember { mutableStateOf(false) }
-    val take = { result: QrResult, isPicture: Boolean ->
+    val take = { result: QrResult<T>, isPicture: Boolean ->
         when (result) {
             // The camera may see the code again before this closes.
             is QrResult.Found -> if (!done) {
                 done = true
-                onFound(result.setup)
+                onFound(result.value)
             }
-            QrResult.Foreign -> problem = R.string.scan_foreign
-            QrResult.Nothing -> if (isPicture) problem = R.string.scan_nothing
+            QrResult.Foreign -> problem = kind.foreign
+            QrResult.None -> if (isPicture) problem = R.string.scan_nothing
         }
     }
 
@@ -144,12 +144,12 @@ private fun Scanner(model: AppModel, onFound: (TotpSetup) -> Unit, onDismiss: ()
     val picture = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) {
             problem = null
-            scope.launch { take(withContext(Dispatchers.Default) { readQr(context, uri) }, true) }
+            scope.launch { take(withContext(Dispatchers.Default) { readQr(kind, context, uri) }, true) }
         }
     }
 
     Box(Modifier.fillMaxSize().background(Color.Black)) {
-        if (sight == Sight.Live) Camera({ take(it, false) }, onFailed = { sight = Sight.Missing })
+        if (sight == Sight.Live) Camera(kind, { take(it, false) }, onFailed = { sight = Sight.Missing })
         // Keeps the title readable over a white page.
         Box(Modifier.fillMaxWidth().height(140.dp).background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.7f), Color.Transparent))))
         val frame = @Composable { modifier: Modifier ->
@@ -165,7 +165,7 @@ private fun Scanner(model: AppModel, onFound: (TotpSetup) -> Unit, onDismiss: ()
                 val text = problem ?: when (sight) {
                     Sight.Refused -> R.string.scan_refused
                     Sight.Missing -> R.string.scan_no_camera
-                    else -> R.string.scan_text
+                    else -> kind.text
                 }
                 Text(
                     stringResource(text),
@@ -236,7 +236,7 @@ private fun Frame(modifier: Modifier) = Canvas(modifier) {
 }
 
 @Composable
-private fun Camera(onResult: (QrResult) -> Unit, onFailed: () -> Unit) {
+private fun <T : Any> Camera(kind: QrKind<T>, onResult: (QrResult<T>) -> Unit, onFailed: () -> Unit) {
     val context = LocalContext.current
     val owner = LocalLifecycleOwner.current
     val result by rememberUpdatedState(onResult)
@@ -254,8 +254,8 @@ private fun Camera(onResult: (QrResult) -> Unit, onFailed: () -> Unit) {
             .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
             .build()
         analysis.setAnalyzer(worker) { image ->
-            val found = image.use { readQr(greyOf(it), it.width, it.height) }
-            if (found != QrResult.Nothing) launch { result(found) }
+            val found = image.use { readQr(kind, greyOf(it), it.width, it.height) }
+            if (found != QrResult.None) launch { result(found) }
         }
         var provider: ProcessCameraProvider? = null
         try {

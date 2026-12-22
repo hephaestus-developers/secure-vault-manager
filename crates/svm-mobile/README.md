@@ -4,7 +4,8 @@ The vault core for a phone app, called from Kotlin through [UniFFI](https://mozi
 The app is in [`android/`](../../android/README.md), and its Gradle build does the steps below by itself.
 
 It covers unlocking (password, recovery key, fingerprint), items, 2FA codes, website matching for
-autofill, the password generator, and syncing with an `.svm` file (`docs/16`). Android supplies the
+autofill, the password generator, and syncing with an `.svm` file (`docs/16`)
+or with a computer on the same network (`docs/17`). Android supplies the
 `KeyStore` interface, which keeps the key for fingerprint unlock.
 
 ## Build for Android

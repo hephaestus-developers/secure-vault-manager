@@ -12,21 +12,35 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogProperties
+import io.github.hephaestus.svm.ComputerSync
+import io.github.hephaestus.svm.QrKind
 import io.github.hephaestus.svm.R
 import uniffi.svm_mobile.SyncChange
 import uniffi.svm_mobile.SyncChangeKind
@@ -48,6 +62,18 @@ fun SyncScreen(model: AppModel) {
         open.launch(arrayOf("*/*"))
     }
     val location = model.syncLocation
+    var scanning by rememberSaveable { mutableStateOf(false) }
+    if (scanning) {
+        ScanDialog(
+            model,
+            QrKind.Computer,
+            onFound = { ticket ->
+                scanning = false
+                model.syncWithComputer(ticket)
+            },
+            onDismiss = { scanning = false },
+        )
+    }
     MainScreen(model, topBar = { TopBar(stringResource(R.string.sync)) }) { space ->
         Column(
             Modifier.padding(space).verticalScroll(rememberScrollState()).padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
@@ -59,82 +85,93 @@ fun SyncScreen(model: AppModel) {
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    Devices(connected = location != null)
+                    Devices()
                     Text(
-                        stringResource(if (location == null) R.string.sync_not_set_up else R.string.sync_is_set_up),
+                        stringResource(R.string.sync_with_computer),
                         Modifier.padding(top = 14.dp),
                         style = MaterialTheme.typography.titleLarge,
                         textAlign = TextAlign.Center,
                     )
                     Text(
-                        if (location == null) stringResource(R.string.sync_text)
-                        else stringResource(R.string.last_synced, ago(location.syncedAt)),
+                        stringResource(R.string.computer_sync_text),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         style = MaterialTheme.typography.bodyMedium,
                         textAlign = TextAlign.Center,
                     )
-                    if (location != null) {
-                        BigButton(stringResource(R.string.sync_now), true, model.busy, Modifier.padding(top = 12.dp), model::syncAgain)
-                    } else if (model.busy) {
-                        // The first time there is no button yet that could show it.
-                        CircularProgressIndicator(Modifier.padding(top = 12.dp).size(28.dp), strokeWidth = 3.dp)
-                    }
+                    BigButton(stringResource(R.string.scan_computer), !model.busy, false, Modifier.padding(top = 12.dp)) { scanning = true }
                 }
             }
-            Section(stringResource(R.string.sync_file)) {
-                LinkRow(
-                    R.drawable.ic_file,
-                    stringResource(if (location == null) R.string.open_sync_file else R.string.open_other_file),
-                    stringResource(R.string.open_sync_file_text),
-                    !model.busy,
-                    onClick = pick,
-                )
-                LinkRow(R.drawable.ic_file_plus, stringResource(R.string.create_sync_file), stringResource(R.string.create_sync_file_text), !model.busy) {
-                    model.session.expectResult()
-                    create.launch("svm_sync.svm")
-                }
-                if (location != null) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Section(stringResource(R.string.sync_file)) {
+                    if (location != null) {
+                        LinkRow(
+                            R.drawable.ic_refresh,
+                            stringResource(R.string.sync_now),
+                            stringResource(R.string.last_synced, ago(location.syncedAt)),
+                            !model.busy,
+                            onClick = model::syncAgain,
+                        )
+                    }
                     LinkRow(
-                        R.drawable.ic_unlink,
-                        stringResource(R.string.forget_file),
-                        stringResource(R.string.forget_file_text),
+                        R.drawable.ic_file,
+                        stringResource(if (location == null) R.string.open_sync_file else R.string.open_other_file),
+                        stringResource(R.string.open_sync_file_text),
                         !model.busy,
-                        MaterialTheme.colorScheme.onSurfaceVariant,
-                        model::forgetSync,
+                        onClick = pick,
                     )
+                    LinkRow(R.drawable.ic_file_plus, stringResource(R.string.create_sync_file), stringResource(R.string.create_sync_file_text), !model.busy) {
+                        model.session.expectResult()
+                        create.launch("svm_sync.svm")
+                    }
+                    if (location != null) {
+                        LinkRow(
+                            R.drawable.ic_unlink,
+                            stringResource(R.string.forget_file),
+                            stringResource(R.string.forget_file_text),
+                            !model.busy,
+                            MaterialTheme.colorScheme.onSurfaceVariant,
+                            model::forgetSync,
+                        )
+                    }
                 }
+                if (model.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+                Text(
+                    stringResource(R.string.sync_text),
+                    Modifier.padding(horizontal = 4.dp),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodySmall,
+                )
             }
             Notice(stringResource(R.string.sync_limits))
         }
     }
 }
 
-/** This phone and the computer, with the file they share in between. */
+/** This phone and the computer, with nobody in between. */
 @Composable
-private fun Devices(connected: Boolean) = Row(verticalAlignment = Alignment.CenterVertically) {
-    val quiet = MaterialTheme.colorScheme.onSurfaceVariant
-    val color = if (connected) MaterialTheme.colorScheme.primary else quiet
+private fun Devices() = Row(verticalAlignment = Alignment.CenterVertically) {
+    val color = MaterialTheme.colorScheme.primary
     Badge(R.drawable.ic_phone, color, 56.dp)
-    Link(color, connected)
-    Badge(if (connected) R.drawable.ic_check else R.drawable.ic_lock, MaterialTheme.colorScheme.primary, 72.dp)
-    Link(color, connected)
+    Link(color)
+    Badge(R.drawable.ic_lock, color, 40.dp)
+    Link(color)
     Badge(R.drawable.ic_computer, color, 56.dp)
 }
 
 @Composable
-private fun Link(color: Color, solid: Boolean) = Canvas(Modifier.size(40.dp, 2.dp)) {
-    val dashes = if (solid) null else PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 5.dp.toPx()))
-    drawLine(color.copy(alpha = 0.5f), Offset(0f, center.y), Offset(size.width, center.y), 2.dp.toPx(), StrokeCap.Round, dashes)
+private fun Link(color: Color) = Canvas(Modifier.size(40.dp, 2.dp)) {
+    drawLine(color.copy(alpha = 0.5f), Offset(0f, center.y), Offset(size.width, center.y), 2.dp.toPx(), StrokeCap.Round)
 }
 
 /** The password and review steps, over whichever screen is open. */
 @Composable
 fun SyncDialogs(model: AppModel) {
+    model.computerSync?.let { ComputerDialog(model, it) }
     val pending = model.pendingSync ?: return
     val dismiss = { model.pendingSync = null }
     val preview = pending.preview
     if (preview != null) {
-        Review(preview, { model.applySync(pending, it) }, dismiss)
+        Review(preview, R.string.sync_outgoing, { model.applySync(pending, it) }, dismiss)
         return
     }
     val text = stringResource(if (pending.isNew) R.string.sync_new_password else R.string.sync_password)
@@ -149,8 +186,65 @@ fun SyncDialogs(model: AppModel) {
     )
 }
 
+/** What a sync with the computer is waiting for. */
 @Composable
-private fun Review(preview: SyncPreview, onApply: (Map<String, SyncChoice>) -> Unit, onDismiss: () -> Unit) {
+private fun ComputerDialog(model: AppModel, step: ComputerSync) {
+    if (step is ComputerSync.Reviewing) {
+        Review(step.preview, R.string.computer_sync_outgoing, model::applyComputerSync, model::cancelComputerSync)
+        return
+    }
+    val failed = step is ComputerSync.Failed
+    // Both sides are saving: there is nothing left to cancel.
+    val canCancel = step != ComputerSync.Finishing
+    AlertDialog(
+        onDismissRequest = { if (canCancel) model.cancelComputerSync() },
+        // Only the button ends it, not a tap beside the dialog.
+        properties = DialogProperties(dismissOnClickOutside = false),
+        title = { Text(stringResource(if (failed) R.string.computer_sync_failed else R.string.sync_with_computer)) },
+        text = {
+            Column(
+                Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).semantics { liveRegion = LiveRegionMode.Polite },
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                when (step) {
+                    is ComputerSync.Failed -> Text(step.reason, Modifier.fillMaxWidth())
+                    is ComputerSync.Asking -> {
+                        Text(stringResource(R.string.computer_sync_compare), Modifier.fillMaxWidth())
+                        Text(
+                            step.code.chunked(3).joinToString(" "),
+                            // Read digit by digit, not as a number.
+                            Modifier.semantics { contentDescription = step.code.toList().joinToString(" ") },
+                            color = MaterialTheme.colorScheme.onSurface,
+                            style = MaterialTheme.typography.displaySmall,
+                            fontFamily = FontFamily.Monospace,
+                        )
+                        LinearProgressIndicator(Modifier.fillMaxWidth())
+                    }
+                    else -> {
+                        CircularProgressIndicator(Modifier.padding(top = 8.dp))
+                        Text(
+                            stringResource(
+                                when (step) {
+                                    ComputerSync.Connecting -> R.string.computer_sync_connecting
+                                    ComputerSync.Reading -> R.string.computer_sync_reading
+                                    else -> R.string.computer_sync_saving
+                                },
+                            ),
+                            textAlign = TextAlign.Center,
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            if (canCancel) TextButton(model::cancelComputerSync) { Text(stringResource(if (failed) R.string.close else R.string.cancel)) }
+        },
+    )
+}
+
+@Composable
+private fun Review(preview: SyncPreview, @StringRes outgoing: Int, onApply: (Map<String, SyncChoice>) -> Unit, onDismiss: () -> Unit) {
     val choices = remember(preview) { mutableStateMapOf<String, SyncChoice>() }
     Sheet(
         stringResource(R.string.review_sync),
@@ -183,7 +277,7 @@ private fun Review(preview: SyncPreview, onApply: (Map<String, SyncChoice>) -> U
         }
         Notice(
             if (preview.isSealed) stringResource(R.string.sync_sealed)
-            else stringResource(R.string.sync_outgoing, preview.outgoing.toInt()),
+            else stringResource(outgoing, preview.outgoing.toInt()),
         )
     }
 }

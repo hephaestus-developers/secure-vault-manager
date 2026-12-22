@@ -114,9 +114,26 @@ impl VaultService {
                 "The sync file needs a password".to_string(),
             ));
         }
-        let counts = self.merge_records(source.records.clone(), choices)?;
+        let counts = self.merge_source(source, choices)?;
         if source.sealed {
             return Ok((counts, None));
+        }
+        Ok((counts, Some(self.export_for_sync(password)?)))
+    }
+
+    /// Merges `source` into the vault and writes nothing back.
+    pub fn merge_source(
+        &mut self,
+        source: &SyncSource,
+        choices: &HashMap<String, Resolution>,
+    ) -> Result<MergeCounts, DomainError> {
+        self.merge_records(source.records.clone(), choices)
+    }
+
+    /// The contents of a sync file with everything another device needs.
+    pub fn export_for_sync(&self, password: &str) -> Result<Vec<u8>, DomainError> {
+        if !self.is_unlocked() {
+            return Err(DomainError::Locked);
         }
         let backup = Backup {
             items: &self.items,
@@ -124,7 +141,7 @@ impl VaultService {
             trash: &self.trash,
             tombstones: &self.tombstones,
         };
-        Ok((counts, Some(backup.encrypt(password)?)))
+        backup.encrypt(password)
     }
 
     /// Syncs with the file at `path`, whose contents were read into `source`, and

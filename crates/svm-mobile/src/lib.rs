@@ -8,8 +8,10 @@
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
 
 use svm_domain::{DomainError, VaultItem};
+use svm_lan::{LanError, Message, Peer, Stopper, Ticket};
 use svm_storage::VaultStorage;
 use svm_system::SecretStore;
 use svm_vault::{ChangeKind, Resolution, SyncFile, SyncSource, VaultService};
@@ -52,6 +54,16 @@ impl From<DomainError> for VaultError {
             DomainError::NotFound(_) => Self::NotFound { detail },
             DomainError::Conflict(_) => Self::Conflict { detail },
             DomainError::InvalidArg(_) | DomainError::Parse(_) => Self::Invalid { detail },
+            _ => Self::Failed { detail },
+        }
+    }
+}
+
+impl From<LanError> for VaultError {
+    fn from(error: LanError) -> Self {
+        let detail = error.message().to_string();
+        match error {
+            LanError::NotATicket | LanError::OtherVersion => Self::Invalid { detail },
             _ => Self::Failed { detail },
         }
     }
@@ -234,6 +246,63 @@ struct Inner {
     sync: PendingSync,
     /// Of the last finished sync, until the app says where it wrote the file.
     unsaved_password: String,
+}
+
+impl Inner {
+    fn preview(&mut self, source: SyncSource, password: String) -> Result<SyncPreview> {
+        let merged = self.vault.preview_sync(&source)?;
+        let changes = merged.changes.iter().map(|change| SyncChange {
+            kind: match change.kind {
+                ChangeKind::Added => SyncChangeKind::Added,
+                ChangeKind::Updated => SyncChangeKind::Updated,
+                ChangeKind::Deleted => SyncChangeKind::Deleted,
+                ChangeKind::Conflict => SyncChangeKind::Conflict,
+            },
+            item_id: change.item_id.clone(),
+            title: change.title.clone(),
+            mine_at: change.mine_at,
+            theirs_at: change.theirs_at,
+            fields: change.fields.clone(),
+        });
+        let preview = SyncPreview {
+            is_new: source.is_new(),
+            is_sealed: source.is_sealed(),
+            changes: changes.collect(),
+            outgoing: merged.outgoing as u32,
+        };
+        self.sync.0 = Some((source, password));
+        Ok(preview)
+    }
+
+    /// Also returns the password of the file.
+    fn apply(&mut self, choices: HashMap<String, SyncChoice>) -> Result<(SyncResult, String)> {
+        let Some((source, password)) = self.sync.0.take() else {
+            return Err(VaultError::Conflict {
+                detail: "Preview the sync first".to_string(),
+            });
+        };
+        let choices = choices
+            .into_iter()
+            .map(|(id, choice)| {
+                let choice = match choice {
+                    SyncChoice::Both => Resolution::Both,
+                    SyncChoice::Mine => Resolution::Mine,
+                    SyncChoice::Theirs => Resolution::Theirs,
+                };
+                (id, choice)
+            })
+            .collect();
+        let (counts, file) = self.vault.sync_with(&source, &password, &choices)?;
+        let result = SyncResult {
+            added: counts.added as u32,
+            updated: counts.updated as u32,
+            deleted: counts.deleted as u32,
+            conflicts: counts.conflicts as u32,
+            outgoing: counts.outgoing as u32,
+            file,
+        };
+        Ok((result, password))
+    }
 }
 
 /// One vault file in the app's own directory.
@@ -492,60 +561,43 @@ impl Vault {
         };
         let identity = inner.vault.pq_identity()?;
         let source = SyncSource::open(file.as_deref(), &password, Some(&identity))?;
-        let merged = inner.vault.preview_sync(&source)?;
-        let changes = merged.changes.iter().map(|change| SyncChange {
-            kind: match change.kind {
-                ChangeKind::Added => SyncChangeKind::Added,
-                ChangeKind::Updated => SyncChangeKind::Updated,
-                ChangeKind::Deleted => SyncChangeKind::Deleted,
-                ChangeKind::Conflict => SyncChangeKind::Conflict,
-            },
-            item_id: change.item_id.clone(),
-            title: change.title.clone(),
-            mine_at: change.mine_at,
-            theirs_at: change.theirs_at,
-            fields: change.fields.clone(),
-        });
-        let preview = SyncPreview {
-            is_new: source.is_new(),
-            is_sealed: source.is_sealed(),
-            changes: changes.collect(),
-            outgoing: merged.outgoing as u32,
-        };
-        inner.sync.0 = Some((source, password));
-        Ok(preview)
+        inner.preview(source, password)
     }
 
     /// Carries out the last `sync_preview`. Before writing the returned file, check that
     /// the old one did not change in the meantime; if it did, preview again.
     pub fn sync_apply(&self, choices: HashMap<String, SyncChoice>) -> Result<SyncResult> {
         let mut inner = self.unlocked()?;
-        let Some((source, password)) = inner.sync.0.take() else {
-            return Err(VaultError::Conflict {
-                detail: "Preview the sync first".to_string(),
-            });
-        };
-        let choices = choices
-            .into_iter()
-            .map(|(id, choice)| {
-                let choice = match choice {
-                    SyncChoice::Both => Resolution::Both,
-                    SyncChoice::Mine => Resolution::Mine,
-                    SyncChoice::Theirs => Resolution::Theirs,
-                };
-                (id, choice)
-            })
-            .collect();
-        let (counts, file) = inner.vault.sync_with(&source, &password, &choices)?;
+        let (result, password) = inner.apply(choices)?;
         inner.unsaved_password = password;
-        Ok(SyncResult {
-            added: counts.added as u32,
-            updated: counts.updated as u32,
-            deleted: counts.deleted as u32,
-            conflicts: counts.conflicts as u32,
-            outgoing: counts.outgoing as u32,
-            file,
-        })
+        Ok(result)
+    }
+
+    /// Says what syncing with the computer would change, once it let us in.
+    pub fn computer_preview(&self, link: Arc<ComputerLink>) -> Result<SyncPreview> {
+        let mut inner = self.unlocked()?;
+        inner.sync.clear();
+        let file = link.file.lock().unwrap_or_else(|e| e.into_inner()).take();
+        let source = SyncSource::open(Some(&file.ok_or(LanError::Closed)?), &link.password, None)?;
+        inner.preview(source, link.password.clone())
+    }
+
+    /// Carries out the last `computer_preview` on this phone. Then `link.send_back()` does
+    /// the same on the computer.
+    pub fn computer_apply(
+        &self,
+        link: Arc<ComputerLink>,
+        choices: HashMap<String, SyncChoice>,
+    ) -> Result<SyncResult> {
+        let mut inner = self.unlocked()?;
+        // Rather nothing than half of it, when that is known already.
+        if !link.peer().as_ref().is_some_and(Peer::is_open) {
+            return Err(LanError::Closed.into());
+        }
+        let (mut result, mut password) = inner.apply(choices)?;
+        svm_crypto::zeroize_string(&mut password);
+        *link.file.lock().unwrap_or_else(|e| e.into_inner()) = result.file.take();
+        Ok(result)
     }
 
     /// Remembers `location` and its password after the file was written there.
@@ -569,6 +621,106 @@ impl Vault {
     }
 }
 
+/// How long the user may take to allow the sync on the computer, and to look for it.
+const APPROVAL_TIME: Duration = Duration::from_secs(150);
+/// For the computer to merge and save.
+const SAVE_TIME: Duration = Duration::from_secs(60);
+
+/// The connection to a computer on the same network, for one sync: `connect`, compare the
+/// `code`, `wait_for_approval`, `Vault.computer_preview`, `Vault.computer_apply`,
+/// `send_back`. All but `code` and `hang_up` wait for the network.
+#[derive(uniffi::Object)]
+pub struct ComputerLink {
+    peer: Mutex<Option<Peer>>,
+    stop: Stopper,
+    code: String,
+    password: String,
+    /// The computer's vault, then the merged one; encrypted.
+    file: Mutex<Option<Vec<u8>>>,
+}
+
+impl Drop for ComputerLink {
+    fn drop(&mut self) {
+        svm_crypto::zeroize_string(&mut self.password);
+    }
+}
+
+impl ComputerLink {
+    fn peer(&self) -> MutexGuard<'_, Option<Peer>> {
+        self.peer.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+#[uniffi::export]
+impl ComputerLink {
+    /// `ticket` is the text of the QR code, `device_name` what the computer calls this phone.
+    #[uniffi::constructor]
+    pub fn connect(ticket: String, device_name: String) -> Result<Arc<Self>> {
+        let peer = svm_lan::connect(&Ticket::parse(&ticket)?, &device_name, &Stopper::default())?;
+        Ok(Arc::new(Self {
+            stop: peer.stopper(),
+            code: peer.code().to_string(),
+            password: peer.file_password().to_string(),
+            peer: Mutex::new(Some(peer)),
+            file: Mutex::default(),
+        }))
+    }
+
+    /// Six digits that the computer shows too, unless somebody is in between.
+    pub fn code(&self) -> String {
+        self.code.clone()
+    }
+
+    /// Returns once the user allowed the sync on the computer and its vault arrived.
+    pub fn wait_for_approval(&self) -> Result<()> {
+        let mut peer = self.peer();
+        let received = match peer.as_mut() {
+            Some(peer) => peer.receive(APPROVAL_TIME),
+            None => Err(LanError::Closed),
+        };
+        if !matches!(received, Ok(Message::File(_))) {
+            // The computer is not to wait for us any more.
+            *peer = None;
+        }
+        match received? {
+            Message::File(file) => {
+                *self.file.lock().unwrap_or_else(|e| e.into_inner()) = Some(file);
+                Ok(())
+            }
+            Message::Refused => Err(VaultError::Failed {
+                detail: "The computer refused the sync.".into(),
+            }),
+            _ => Err(LanError::Closed.into()),
+        }
+    }
+
+    /// Sends the merged vault and returns once the computer saved it.
+    pub fn send_back(&self) -> Result<()> {
+        let file = self.file.lock().unwrap_or_else(|e| e.into_inner()).take();
+        let file = file.ok_or(LanError::Closed)?;
+        // Dropped at the end: the sync is over either way.
+        let mut peer = self.peer().take().ok_or(LanError::Closed)?;
+        peer.send(&Message::File(file))?;
+        match peer.receive(SAVE_TIME)? {
+            Message::Done => Ok(()),
+            _ => Err(VaultError::Failed {
+                detail: "The computer could not save the changes.".into(),
+            }),
+        }
+    }
+
+    /// Ends the connection, also while something waits for it.
+    pub fn hang_up(&self) {
+        // A thread that waits holds the lock, and lets go of the peer when it is stopped.
+        if let Ok(mut peer) = self.peer.try_lock() {
+            if let Some(mut peer) = peer.take() {
+                let _ = peer.send(&Message::Refused);
+            }
+        }
+        self.stop.stop();
+    }
+}
+
 /// What the QR code of a website says about its one-time passwords.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct TotpSetup {
@@ -578,20 +730,37 @@ pub struct TotpSetup {
     pub account: String,
 }
 
-/// Reads the QR code in a grey picture, one byte for each pixel. `None` when there is no
-/// readable code, `Invalid` when it is not one for one-time passwords.
+/// Reads the QR code the computer shows for syncing, like `read_totp_qr`. The text is for
+/// `ComputerLink.connect`.
 #[uniffi::export]
-pub fn read_totp_qr(mut pixels: Vec<u8>, width: u32, height: u32) -> Result<Option<TotpSetup>> {
+pub fn read_sync_qr(pixels: Vec<u8>, width: u32, height: u32) -> Result<Option<String>> {
+    let Some(text) = read_qr(pixels, width, height)? else {
+        return Ok(None);
+    };
+    Ticket::parse(&text)?;
+    Ok(Some(text))
+}
+
+fn read_qr(mut pixels: Vec<u8>, width: u32, height: u32) -> Result<Option<String>> {
     let mut text = svm_totp::decode_qr_luma(&pixels, width, height);
     if matches!(text, Err(DomainError::NotFound(_))) {
         // A page in dark mode may show it light on dark.
         pixels.iter_mut().for_each(|pixel| *pixel = !*pixel);
         text = svm_totp::decode_qr_luma(&pixels, width, height);
     }
-    let text = match text {
-        Ok(text) => text,
-        Err(DomainError::NotFound(_)) => return Ok(None),
-        Err(error) => return Err(error.into()),
+    match text {
+        Ok(text) => Ok(Some(text)),
+        Err(DomainError::NotFound(_)) => Ok(None),
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// Reads the QR code in a grey picture, one byte for each pixel. `None` when there is no
+/// readable code, `Invalid` when it is not one for one-time passwords.
+#[uniffi::export]
+pub fn read_totp_qr(pixels: Vec<u8>, width: u32, height: u32) -> Result<Option<TotpSetup>> {
+    let Some(text) = read_qr(pixels, width, height)? else {
+        return Ok(None);
     };
     let foreign = || VaultError::Invalid {
         detail: "Not a QR code for one-time passwords".into(),
@@ -853,6 +1022,102 @@ mod tests {
         }
         assert_eq!(read(vec![255; side * side]), Ok(None));
         assert!(read(vec![255; 3]).is_err());
+    }
+
+    #[test]
+    fn a_phone_syncs_with_a_computer_on_the_network() {
+        let root =
+            std::env::temp_dir().join(format!("svm_link_{}", svm_crypto::generate_uuid_v4()));
+        let open = |name: &str| {
+            let dir = root.join(name).to_string_lossy().into_owned();
+            let vault = Vault::new(dir, Arc::new(Memory::default())).unwrap();
+            vault.create("Personal".into(), name.into()).unwrap();
+            vault
+        };
+        let (phone, computer) = (open("phone"), open("computer"));
+        let save = |vault: &Vault, json: &str| vault.save_item_json(json.into()).unwrap();
+        save(&phone, r#"{"title":"From the phone"}"#);
+        save(&computer, r#"{"id":"mail","title":"Mail","password":"1"}"#);
+
+        // The computer's side of one sync, as the desktop app does it.
+        let serve = |allow: bool| {
+            let host = svm_lan::Host::open_for(vec![std::net::Ipv4Addr::LOCALHOST]).unwrap();
+            let ticket = host.ticket().to_text();
+            let computer = computer.clone();
+            let thread = std::thread::spawn(move || {
+                let mut peer = host.accept(Duration::from_secs(10)).unwrap();
+                let password = peer.file_password().to_string();
+                if !allow {
+                    peer.send(&Message::Refused).unwrap();
+                    return (peer.code().to_string(), Ok(Message::Refused));
+                }
+                let file = computer.inner().vault.export_for_sync(&password).unwrap();
+                peer.send(&Message::File(file)).unwrap();
+                let answer = peer.receive(Duration::from_secs(20));
+                if let Ok(Message::File(file)) = &answer {
+                    let source = SyncSource::open(Some(file), &password, None).unwrap();
+                    let mut inner = computer.inner();
+                    inner.vault.merge_source(&source, &HashMap::new()).unwrap();
+                    peer.send(&Message::Done).unwrap();
+                }
+                (peer.code().to_string(), answer)
+            });
+            (ticket, thread)
+        };
+        let connect = |ticket| ComputerLink::connect(ticket, "Pixel".into()).unwrap();
+
+        let (ticket, thread) = serve(true);
+        let link = connect(ticket);
+        assert!(phone.computer_preview(link.clone()).is_err());
+        link.wait_for_approval().unwrap();
+        let preview = phone.computer_preview(link.clone()).unwrap();
+        assert_eq!((preview.changes.len(), preview.outgoing), (1, 1));
+        let result = phone.computer_apply(link.clone(), HashMap::new()).unwrap();
+        assert_eq!((result.added, result.file), (1, None));
+        link.send_back().unwrap();
+        assert!(link.send_back().is_err());
+        assert_eq!(thread.join().unwrap().0, link.code());
+        assert_eq!(phone.items().unwrap().len(), 2);
+        assert_eq!(computer.items().unwrap().len(), 2);
+        // The session's password is not kept as that of a sync file.
+        assert!(phone.sync_saved("x".into()).is_err());
+        assert!(phone.sync_location().unwrap().is_none());
+
+        // Edited on both sides: the answer on the phone counts on the computer too.
+        save(&phone, r#"{"id":"mail","title":"Mail","password":"phone"}"#);
+        save(
+            &computer,
+            r#"{"id":"mail","title":"Mail","password":"computer"}"#,
+        );
+        let (ticket, thread) = serve(true);
+        let link = connect(ticket);
+        link.wait_for_approval().unwrap();
+        let preview = phone.computer_preview(link.clone()).unwrap();
+        assert_eq!(preview.changes[0].kind, SyncChangeKind::Conflict);
+        let choices = HashMap::from([("mail".to_string(), SyncChoice::Mine)]);
+        // An edit made on the computer in the meantime survives.
+        save(&computer, r#"{"title":"Late"}"#);
+        phone.computer_apply(link.clone(), choices).unwrap();
+        link.send_back().unwrap();
+        thread.join().unwrap().1.unwrap();
+        assert_eq!(computer.items().unwrap().len(), 3);
+        let password = computer.reveal("mail".into(), "password".into());
+        assert_eq!(password.unwrap(), "phone");
+
+        // The computer says no; the phone gives up while it looks at the changes.
+        let (ticket, thread) = serve(false);
+        let link = connect(ticket);
+        assert!(link.wait_for_approval().is_err());
+        thread.join().unwrap().1.unwrap();
+        let (ticket, thread) = serve(true);
+        let link = connect(ticket);
+        link.wait_for_approval().unwrap();
+        phone.computer_preview(link.clone()).unwrap();
+        link.hang_up();
+        assert_eq!(thread.join().unwrap().1, Ok(Message::Refused));
+        assert!(phone.computer_apply(link, HashMap::new()).is_err());
+        assert_eq!(phone.items().unwrap().len(), 2);
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]

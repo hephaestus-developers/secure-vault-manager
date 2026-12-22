@@ -9,6 +9,7 @@
 mod assets;
 mod core;
 mod i18n;
+mod lan;
 mod logo;
 mod platform;
 mod single_instance;

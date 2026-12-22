@@ -1,9 +1,11 @@
 # Secure Vault Manager for Android
 
 A native Kotlin app (Jetpack Compose) over the same Rust core as the desktop app
-(`crates/svm-mobile`). It works offline: it does not ask for the Internet permission. Devices
-exchange changes through an encrypted `.svm` file that the user moves or keeps in a synced folder;
-see [the merge rules](../docs/16.%20Sync%20and%20Merge%20Rules.md).
+(`crates/svm-mobile`). It works offline. The Internet permission is only for syncing with a computer
+on the same network, after its QR code was scanned; see
+[local network sync](../docs/17.%20Local%20Network%20Sync.md). Devices can also exchange changes
+through an encrypted `.svm` file that the user moves or keeps in a synced folder; see
+[the merge rules](../docs/16.%20Sync%20and%20Merge%20Rules.md).
 
 Needs Android 8.0 (API 26) or later.
 
@@ -79,11 +81,12 @@ key, and uninstalling the app deletes the vault on the phone.
 | :--- | :--- |
 | `Session.kt` | The one open vault, shared by the app and autofill; auto-lock |
 | `BiometricKeyStore.kt` | Fingerprint unlock with the Android Keystore |
+| `ComputerSync.kt` | Connecting to the computer whose QR code was scanned |
 | `SyncFiles.kt` | Reading and writing the sync file |
 | `ItemFields.kt` | Which fields each item type has |
 | `Language.kt` | The language of the app, chosen in its settings |
 | `ui/` | Screens; `Theme.kt` has the colours and fonts of the desktop app, `Widgets.kt` the parts all screens share |
-| `QrImages.kt`, `ui/ScanScreen.kt` | Scanning a 2FA QR code; the Rust core reads it, and the camera is only asked for there |
+| `QrImages.kt`, `ui/ScanScreen.kt` | Scanning a QR code, for 2FA or for syncing; the Rust core reads it, and the camera is only asked for there |
 | `autofill/` | Filling and saving logins in browsers and apps; `KeyboardRows.kt` has the suggestions above the keyboard |
 
 ## Not there yet

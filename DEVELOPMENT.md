@@ -76,6 +76,7 @@ flowchart TD
 | **`svm-ssh-agent`** | OpenSSH Agent Server: Lắng nghe qua Unix Domain Socket (`$XDG_RUNTIME_DIR/svm/ssh-agent.sock`), hỗ trợ sinh và ký khóa Ed25519 với hộp thoại phê duyệt. |
 | **`svm-ipc`** | Khung truyền thông liên tiến trình (IPC): Đóng gói thông điệp theo chuẩn 4-byte Little-Endian Length Prefix + UTF-8 JSON payload. |
 | **`svm-bridge`** | Bộ định tuyến cầu nối trình duyệt: Xử lý các action Native Messaging từ extension, ghép nối client và cài đặt External Extensions vào Chromium/Windows Registry. |
+| **`svm-lan`** | Đồng bộ với điện thoại qua mạng nội bộ: mã QR, kênh mã hóa Noise. Xem `docs/17`. |
 | **`svm-transfer`** | Chuyển đổi dữ liệu: Trình nhập dữ liệu từ Bitwarden JSON, 1Password `.1pux`, KeePass XML, trình duyệt CSV; trình xuất file `.svm` mã hóa. |
 | **`svm-system`** | Tích hợp hệ điều hành: Tương tác với Keyring hệ thống (Secret Service / Keychain / Credential Manager), phát hiện sleep/wake để auto-lock. |
 | **`svm-core`** | Lõi ứng dụng: `FfiContext` gom vault, SSH agent, browser bridge, cài đặt và sự kiện thành một API Rust (trả về JSON theo `docs/04. FFI Contract.md`). |

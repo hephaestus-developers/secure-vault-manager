@@ -141,7 +141,7 @@ fn dark_runs(code: &QrCode) -> Vec<(i32, i32, i32)> {
 }
 
 /// Dark on white in every theme: many cameras do not read inverted codes.
-fn render_code(code: &QrCode) -> impl IntoElement {
+pub(super) fn render_code(code: &QrCode) -> impl IntoElement {
     let modules = code.size() + 2 * QUIET_ZONE;
     let runs = dark_runs(code);
     gpui_kit::canvas(

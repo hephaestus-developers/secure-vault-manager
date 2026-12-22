@@ -1,4 +1,4 @@
-//! Syncing with a file that other devices use too: choosing it, looking over what
+//! Syncing with a phone (see `phone_sync.rs`), and with a file that other devices use too: choosing it, looking over what
 //! changes, and settling items edited on both sides.
 
 use std::collections::HashMap;
@@ -6,27 +6,37 @@ use std::path::{Path, PathBuf};
 
 use gpui_kit::component::{h_flex, v_flex, Disableable as _, WindowExt as _};
 use gpui_kit::prelude::*;
-use gpui_kit::{div, px, AnyElement, App, Context, SharedString, Window};
+use gpui_kit::{div, px, AnyElement, App, Context, Entity, SharedString, Window};
 
 use super::dialogs::FormSpec;
 use super::settings::documents_dir;
 use crate::{
     core::{Core, SyncChange, SyncChangeKind, SyncCounts, SyncPreview},
     i18n::{tr, tr_args},
+    state::AppState,
     theme::{metrics, Palette},
     widgets::{self, ChoiceOption, Tone},
 };
 
 /// The sync section of the settings page about data.
-pub fn render_section(core: &Core, cx: &App) -> AnyElement {
-    let card = widgets::section_card(tr("Sync Between Devices"), cx);
+pub fn render_section(state: &Entity<AppState>, cx: &App) -> AnyElement {
+    let core = &state.read(cx).core;
+    let phone = state.clone();
+    let card = widgets::section_card(tr("Sync Between Devices"), cx).child(widgets::setting_row(
+        tr("Sync with a Phone"),
+        tr("Your phone scans a QR code and syncs directly over the local network. Nothing goes through the Internet."),
+        widgets::primary_button("sync-phone", tr("Show QR Code..."))
+            .w(metrics::SETTING_CONTROL_W)
+            .on_click(move |_, window, cx| super::phone_sync::open(phone.clone(), window, cx)),
+        cx,
+    ));
     let (create, open) = (core.clone(), core.clone());
     let Some((path, synced_at)) = core.sync_file() else {
         return card
             .child(widgets::setting_row(
                 tr("Create a Sync File"),
                 tr("Write an encrypted file that your other devices can sync with. Keep it in a folder they share, or carry it over yourself. Attachments and history are not included."),
-                widgets::primary_button("sync-create", tr("Create Sync File..."))
+                widgets::input_action_button("sync-create", tr("Create Sync File..."))
                     .w(metrics::SETTING_CONTROL_W)
                     .on_click(move |_, window, cx| create_file(create.clone(), window, cx)),
                 cx,

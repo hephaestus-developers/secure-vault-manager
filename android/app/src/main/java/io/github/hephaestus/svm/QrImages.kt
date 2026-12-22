@@ -4,46 +4,58 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
+import androidx.annotation.StringRes
 import java.io.IOException
 import uniffi.svm_mobile.InternalException
-import uniffi.svm_mobile.TotpSetup
 import uniffi.svm_mobile.VaultException
+import uniffi.svm_mobile.readSyncQr
 import uniffi.svm_mobile.readTotpQr
 
 /** What a picture turned out to hold. */
-sealed interface QrResult {
-    data class Found(val setup: TotpSetup) : QrResult
+sealed interface QrResult<out T> {
+    data class Found<T>(val value: T) : QrResult<T>
 
     /** A QR code, but for something else. */
-    data object Foreign : QrResult
-    data object Nothing : QrResult
+    data object Foreign : QrResult<Nothing>
+    data object None : QrResult<Nothing>
 }
 
-/** Looks for a 2FA code in a grey picture. Takes a moment, so not for the main thread. */
-fun readQr(pixels: ByteArray, width: Int, height: Int): QrResult = try {
-    readTotpQr(pixels, width.toUInt(), height.toUInt())?.let(QrResult::Found) ?: QrResult.Nothing
+/** What a QR code is scanned for: how to read it, what to ask for, and what to say to another one. */
+class QrKind<T : Any>(@StringRes val text: Int, @StringRes val foreign: Int, val read: (ByteArray, UInt, UInt) -> T?) {
+    companion object {
+        /** The 2FA code of a website. */
+        val Totp = QrKind(R.string.scan_text, R.string.scan_foreign, ::readTotpQr)
+
+        /** What the desktop app shows for syncing. */
+        val Computer = QrKind(R.string.scan_computer_text, R.string.scan_computer_foreign, ::readSyncQr)
+    }
+}
+
+/** Looks for a code in a grey picture. Takes a moment, so not for the main thread. */
+fun <T : Any> readQr(kind: QrKind<T>, pixels: ByteArray, width: Int, height: Int): QrResult<T> = try {
+    kind.read(pixels, width.toUInt(), height.toUInt())?.let { QrResult.Found(it) } ?: QrResult.None
 } catch (_: VaultException) {
     QrResult.Foreign
 } catch (_: InternalException) {
     // The reader gave up on this picture; the next one may do.
-    QrResult.Nothing
+    QrResult.None
 }
 
-/** Looks for a 2FA code in a picture the user chose, such as a screenshot. */
-fun readQr(context: Context, uri: Uri): QrResult {
+/** Looks for a code in a picture the user chose, such as a screenshot. */
+fun <T : Any> readQr(kind: QrKind<T>, context: Context, uri: Uri): QrResult<T> {
     val size = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     decode(context, uri, size)
-    if (size.outWidth <= 0 || size.outHeight <= 0) return QrResult.Nothing
+    if (size.outWidth <= 0 || size.outHeight <= 0) return QrResult.None
     var sample = 1
     while (maxOf(size.outWidth, size.outHeight) / sample > MAX_SIDE) sample *= 2
     // Half the size evens out the grain of a photo.
     for (step in listOf(sample, sample * 2)) {
-        val bitmap = decode(context, uri, BitmapFactory.Options().apply { inSampleSize = step }) ?: return QrResult.Nothing
-        val result = readQr(greyOf(bitmap), bitmap.width, bitmap.height)
+        val bitmap = decode(context, uri, BitmapFactory.Options().apply { inSampleSize = step }) ?: return QrResult.None
+        val result = readQr(kind, greyOf(bitmap), bitmap.width, bitmap.height)
         bitmap.recycle()
-        if (result != QrResult.Nothing) return result
+        if (result != QrResult.None) return result
     }
-    return QrResult.Nothing
+    return QrResult.None
 }
 
 private const val MAX_SIDE = 4096

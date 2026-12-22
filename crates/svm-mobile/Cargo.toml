@@ -19,6 +19,7 @@ bindgen = ["uniffi/cli"]
 
 [dependencies]
 svm-crypto = { path = "../svm-crypto" }
+svm-lan = { path = "../svm-lan" }
 svm-domain = { path = "../svm-domain" }
 svm-storage = { path = "../svm-storage" }
 svm-system = { path = "../svm-system" }
