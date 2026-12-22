@@ -11,7 +11,10 @@ Versions use calendar numbering: `YEAR.MONTH.PATCH`.
 
 - An Android app (Android 8.0 or later) with your items, 2FA codes, fingerprint unlock, autofill,
   and syncing through the same encrypted `.svm` file as the desktop app. It works offline and does
-  not ask for network access. Build it from `android/`.
+  not ask for network access. Its lock screen is the vault door of the desktop app, which opens and
+  closes the same way. A lost recovery key can be replaced in its settings.
+  2FA QR codes are scanned with the camera or read from a picture, and autofill suggestions appear
+  above the keyboard on Android 11 or later. Build it from `android/`.
 
 ### Fixed
 

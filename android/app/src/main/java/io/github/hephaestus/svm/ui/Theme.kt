@@ -1,11 +1,21 @@
 package io.github.hephaestus.svm.ui
 
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Shapes
+import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.Font
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import io.github.hephaestus.svm.R
 
 // The colours of the desktop app, see `crates/svm-desktop/src/theme.rs`.
 private val Light = lightColorScheme(
@@ -39,6 +49,7 @@ private val Light = lightColorScheme(
     onErrorContainer = Color(0xFFB42335),
     inverseSurface = Color(0xFF17212B),
     inverseOnSurface = Color(0xFFE4EAF0),
+    inversePrimary = Color(0xFF5EC4CC),
 )
 
 private val Dark = darkColorScheme(
@@ -72,15 +83,68 @@ private val Dark = darkColorScheme(
     onErrorContainer = Color(0xFFFF8A8F),
     inverseSurface = Color(0xFFE4EAF0),
     inverseOnSurface = Color(0xFF17212B),
+    inversePrimary = Color(0xFF0D7480),
 )
 
 private val LightCategories = listOf(0xFF1F5FA8, 0xFF0B6B75, 0xFF6A4BB5, 0xFF9A3B8F, 0xFF8F5400, 0xFFB2453A).map(::Color)
 private val DarkCategories = listOf(0xFF7FB4EE, 0xFF5EC4CC, 0xFFB3A0F0, 0xFFE09AD6, 0xFFF0B35A, 0xFFF29A8C).map(::Color)
 
+const val CATEGORY_COLORS = 6
+
 @Composable
 fun categoryColor(index: Int): Color = (if (isSystemInDarkTheme()) DarkCategories else LightCategories)[index]
 
+/** The vault door, which has colours of its own on the desktop too. */
+class DoorColors(val leaf: Color, val panel: Color, val edge: Color, val lock: Color, val open: Color)
+
+private val LightDoor = DoorColors(Color(0xFFEEF1F4), Color(0xFFF5F7F9), Color(0xFFC9D1D9), Color.White, Color(0xFF1B7A3D))
+private val DarkDoor = DoorColors(Color(0xFF10151B), Color(0xFF131A21), Color(0xFF374553), Color(0xFF171E26), Color(0xFF6FCF8E))
+
 @Composable
-fun SvmTheme(content: @Composable () -> Unit) {
-    MaterialTheme(colorScheme = if (isSystemInDarkTheme()) Dark else Light, content = content)
-}
+fun doorColors(): DoorColors = if (isSystemInDarkTheme()) DarkDoor else LightDoor
+
+private val Inter = FontFamily(
+    Font(R.font.inter_regular, FontWeight.Normal),
+    Font(R.font.inter_medium, FontWeight.Medium),
+    Font(R.font.inter_semibold, FontWeight.SemiBold),
+    Font(R.font.inter_bold, FontWeight.Bold),
+)
+
+/** For passwords, codes and keys, where every character counts. */
+val Mono = FontFamily(
+    Font(R.font.jetbrains_mono_regular, FontWeight.Normal),
+    Font(R.font.jetbrains_mono_medium, FontWeight.Medium),
+)
+
+private fun style(size: Int, line: Int, weight: FontWeight = FontWeight.Normal, spacing: Double = 0.0) =
+    TextStyle(fontFamily = Inter, fontSize = size.sp, lineHeight = line.sp, fontWeight = weight, letterSpacing = spacing.sp)
+
+private val Type = Typography(
+    displayLarge = style(57, 64, FontWeight.Bold, -1.2),
+    displayMedium = style(45, 52, FontWeight.Bold, -1.0),
+    displaySmall = style(36, 44, FontWeight.Bold, -0.8),
+    headlineLarge = style(32, 40, FontWeight.Bold, -0.7),
+    headlineMedium = style(26, 34, FontWeight.Bold, -0.5),
+    headlineSmall = style(22, 30, FontWeight.SemiBold, -0.3),
+    titleLarge = style(20, 28, FontWeight.SemiBold, -0.2),
+    titleMedium = style(16, 24, FontWeight.SemiBold),
+    titleSmall = style(14, 20, FontWeight.SemiBold),
+    bodyLarge = style(16, 24),
+    bodyMedium = style(14, 21),
+    bodySmall = style(13, 18),
+    labelLarge = style(15, 20, FontWeight.SemiBold),
+    labelMedium = style(13, 18, FontWeight.Medium),
+    labelSmall = style(12, 16, FontWeight.Medium),
+)
+
+private val Rounded = Shapes(
+    extraSmall = RoundedCornerShape(8.dp),
+    small = RoundedCornerShape(12.dp),
+    medium = RoundedCornerShape(16.dp),
+    large = RoundedCornerShape(20.dp),
+    extraLarge = RoundedCornerShape(28.dp),
+)
+
+@Composable
+fun SvmTheme(content: @Composable () -> Unit) =
+    MaterialTheme(if (isSystemInDarkTheme()) Dark else Light, shapes = Rounded, typography = Type, content = content)

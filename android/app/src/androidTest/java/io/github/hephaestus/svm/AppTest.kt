@@ -44,6 +44,12 @@ class AppTest {
             type(R.string.repeat_password, "correct horse battery")
             compose.onNodeWithText(text(R.string.create_vault)).performScrollTo().performClick()
             await(text(R.string.recovery_key))
+            // The key is shown until it is saved, even when the vault locks itself in between.
+            (context.applicationContext as App).session.lock()
+            await(text(R.string.unlock_title))
+            type(R.string.master_password, "correct horse battery")
+            tap(R.string.unlock)
+            await(text(R.string.recovery_key_saved))
             compose.onNode(isToggleable()).performScrollTo().performClick()
             compose.onNodeWithText(text(R.string.continue_)).performScrollTo().performClick()
             await(text(R.string.empty_vault))
@@ -55,6 +61,9 @@ class AppTest {
             type(R.string.title, "GitHub")
             type(R.string.username, "octocat")
             type(R.string.password, "s3cret")
+            // What is not saved yet outlives the activity.
+            scenario.recreate()
+            await("octocat")
             tap(R.string.save)
             await("octocat")
 

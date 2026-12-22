@@ -20,6 +20,18 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+
+/** Why the fingerprint could not be asked for, in words Android chose for the user. */
+class BiometricProblem(message: String) : Exception(message)
+
+/** What Android reports when the user, or the app going away, ended the question. */
+private val CANCELLED = setOf(
+    BiometricPrompt.ERROR_USER_CANCELED,
+    BiometricPrompt.ERROR_NEGATIVE_BUTTON,
+    BiometricPrompt.ERROR_CANCELED,
+    BiometricPrompt.ERROR_TIMEOUT,
+)
 
 /**
  * Keeps the key for unlocking with a fingerprint, encrypted with a key of the Android
@@ -38,7 +50,8 @@ class BiometricKeyStore(private val context: Context) : uniffi.svm_mobile.KeySto
 
     /**
      * Asks for the fingerprint, to store the key ([encrypt]) or to read it. `false` when the
-     * user cancels. Throws when the Keystore no longer has a usable key.
+     * user cancels. Throws when the Keystore no longer has a usable key, and a [BiometricProblem]
+     * when the sensor refuses, such as after too many attempts.
      */
     suspend fun approve(activity: FragmentActivity, encrypt: Boolean): Boolean {
         val cipher = if (encrypt) encryptCipher() else decryptCipher()
@@ -100,7 +113,8 @@ class BiometricKeyStore(private val context: Context) : uniffi.svm_mobile.KeySto
                 }
 
                 override fun onAuthenticationError(code: Int, message: CharSequence) {
-                    if (waiting.isActive) waiting.resume(null)
+                    if (!waiting.isActive) return
+                    if (code in CANCELLED) waiting.resume(null) else waiting.resumeWithException(BiometricProblem(message.toString()))
                 }
             }
             val prompt = BiometricPrompt(activity, ContextCompat.getMainExecutor(activity), callback)

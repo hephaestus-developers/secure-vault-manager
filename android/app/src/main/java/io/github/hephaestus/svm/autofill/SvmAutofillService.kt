@@ -32,7 +32,7 @@ class SvmAutofillService : AutofillService() {
             callback.onSuccess(null)
             return
         }
-        val answers = Answers(this)
+        val answers = Answers(this, if (Build.VERSION.SDK_INT >= 30) KeyboardRows.of(this, request.inlineSuggestionsRequest) else null)
         val job = scope.launch {
             val response = try {
                 session.use {

@@ -26,6 +26,8 @@ enum class ItemType(
     /** Index into the category colours. */
     val color: Int,
     val fields: List<Field>,
+    /** The fields a form starts with when there are many; empty for all of them. */
+    private val basics: Set<String> = emptySet(),
 ) {
     Login(
         "login", R.string.type_login, R.drawable.ic_login, 0,
@@ -54,6 +56,7 @@ enum class ItemType(
             Field("cardDetails.cashWithdrawalLimit", R.string.cash_limit),
             Field("websiteUrl", R.string.website, FieldKind.Url),
         ),
+        setOf("username", "cardNumber", "cardExpiry", "cardCvv", "cardDetails.pin", "cardDetails.cardType", "cardDetails.issuingBank"),
     ),
     Identity(
         "identity", R.string.type_identity, R.drawable.ic_identity, 2,
@@ -82,6 +85,10 @@ enum class ItemType(
             Field("identityDetails.email", R.string.email, FieldKind.Email),
             Field("identityDetails.internetUsername", R.string.username),
             Field("websiteUrl", R.string.website, FieldKind.Url),
+        ),
+        setOf(
+            "username", "cardNumber", "identityDetails.birthDate", "identityDetails.street",
+            "identityDetails.city", "identityDetails.phoneDefault", "identityDetails.email",
         ),
     ),
     Note("secure_note", R.string.type_note, R.drawable.ic_note, 1, emptyList()),
@@ -177,6 +184,8 @@ enum class ItemType(
         ),
     ),
     Environment("environment", R.string.type_environment, R.drawable.ic_environment, 2, emptyList());
+
+    fun isBasic(field: Field) = basics.isEmpty() || field.path in basics
 
     companion object {
         fun of(id: String) = entries.firstOrNull { it.id == id } ?: Login

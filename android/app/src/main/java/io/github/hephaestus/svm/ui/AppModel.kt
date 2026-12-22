@@ -16,6 +16,10 @@ import io.github.hephaestus.svm.ItemType
 import io.github.hephaestus.svm.R
 import io.github.hephaestus.svm.SyncFileChanged
 import io.github.hephaestus.svm.SyncRun
+import io.github.hephaestus.svm.plain
+import java.io.IOException
+import java.security.GeneralSecurityException
+import java.text.Collator
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.receiveAsFlow
@@ -28,8 +32,6 @@ import uniffi.svm_mobile.TotpCode
 import uniffi.svm_mobile.Vault
 import uniffi.svm_mobile.VaultException
 import uniffi.svm_mobile.VaultInfo
-import java.io.IOException
-import java.security.GeneralSecurityException
 
 enum class Phase { Loading, Setup, Locked, Open }
 
@@ -48,6 +50,9 @@ enum class Shelf { All, Favorites, Archive, Trash }
 /** A sync that waits for the user: for a password when [preview] is `null`. */
 data class PendingSync(val run: SyncRun, val isNew: Boolean, val preview: SyncPreview? = null, val problem: String? = null)
 
+/** A line shown for a moment, with a way back when there is one. */
+class Message(val text: String, val undo: (() -> Unit)? = null)
+
 class AppModel(private val app: Application) : AndroidViewModel(app) {
     val session = (app as App).session
     val settings = session.settings
@@ -58,13 +63,28 @@ class AppModel(private val app: Application) : AndroidViewModel(app) {
     var busy by mutableStateOf(false)
         private set
 
-    /** Shown once after setting up. */
+    /** Why the last try to open the vault failed. */
+    var openProblem by mutableStateOf<String?>(null)
+
+    /** Whether the lock screen may ask for the fingerprint by itself: not after the user locked the vault. */
+    var askFingerprint by mutableStateOf(true)
+
+    /**
+     * Whether to ask for it now. The lock screen is still there while the door opens: asking
+     * then would want a second proof from somebody who is already in.
+     */
+    val asksFingerprint get() = phase == Phase.Locked && biometricEnabled && askFingerprint
+
+    /** Shown until the user says it is saved, also when the vault was locked in between: nothing can show it again. */
     var recoveryKey by mutableStateOf<String?>(null)
     var items by mutableStateOf<List<ItemSummary>>(emptyList())
         private set
     var vaults by mutableStateOf<List<VaultInfo>>(emptyList())
         private set
     val screens = mutableStateListOf<Screen>(Screen.Items)
+
+    /** What is being typed on the [Screen.Edit], which must outlive turning the phone. */
+    var draft: Pair<Screen.Edit, Draft>? = null
 
     var query by mutableStateOf("")
     var shelf by mutableStateOf(Shelf.All)
@@ -77,20 +97,35 @@ class AppModel(private val app: Application) : AndroidViewModel(app) {
         private set
     var pendingSync by mutableStateOf<PendingSync?>(null)
 
-    private val texts = Channel<String>(Channel.BUFFERED)
+    private val texts = Channel<Message>(Channel.BUFFERED)
     val messages = texts.receiveAsFlow()
 
     /** What the list shows, for the chosen shelf, type, vault and search. */
     val shown: List<ItemSummary>
-        get() = items.filter { item ->
-            val onShelf = when (shelf) {
-                Shelf.All -> !item.trashed && !item.archived
-                Shelf.Favorites -> !item.trashed && item.favorite
-                Shelf.Archive -> !item.trashed && item.archived
-                Shelf.Trash -> item.trashed
-            }
-            onShelf && (type == null || item.category == type?.id) && (vaultId == null || item.vaultId == vaultId) && matches(item, query)
+        get() = on(shelf).filter { (type == null || ItemType.of(it.category) == type) && matches(it, query) }
+
+    /** Whether something is hidden from the list, which going back shows again. */
+    val isNarrowed get() = query.isNotEmpty() || type != null || shelf != Shelf.All
+
+    /** New items are not trashed or archived, so they are not made there. */
+    val canAdd get() = shelf == Shelf.All || shelf == Shelf.Favorites
+
+    /** The types there is something of on the chosen shelf. */
+    val types: List<ItemType>
+        get() = on(shelf).map { ItemType.of(it.category) }.distinct().sorted()
+
+    fun count(shelf: Shelf) = on(shelf).size
+
+    /** What is on a shelf of the chosen vault. */
+    private fun on(shelf: Shelf) = items.filter { item ->
+        val onShelf = when (shelf) {
+            Shelf.All -> !item.trashed && !item.archived
+            Shelf.Favorites -> !item.trashed && item.favorite
+            Shelf.Archive -> !item.trashed && item.archived
+            Shelf.Trash -> item.trashed
         }
+        onShelf && (vaultId == null || item.vaultId == vaultId)
+    }
 
     init {
         start {
@@ -107,6 +142,7 @@ class AppModel(private val app: Application) : AndroidViewModel(app) {
 
     /** Autofill may have saved something while the app was in the background. */
     fun onShown() {
+        if (phase == Phase.Locked) askFingerprint = true
         if (phase == Phase.Open) start { refresh() }
     }
 
@@ -114,12 +150,25 @@ class AppModel(private val app: Application) : AndroidViewModel(app) {
         screens.add(screen)
     }
 
-    fun back() {
-        if (screens.size > 1) screens.removeAt(screens.lastIndex)
+    /** Switches to one of the main screens; going back from it leads to the items. */
+    fun goTo(screen: Screen) {
+        while (screens.size > 1) back()
+        if (screen != Screen.Items) screens.add(screen)
     }
 
-    fun say(text: String) {
-        texts.trySend(text)
+    fun back() {
+        if (screens.size > 1 && screens.removeAt(screens.lastIndex) is Screen.Edit) draft = null
+    }
+
+    /** Takes back one step of what [isNarrowed] is about. */
+    fun widen() = when {
+        query.isNotEmpty() -> query = ""
+        type != null -> type = null
+        else -> shelf = Shelf.All
+    }
+
+    fun say(text: String, undo: (() -> Unit)? = null) {
+        texts.trySend(Message(text, undo))
     }
 
     // ── Opening ──
@@ -129,11 +178,23 @@ class AppModel(private val app: Application) : AndroidViewModel(app) {
         if (thenSync) open(Screen.Sync)
     }
 
-    fun unlock(password: String) = work { session.use { it.unlock(password) } }
+    /** Like [work], but the lock screen says itself what went wrong. */
+    private fun opening(block: suspend () -> Unit) = work {
+        openProblem = null
+        try {
+            block()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            openProblem = describe(e)
+        }
+    }
 
-    fun recover(key: String, password: String) = work { session.use { it.unlockWithRecoveryKey(key, password) } }
+    fun unlock(password: String) = opening { session.use { it.unlock(password) } }
 
-    fun unlockWithFingerprint(activity: FragmentActivity) = work {
+    fun recover(key: String, password: String) = opening { session.use { it.unlockWithRecoveryKey(key, password) } }
+
+    fun unlockWithFingerprint(activity: FragmentActivity) = opening {
         try {
             if (session.biometrics.approve(activity, encrypt = false)) session.use { it.unlockBiometric() }
         } catch (_: GeneralSecurityException) {
@@ -153,11 +214,29 @@ class AppModel(private val app: Application) : AndroidViewModel(app) {
         biometricEnabled = session.use { it.isBiometricEnabled() }
     }
 
-    fun lock() = session.lock()
+    fun lock() {
+        askFingerprint = false
+        session.lock()
+    }
 
-    fun changePassword(old: String, new: String) = work {
+    fun changePassword(old: String, new: String, onEnd: (problem: String?) -> Unit) = asking(onEnd) {
         session.use { it.changePassword(old, new) }
         say(app.getString(R.string.password_changed))
+    }
+
+    fun newRecoveryKey(password: String, onEnd: (problem: String?) -> Unit) = asking(onEnd) {
+        recoveryKey = session.use { it.newRecoveryKey(password) }
+    }
+
+    /** Like [work], for a dialog that stays open when something is wrong. */
+    private fun asking(onEnd: (problem: String?) -> Unit, block: suspend () -> Unit) = work {
+        val problem = try {
+            block()
+            null
+        } catch (e: VaultException) {
+            describe(e)
+        }
+        onEnd(problem)
     }
 
     // ── Items ──
@@ -180,12 +259,25 @@ class AppModel(private val app: Application) : AndroidViewModel(app) {
     /** Saves the item and goes back to where editing began. */
     fun save(item: ItemDocument) = work {
         session.use { it.saveItemJson(item.toString()) }
+        if (item.id.isEmpty()) {
+            // A new item must not be hidden by what the list is narrowed to.
+            query = ""
+            shelf = Shelf.All
+            if (type != item.type) type = null
+            if (vaultId != item["vaultId"]) vaultId = null
+        }
         refresh()
         back()
     }
 
-    /** Changes a flag such as `isFavorite`. */
-    fun mark(id: String, flag: String, value: Boolean) = work {
+    fun favorite(id: String, value: Boolean) = work { mark(id, "isFavorite", value) }
+
+    fun archive(id: String, value: Boolean) = work {
+        mark(id, "isArchived", value)
+        say(app.getString(if (value) R.string.archived else R.string.unarchived)) { work { mark(id, "isArchived", !value) } }
+    }
+
+    private suspend fun mark(id: String, flag: String, value: Boolean) {
         session.use {
             val item = ItemDocument(it.itemJson(id))
             item[flag] = value
@@ -194,16 +286,33 @@ class AppModel(private val app: Application) : AndroidViewModel(app) {
         refresh()
     }
 
-    fun trash(id: String) = change { it.trashItem(id) }
+    fun trash(id: String) = leave(R.string.trashed, undo = { it.restoreItem(id) }) { it.trashItem(id) }
 
-    fun restore(id: String) = change { it.restoreItem(id) }
+    fun restore(id: String) = leave(R.string.restored, undo = { it.trashItem(id) }) { it.restoreItem(id) }
 
-    fun delete(id: String) = change { it.deleteItem(id) }
+    fun delete(id: String) = leave(R.string.deleted) { it.deleteItem(id) }
 
-    private fun change(action: (Vault) -> Unit) = work {
+    /** Deletes what the trash shows, which is that of one vault when one is chosen. */
+    fun emptyTrash() = work {
+        val ids = on(Shelf.Trash).map { it.id }
+        try {
+            session.use { vault -> ids.forEach(vault::deleteItem) }
+        } finally {
+            refresh()
+        }
+        say(app.getString(R.string.trash_emptied))
+    }
+
+    /** Does something after which the item is no longer where it was. */
+    private fun leave(text: Int, undo: ((Vault) -> Unit)? = null, action: (Vault) -> Unit) = work {
         session.use(action)
         refresh()
         back()
+        say(app.getString(text), undo?.let { { work { session.use(it); refresh() } } })
+    }
+
+    fun copyTotp(id: String) = work {
+        totp(id)?.let { copy(it.code, secret = true) } ?: say(app.getString(R.string.totp_invalid))
     }
 
     fun copy(text: String, secret: Boolean) {
@@ -226,16 +335,24 @@ class AppModel(private val app: Application) : AndroidViewModel(app) {
 
     /** An empty password means the one the vault remembers. */
     fun previewSync(pending: PendingSync, password: String) = work {
-        pendingSync = null
+        // The question for the password stays, to show that something is going on.
+        pendingSync = if (password.isEmpty()) null else pending.copy(problem = null)
         val preview = try {
             session.use { pending.run.preview(it, password) }
-        } catch (e: IOException) {
-            throw e
         } catch (e: VaultException) {
+            if (e is VaultException.Locked) throw e
             pendingSync = pending.copy(problem = describe(e))
             return@work
+        } catch (e: Exception) {
+            pendingSync = null
+            throw e
         }
-        if (preview.changes.isEmpty()) finishSync(pending, emptyMap()) else pendingSync = pending.copy(preview = preview)
+        if (preview.changes.isEmpty()) {
+            pendingSync = null
+            finishSync(pending, emptyMap())
+        } else {
+            pendingSync = pending.copy(preview = preview)
+        }
     }
 
     fun applySync(pending: PendingSync, choices: Map<String, SyncChoice>) = work {
@@ -267,24 +384,29 @@ class AppModel(private val app: Application) : AndroidViewModel(app) {
     private suspend fun refresh() {
         read { Triple(it.vaults(), it.items(), it.syncLocation()) }?.let { (vaults, items, location) ->
             this.vaults = vaults
-            this.items = items.sortedBy { it.title.lowercase() }
+            // By the rules of the language: `Đ` comes after `D`, not after `Z`.
+            this.items = items.sortedWith(compareBy(Collator.getInstance()) { it.title.trim() })
             syncLocation = location
+            // Its chip went away with the last item of the type.
+            if (type !in types) type = null
         }
     }
 
     private suspend fun show() {
         refresh()
+        askFingerprint = true
         phase = Phase.Open
     }
 
     private fun hide() {
         if (phase != Phase.Open) return
         phase = Phase.Locked
+        openProblem = null
         items = emptyList()
         vaults = emptyList()
         syncLocation = null
         pendingSync = null
-        recoveryKey = null
+        draft = null
         query = ""
         screens.clear()
         screens.add(Screen.Items)
@@ -316,17 +438,31 @@ class AppModel(private val app: Application) : AndroidViewModel(app) {
         is VaultException.WrongPassword -> app.getString(R.string.error_wrong_password)
         is SyncFileChanged -> app.getString(R.string.error_sync_changed)
         is IOException, is SecurityException -> app.getString(R.string.error_file, error.message.orEmpty())
-        is VaultException.NotFound -> error.detail
-        is VaultException.Conflict -> error.detail
-        is VaultException.Invalid -> error.detail
-        is VaultException.Failed -> error.detail
+        is VaultException.NotFound -> translate(error.detail)
+        is VaultException.Conflict -> translate(error.detail)
+        is VaultException.Invalid -> translate(error.detail)
+        is VaultException.Failed -> translate(error.detail)
         else -> error.message ?: error.javaClass.simpleName
+    }
+
+    /** The core explains itself in English. What a user can run into is said in their language. */
+    private fun translate(detail: String): String = when {
+        // Such as after too many wrong fingers, when Android takes the PIN instead: that does not open the key.
+        "Android Keystore" in detail -> app.getString(R.string.error_fingerprint)
+        detail == "The sync file is empty" -> app.getString(R.string.error_sync_empty)
+        detail.startsWith("This is not a Secure Vault Manager") -> app.getString(R.string.error_sync_other_file)
+        detail == "Corrupted SVM backup" || detail == "Invalid KDF parameters in backup" -> app.getString(R.string.error_sync_damaged)
+        detail.startsWith("Password is required") || detail == "The sync file needs a password" -> app.getString(R.string.error_sync_password)
+        detail.startsWith("This backup is encrypted for a recipient") -> app.getString(R.string.error_sync_recipient)
+        else -> app.getString(R.string.error_other, detail)
     }
 
     companion object {
         fun matches(item: ItemSummary, query: String): Boolean {
-            val words = query.trim().split(' ').filter(String::isNotEmpty)
-            return words.all { word -> listOf(item.title, item.username, item.website).any { it.contains(word, ignoreCase = true) } }
+            val words = plain(query).split(' ').filter(String::isNotEmpty)
+            if (words.isEmpty()) return true
+            val text = plain("${item.title}\n${item.username}\n${item.website}")
+            return words.all { it in text }
         }
     }
 }

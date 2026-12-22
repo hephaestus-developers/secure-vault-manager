@@ -47,6 +47,11 @@ workspace's `Cargo.toml`.
 Use an emulator or a phone without a vault for the second one: it creates and removes vaults, and
 the app is uninstalled afterwards.
 
+## Autofill in Chrome
+
+Chrome fills in from its own password manager until you choose "Autofill using another service" in
+its settings. The app shows a shortcut to that setting while it is needed.
+
 ## Release
 
 A release is signed with the key named by these variables. Without them the APK is unsigned and
@@ -76,11 +81,12 @@ key, and uninstalling the app deletes the vault on the phone.
 | `BiometricKeyStore.kt` | Fingerprint unlock with the Android Keystore |
 | `SyncFiles.kt` | Reading and writing the sync file |
 | `ItemFields.kt` | Which fields each item type has |
-| `ui/` | Screens |
-| `autofill/` | Filling and saving logins in browsers and apps |
+| `ui/` | Screens; `Theme.kt` has the colours and fonts of the desktop app, `Widgets.kt` the parts all screens share |
+| `QrImages.kt`, `ui/ScanScreen.kt` | Scanning a 2FA QR code; the Rust core reads it, and the camera is only asked for there |
+| `autofill/` | Filling and saving logins in browsers and apps; `KeyboardRows.kt` has the suggestions above the keyboard |
 
 ## Not there yet
 
-Attachments and earlier versions, using passkeys (they are shown and kept), scanning 2FA QR codes,
-creating or renaming vaults, and editing more than one website of a login. Editing an item on the
-phone leaves the parts it does not show as they were.
+Attachments and earlier versions, using passkeys (they are shown and kept), creating or renaming
+vaults, and editing more than one website of a login. Editing an item on the phone leaves the parts
+it does not show as they were.

@@ -336,6 +336,12 @@ impl Vault {
         Ok(self.unlocked()?.vault.change_password(&old, &new)?)
     }
 
+    /// Replaces the recovery key, for a user who lost it. Returns the new one, to be shown
+    /// once; the old one stops working.
+    pub fn new_recovery_key(&self, password: String) -> Result<String> {
+        Ok(self.unlocked()?.vault.rotate_recovery_key(&password)?)
+    }
+
     /// Lets the key store unlock the vault from now on.
     pub fn enable_biometric(&self) -> Result<()> {
         Ok(self.unlocked()?.vault.enable_biometric("")?)
@@ -528,6 +534,52 @@ impl Vault {
     }
 }
 
+/// What the QR code of a website says about its one-time passwords.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct TotpSetup {
+    /// What an item keeps in `totpSecret`.
+    pub secret: String,
+    pub issuer: String,
+    pub account: String,
+}
+
+/// Reads the QR code in a grey picture, one byte for each pixel. `None` when there is no
+/// readable code, `Invalid` when it is not one for one-time passwords.
+#[uniffi::export]
+pub fn read_totp_qr(mut pixels: Vec<u8>, width: u32, height: u32) -> Result<Option<TotpSetup>> {
+    let mut text = svm_totp::decode_qr_luma(&pixels, width, height);
+    if matches!(text, Err(DomainError::NotFound(_))) {
+        // A page in dark mode may show it light on dark.
+        pixels.iter_mut().for_each(|pixel| *pixel = !*pixel);
+        text = svm_totp::decode_qr_luma(&pixels, width, height);
+    }
+    let text = match text {
+        Ok(text) => text,
+        Err(DomainError::NotFound(_)) => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    let foreign = || VaultError::Invalid {
+        detail: "Not a QR code for one-time passwords".into(),
+    };
+    // Without the scheme any text that happens to be Base32 would pass for a key.
+    let is_uri = text
+        .trim()
+        .get(..10)
+        .is_some_and(|start| start.eq_ignore_ascii_case("otpauth://"));
+    if !is_uri {
+        return Err(foreign());
+    }
+    let setup = svm_totp::parse_otpauth_uri(&text).map_err(|_| foreign())?;
+    if !setup.kind.eq_ignore_ascii_case("totp") {
+        return Err(foreign());
+    }
+    Ok(Some(TotpSetup {
+        secret: setup.stored_secret(),
+        issuer: setup.issuer,
+        account: setup.account,
+    }))
+}
+
 /// A random password with letters, and with digits and symbols if wanted.
 #[uniffi::export]
 pub fn generate_password(length: u32, digits: bool, symbols: bool) -> String {
@@ -592,7 +644,19 @@ mod tests {
         phone.unlock_biometric().unwrap();
         phone.lock();
         phone
-            .unlock_with_recovery_key(recovery, "new".into())
+            .unlock_with_recovery_key(recovery.clone(), "new".into())
+            .unwrap();
+        assert_eq!(
+            phone.new_recovery_key("no".into()).unwrap_err(),
+            VaultError::WrongPassword
+        );
+        let replaced = phone.new_recovery_key("new".into()).unwrap();
+        phone.lock();
+        assert!(phone
+            .unlock_with_recovery_key(recovery, "x".into())
+            .is_err());
+        phone
+            .unlock_with_recovery_key(replaced, "new".into())
             .unwrap();
         phone.lock();
         phone.unlock("new".into()).unwrap();
@@ -638,6 +702,69 @@ mod tests {
         assert_eq!(phone.sync_apply(none()).unwrap().deleted, 1);
         assert!(phone.items().unwrap().is_empty());
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// `otpauth://totp/GitHub:octocat?secret=JBSWY3DPEHPK3PXP&issuer=GitHub`
+    const QR: [&str; 33] = [
+        "#######.####.#...###.##...#######",
+        "#.....#.#..#.#..#.#.#...#.#.....#",
+        "#.###.#..#...###.##.##..#.#.###.#",
+        "#.###.#....###....#.###...#.###.#",
+        "#.###.#.#..##....#..##....#.###.#",
+        "#.....#.###.#.#.#...#.#.#.#.....#",
+        "#######.#.#.#.#.#.#.#.#.#.#######",
+        "........##....#.#......##........",
+        "###..##.##.###.#.#....#.#####..##",
+        ".#.##...#...#..##...#####..#.#.##",
+        ".#....##.##.#..#.#.#...##.#...#.#",
+        "..#..#....###.##..###.#.######.#.",
+        ".#..###.###....#.#.#...#..##...##",
+        "###.##...##..#.###..#.###.#..#..#",
+        "..#######..#.###.###..##.#.####.#",
+        ".....#.##.#...##...#..##.#...#...",
+        ".#..#.#.#####..#.#.#...##.#..#.##",
+        "...##.......#.###.#.#..#####..###",
+        "#...#.#...#.##.#.#####.#..#####.#",
+        "#.#..#..#.###......#..###..#.....",
+        ".####.##.#...#..##.##...#.#.....#",
+        ".....#.##.#..#.###..#..##..#..###",
+        "####.####.##.####.###.####...#..#",
+        "..#..#..#.#....##.##..##...##..##",
+        "##....##..###..##.#.#...######...",
+        "........##..#.##..#.#.###...###.#",
+        "#######...#.##.##.##..#.#.#.#...#",
+        "#.....#.##.##.#...#.#...#...#..##",
+        "#.###.#..#..#..#.#.....#######.##",
+        "#.###.#..#......#.##....##..###..",
+        "#.###.#.#####.########.##...#...#",
+        "#.....#.#...........#.#.##...#...",
+        "#######.##.####..#.#....#.#.#...#",
+    ];
+
+    #[test]
+    fn reads_the_qr_code_of_a_website() {
+        let (scale, border) = (4, 4);
+        let side = (QR.len() + 2 * border) * scale;
+        let picture = |dark: u8, light: u8| -> Vec<u8> {
+            let module = |at: usize| (at / scale).checked_sub(border);
+            let is_dark = |x: usize, y: usize| {
+                let row = module(y).and_then(|y| QR.get(y))?;
+                Some(row.as_bytes().get(module(x)?)? == &b'#')
+            };
+            (0..side * side)
+                .map(|at| is_dark(at % side, at / side).unwrap_or(false))
+                .map(|is_dark| if is_dark { dark } else { light })
+                .collect()
+        };
+        let read = |pixels| read_totp_qr(pixels, side as u32, side as u32);
+        for pixels in [picture(0, 255), picture(230, 20)] {
+            let setup = read(pixels).unwrap().unwrap();
+            assert_eq!(setup.secret, "JBSWY3DPEHPK3PXP");
+            assert_eq!(setup.issuer, "GitHub");
+            assert_eq!(setup.account, "octocat");
+        }
+        assert_eq!(read(vec![255; side * side]), Ok(None));
+        assert!(read(vec![255; 3]).is_err());
     }
 
     #[test]

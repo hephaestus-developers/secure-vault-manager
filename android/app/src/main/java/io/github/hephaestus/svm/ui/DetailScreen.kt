@@ -4,13 +4,14 @@ import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
-import android.text.format.DateUtils
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
@@ -29,9 +30,19 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import io.github.hephaestus.svm.FieldKind
 import io.github.hephaestus.svm.ItemDocument
@@ -51,7 +62,7 @@ fun DetailScreen(model: AppModel, id: String) {
     var deleting by remember { mutableStateOf(false) }
     val doc = item
     Scaffold(topBar = {
-        TopBar(doc?.let { stringResource(it.type.label) }.orEmpty(), model::back) {
+        TopBar("", model::back) {
             if (doc == null) return@TopBar
             if (doc.isTrashed) {
                 IconAction(R.drawable.ic_restore, R.string.restore) { model.restore(id) }
@@ -61,7 +72,7 @@ fun DetailScreen(model: AppModel, id: String) {
                     if (doc.isFavorite) R.drawable.ic_star_filled else R.drawable.ic_star,
                     if (doc.isFavorite) R.string.unfavorite else R.string.favorite,
                     if (doc.isFavorite) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurfaceVariant,
-                ) { model.mark(id, "isFavorite", !doc.isFavorite) }
+                ) { model.favorite(id, !doc.isFavorite) }
                 IconAction(R.drawable.ic_edit, R.string.edit) { model.open(Screen.Edit(id, doc.type)) }
                 More(model, doc)
             }
@@ -69,8 +80,8 @@ fun DetailScreen(model: AppModel, id: String) {
     }) { space ->
         if (doc != null) {
             Column(
-                Modifier.padding(space).verticalScroll(rememberScrollState()).padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp),
+                Modifier.inside(space).verticalScroll(rememberScrollState()).padding(start = 16.dp, end = 16.dp, bottom = 32.dp),
+                verticalArrangement = Arrangement.spacedBy(20.dp),
             ) { Contents(model, doc) }
         }
     }
@@ -93,7 +104,7 @@ private fun More(model: AppModel, item: ItemDocument) = Box {
     DropdownMenu(open, { open = false }) {
         DropdownMenuItem(
             { Text(stringResource(if (item.isArchived) R.string.unarchive else R.string.move_to_archive)) },
-            { open = false; model.mark(item.id, "isArchived", !item.isArchived) },
+            { open = false; model.archive(item.id, !item.isArchived) },
             leadingIcon = { SvmIcon(R.drawable.ic_archive) },
         )
         DropdownMenuItem(
@@ -107,10 +118,7 @@ private fun More(model: AppModel, item: ItemDocument) = Box {
 @Composable
 private fun Contents(model: AppModel, item: ItemDocument) {
     val context = LocalContext.current
-    Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
-        TypeIcon(item.type)
-        Text(item["title"].ifBlank { stringResource(R.string.untitled) }, style = MaterialTheme.typography.headlineSmall)
-    }
+    Hero(model, item)
     val fields = item.type.fields.filter { item[it.path].isNotEmpty() }
     if (fields.isNotEmpty()) {
         Section {
@@ -121,7 +129,7 @@ private fun Contents(model: AppModel, item: ItemDocument) {
                     FieldKind.Url -> Value(stringResource(field.label), value, model) {
                         IconAction(R.drawable.ic_external_link, R.string.open_website) { openWebsite(context, value) }
                     }
-                    else -> Value(stringResource(field.label), value, model, secret = field.isSecret)
+                    else -> Value(stringResource(field.label), value, model, secret = field.isSecret, isCard = item.type == ItemType.Card && field.path == "cardNumber")
                 }
             }
             for (website in item.moreWebsites) {
@@ -133,19 +141,14 @@ private fun Contents(model: AppModel, item: ItemDocument) {
     }
     if (item.passkeySites.isNotEmpty()) {
         Section(stringResource(R.string.passkeys)) {
-            for (site in item.passkeySites) {
-                Row(Modifier.padding(16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                    SvmIcon(R.drawable.ic_passkey)
-                    Text(site)
-                }
-            }
-            Text(
-                stringResource(R.string.passkeys_text),
-                Modifier.padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            for (site in item.passkeySites) ActionRow(R.drawable.ic_passkey, site)
         }
+        Text(
+            stringResource(R.string.passkeys_text),
+            Modifier.padding(horizontal = 4.dp),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
     val own = item.ownFields.filter { it.value.isNotEmpty() }
     if (own.isNotEmpty()) {
@@ -164,26 +167,109 @@ private fun Contents(model: AppModel, item: ItemDocument) {
         Section { Value(stringResource(R.string.notes), item["notes"], model, secret = false) }
     }
     Text(
-        stringResource(R.string.updated, DateUtils.getRelativeTimeSpanString(item.updatedAt)),
+        stringResource(R.string.updated, ago(item.updatedAt)),
+        Modifier.fillMaxWidth(),
+        textAlign = TextAlign.Center,
         style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
 }
 
+/** What the item is: its sign and name, or the card itself. */
+@Composable
+private fun Hero(model: AppModel, item: ItemDocument) {
+    val title = item["title"].ifBlank { stringResource(R.string.untitled) }
+    if (item.type == ItemType.Card) {
+        BankCard(title, item)
+        return
+    }
+    Column(
+        Modifier.fillMaxWidth().padding(bottom = 4.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        ItemIcon(item.type, title, 76.dp)
+        Text(
+            title,
+            Modifier.padding(top = 10.dp).semantics { heading() },
+            style = MaterialTheme.typography.headlineMedium,
+            textAlign = TextAlign.Center,
+        )
+        val vault = model.vaults.firstOrNull { it.id == item["vaultId"] }?.name?.takeIf { model.vaults.size > 1 }
+        Text(
+            listOfNotNull(stringResource(item.type.label), vault).joinToString(" · "),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            style = MaterialTheme.typography.bodyMedium,
+        )
+    }
+}
+
+/** A payment card, with no more of its number than a receipt shows. */
+@Composable
+private fun BankCard(title: String, item: ItemDocument) = Column(
+    Modifier
+        .fillMaxWidth()
+        .heightIn(min = 204.dp)
+        .clip(MaterialTheme.shapes.large)
+        .background(Brush.linearGradient(listOf(Color(0xFF0D7480), Color(0xFF0B3F4B), Color(0xFF0F172A))))
+        .padding(22.dp),
+    verticalArrangement = Arrangement.SpaceBetween,
+) {
+    val pale = Color.White.copy(alpha = 0.78f)
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(title, Modifier.semantics { heading() }, color = Color.White, style = MaterialTheme.typography.titleLarge)
+            val bank = item["cardDetails.issuingBank"]
+            if (bank.isNotEmpty() && bank != title) Text(bank, color = pale, style = MaterialTheme.typography.bodySmall)
+        }
+        SvmIcon(R.drawable.ic_card, modifier = Modifier.size(28.dp), tint = pale)
+    }
+    val digits = item["cardNumber"].filter(Char::isDigit)
+    val end = if (digits.length >= 12) digits.takeLast(4) else "••••"
+    Text("••••  ••••  ••••  $end", Modifier.padding(vertical = 20.dp), color = Color.White, fontFamily = Mono, style = MaterialTheme.typography.titleLarge, maxLines = 1)
+    Row(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.Bottom) {
+        Text(item["username"], Modifier.weight(1f), color = Color.White, style = MaterialTheme.typography.titleSmall)
+        Text(item["cardExpiry"], color = Color.White, fontFamily = Mono, style = MaterialTheme.typography.titleSmall)
+        Text(item["cardDetails.cardType"], color = Color.White, style = MaterialTheme.typography.titleSmall)
+    }
+}
+
+/** A secret with its digits and symbols in colours, so that `0` and `O` are not mixed up. */
+@Composable
+fun coloured(secret: String): AnnotatedString {
+    val colors = MaterialTheme.colorScheme
+    return buildAnnotatedString {
+        for (char in secret) {
+            when {
+                char.isDigit() -> withStyle(SpanStyle(colors.primary)) { append(char) }
+                char.isLetter() || char.isWhitespace() || char.isSurrogate() -> append(char)
+                else -> withStyle(SpanStyle(colors.tertiary)) { append(char) }
+            }
+        }
+    }
+}
+
 /** A row that copies its value when tapped. */
 @Composable
-private fun Value(label: String, value: String, model: AppModel, secret: Boolean = false, action: @Composable () -> Unit = {}) {
+private fun Value(label: String, value: String, model: AppModel, secret: Boolean = false, isCard: Boolean = false, action: @Composable () -> Unit = {}) {
     var shown by remember(value) { mutableStateOf(!secret) }
     Row(
         Modifier
             .fillMaxWidth()
+            .tile()
             .clickable(onClickLabel = stringResource(R.string.copy)) { model.copy(value, secret) }
-            .padding(start = 16.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
+            .padding(start = 16.dp, end = 4.dp, top = 12.dp, bottom = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
             Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Text(if (shown) value else MASK, fontFamily = if (secret) FontFamily.Monospace else null)
+            val text = when {
+                !shown -> AnnotatedString(MASK)
+                isCard -> CardNumber.filter(AnnotatedString(value)).text
+                secret -> coloured(value)
+                else -> AnnotatedString(value)
+            }
+            Text(text, Modifier.padding(top = 2.dp), fontFamily = if (secret) Mono else null, style = MaterialTheme.typography.bodyLarge)
         }
         action()
         if (secret) {
@@ -195,35 +281,57 @@ private fun Value(label: String, value: String, model: AppModel, secret: Boolean
 
 @Composable
 private fun TotpRow(model: AppModel, id: String) {
+    var isRead by remember(id) { mutableStateOf(false) }
     val code by produceState<TotpCode?>(null, id) {
         while (true) {
             value = model.totp(id)
+            isRead = true
             delay(1000 - System.currentTimeMillis() % 1000)
         }
     }
     val now = code
-    if (now == null) {
-        Text(stringResource(R.string.totp_invalid), Modifier.padding(16.dp), color = MaterialTheme.colorScheme.error)
+    if (now == null && isRead) {
+        Text(stringResource(R.string.totp_invalid), Modifier.fillMaxWidth().tile().padding(16.dp), color = MaterialTheme.colorScheme.error)
         return
     }
+    // Too late to type it in.
+    val color = if (now != null && now.secondsLeft.toInt() <= 5) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
     Row(
         Modifier
             .fillMaxWidth()
-            .clickable(onClickLabel = stringResource(R.string.copy)) { model.copy(now.code, secret = true) }
-            .padding(start = 16.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
+            .tile()
+            .clickable(now != null, stringResource(R.string.copy)) { now?.let { model.copy(it.code, secret = true) } }
+            .padding(start = 16.dp, end = 4.dp, top = 12.dp, bottom = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
             Text(stringResource(R.string.one_time_password), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            val half = (now.code.length + 1) / 2
-            Text(now.code.chunked(half).joinToString(" "), style = MaterialTheme.typography.titleLarge, fontFamily = FontFamily.Monospace)
+            // The dots are there only until the first code is.
+            val digits = now?.code ?: "••••••"
+            val half = (digits.length + 1) / 2
+            Text(
+                digits.chunked(half).joinToString(" "),
+                color = color,
+                style = MaterialTheme.typography.headlineMedium,
+                fontFamily = Mono,
+                fontWeight = FontWeight.Medium,
+            )
         }
-        CircularProgressIndicator({ now.secondsLeft.toFloat() / now.period.toFloat() }, Modifier.size(22.dp), strokeWidth = 3.dp)
-        IconAction(R.drawable.ic_copy, R.string.copy) { model.copy(now.code, secret = true) }
+        if (now != null) Box(contentAlignment = Alignment.Center) {
+            CircularProgressIndicator(
+                { now.secondsLeft.toFloat() / now.period.toFloat() },
+                Modifier.size(38.dp),
+                color = color,
+                strokeWidth = 3.dp,
+                trackColor = MaterialTheme.colorScheme.outlineVariant,
+            )
+            Text("${now.secondsLeft}", color = color, style = MaterialTheme.typography.labelSmall)
+        }
+        IconAction(R.drawable.ic_copy, R.string.copy) { now?.let { model.copy(it.code, secret = true) } }
     }
 }
 
-private fun openWebsite(context: Context, address: String) {
+fun openWebsite(context: Context, address: String) {
     val url = if ("://" in address) address else "https://$address"
     // Only web pages: a stored address must not start anything else on the phone.
     val uri = Uri.parse(url).takeIf { it.scheme.equals("https", true) || it.scheme.equals("http", true) } ?: return

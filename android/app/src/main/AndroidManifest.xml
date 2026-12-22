@@ -6,6 +6,12 @@
     <uses-permission android:name="android.permission.INTERNET" tools:node="remove" />
     <uses-permission android:name="android.permission.USE_BIOMETRIC" />
 
+    <!-- Only for scanning the QR code of a website's 2FA; asked for at that moment. -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature
+        android:name="android.hardware.camera.any"
+        android:required="false" />
+
     <!-- To name the app that asks for a login. -->
     <queries>
         <intent>
@@ -25,9 +31,12 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.Svm">
 
+        <!-- Turning the phone must not lose a password that is being typed. The screens adapt by themselves. -->
         <activity
             android:name=".MainActivity"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation"
             android:exported="true"
+            android:label="@string/app_short_name"
             android:launchMode="singleTask"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>
@@ -38,6 +47,7 @@
 
         <activity
             android:name=".autofill.AutofillActivity"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation"
             android:excludeFromRecents="true"
             android:exported="false"
             android:taskAffinity=""

@@ -4,8 +4,10 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.IntentSender
+import android.os.Build
 import android.service.autofill.Dataset
 import android.service.autofill.FillResponse
+import android.service.autofill.InlinePresentation
 import android.service.autofill.SaveInfo
 import android.view.autofill.AutofillId
 import android.view.autofill.AutofillValue
@@ -16,15 +18,16 @@ import uniffi.svm_mobile.ItemSummary
 import uniffi.svm_mobile.Vault
 
 /** Builds what the autofill service gives to Android. */
-class Answers(private val context: Context) {
+class Answers(private val context: Context, private val keyboard: KeyboardRows? = null) {
     /** The logins for the page, and a way to pick any other one. */
     fun logins(vault: Vault, screen: ScreenLogin): FillResponse {
         val response = FillResponse.Builder()
-        for (item in screen.page?.let(vault::loginsFor).orEmpty().take(MAX_LOGINS)) {
+        for (item in screen.page?.let(vault::loginsFor).orEmpty().take(keyboard?.logins ?: MAX_LOGINS)) {
             response.addDataset(login(vault, item, screen))
         }
         response.addDataset(
             empty(screen, row(context.getString(R.string.autofill_pick), context.getString(R.string.app_name)))
+                .onKeyboard(keyboard?.pick())
                 .setAuthentication(sender(AutofillActivity.PICK, screen))
                 .build(),
         )
@@ -32,22 +35,33 @@ class Answers(private val context: Context) {
     }
 
     /** Before the vault is open: one row that asks to unlock. */
-    fun locked(screen: ScreenLogin): FillResponse = FillResponse.Builder()
-        .setAuthentication(
-            screen.ids.toTypedArray(),
-            sender(AutofillActivity.UNLOCK, screen),
-            row(context.getString(R.string.autofill_unlock), context.getString(R.string.app_name)),
-        )
-        .saving(screen)
-        .build()
+    @Suppress("DEPRECATION")
+    fun locked(screen: ScreenLogin): FillResponse {
+        val ids = screen.ids.toTypedArray()
+        val sender = sender(AutofillActivity.UNLOCK, screen)
+        val row = row(context.getString(R.string.autofill_unlock), context.getString(R.string.app_name))
+        val onKeyboard = keyboard?.unlock()
+        val response = FillResponse.Builder()
+        if (Build.VERSION.SDK_INT >= 30 && onKeyboard != null) {
+            response.setAuthentication(ids, sender, row, onKeyboard)
+        } else {
+            response.setAuthentication(ids, sender, row)
+        }
+        return response.saving(screen).build()
+    }
 
     fun login(vault: Vault, item: ItemSummary, screen: ScreenLogin): Dataset {
         val document = ItemDocument(vault.itemJson(item.id))
-        val row = row(item.title, item.username)
-        val dataset = Dataset.Builder(row)
+        val row = row(item.title.ifBlank { context.getString(R.string.untitled) }, item.username)
+        val dataset = Dataset.Builder(row).onKeyboard(keyboard?.login(item))
         screen.form.username?.let { dataset.setValue(it.id, AutofillValue.forText(document["username"]), row) }
         screen.form.password?.let { dataset.setValue(it.id, AutofillValue.forText(document["password"]), row) }
         return dataset.build()
+    }
+
+    @Suppress("DEPRECATION")
+    private fun Dataset.Builder.onKeyboard(row: InlinePresentation?) = apply {
+        if (Build.VERSION.SDK_INT >= 30 && row != null) setInlinePresentation(row)
     }
 
     private fun empty(screen: ScreenLogin, row: RemoteViews) = Dataset.Builder(row).apply {
